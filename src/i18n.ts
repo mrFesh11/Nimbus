@@ -225,6 +225,7 @@ const RU_EN: Record<string, string> = {
   "Запустить": "Run",
   "в очереди": "queued",
   "пропущен": "skipped",
+  "Остановить": "Stop",
   "sudo-пароль (в памяти)": "sudo password (in memory)",
   "подставится при запросе пароля": "sent when a password is prompted",
   "Импорт из ~/.ssh/config": "Import from ~/.ssh/config",

@@ -45,6 +45,23 @@ describe("runQueue", () => {
     expect(c.results.c).toEqual({ status: "skipped" });
   });
 
+  it("skips the rest after cancellation", async () => {
+    const c = collect();
+    let stop = false;
+    await runQueue(
+      targets,
+      async () => {
+        stop = true;
+        return ok;
+      },
+      { mode: "sequential", stopOnError: false, shouldStop: () => stop, ...c }
+    );
+    expect(c.results.a.status).toBe("ok");
+    expect(c.results.b).toEqual({ status: "skipped" });
+    expect(c.results.c).toEqual({ status: "skipped" });
+    expect(c.started).toEqual(["a"]);
+  });
+
   it("continues after a failure when stopOnError is off", async () => {
     const c = collect();
     await runQueue(targets, async (t) => (t.id === "a" ? { ...ok, code: 2 } : ok), {

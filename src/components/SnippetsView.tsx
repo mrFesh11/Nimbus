@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Snippet, SnippetResult } from "../types";
@@ -25,6 +25,8 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
   const [sudoPw, setSudoPw] = useState("");
   const [mode, setMode] = useState<QueueMode>("sequential");
   const [stopOnError, setStopOnError] = useState(true);
+  const cancelled = useRef(false);
+  useEffect(() => () => void (cancelled.current = true), []);
   const [confirm, setConfirm] = useState<ServerCfg[] | null>(null);
 
   const active = snippets.find((s) => s.id === activeId) ?? null;
@@ -51,6 +53,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
   const run = async (targetsList: ServerCfg[]) => {
     if (!active || !targetsList.length || running) return;
     setConfirm(null);
+    cancelled.current = false;
     setRunning(true);
     const cmd = active.cmd;
     const usePty = /\bsudo\b/.test(cmd);
@@ -67,6 +70,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
         {
           mode,
           stopOnError,
+          shouldStop: () => cancelled.current,
           onStart: (id) => patch(id, { queued: false }),
           onResult: (id, r) => {
             if (r.status === "ok")
@@ -78,6 +82,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
       );
     } finally {
       setSudoPw("");
+      await Promise.all(targetsList.map((s) => ipc.clearSecret(`sudo:${s.id}`).catch(() => {})));
       setRunning(false);
     }
   };
@@ -159,6 +164,9 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>{t("Выполнить на")}</span>
                 <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{t("выбрано")} {selectedIds.length}</span>
                 <span style={{ flex: 1 }} />
+                {running && (
+                  <div className="btn-text" onClick={() => (cancelled.current = true)}>{t("Остановить")}</div>
+                )}
                 <div className={"run-btn" + (!selectedIds.length || running ? " disabled" : "")} onClick={askRun}>
                   {running ? t("Выполняется…") : t("▸ Выполнить")}
                 </div>

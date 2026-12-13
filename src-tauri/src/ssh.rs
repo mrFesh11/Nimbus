@@ -71,12 +71,13 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     name.push(".tmp");
     let tmp = path.with_file_name(name);
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
+    std::fs::remove_file(&tmp).ok();
     let res = (|| -> std::io::Result<()> {
         let mut f = opts.open(&tmp)?;
         f.write_all(data)?;
@@ -467,33 +468,67 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
         .map_err(|e| e.to_string())?;
 
     let sudo_pw = get_secret(&format!("sudo:{sudo_key}"));
-    let mut sent = false;
+    let mut sent_at: Option<usize> = None;
     let mut out = String::new();
     let mut buf = [0u8; 8192];
+    let mut last_data = Instant::now();
+    let mut stalled = false;
     loop {
         match ch.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                let chunk = String::from_utf8_lossy(&buf[..n]);
-                out.push_str(&chunk);
-                if !sent && has_sudo_prompt(&out, &label) {
-                    if let Some(pw) = &sudo_pw {
-                        use std::io::Write;
-                        ch.write_all(pw.as_bytes()).ok();
-                        ch.write_all(b"\n").ok();
-                        sent = true;
+                out.push_str(&String::from_utf8_lossy(&buf[..n]));
+                last_data = Instant::now();
+                match sent_at {
+                    None => {
+                        if has_sudo_prompt(&out, &label) {
+                            if let Some(pw) = &sudo_pw {
+                                use std::io::Write;
+                                ch.write_all(pw.as_bytes()).ok();
+                                ch.write_all(b"\n").ok();
+                                sent_at = Some(out.len());
+                            }
+                        }
+                    }
+                    Some(at) => {
+                        if has_sudo_prompt(&out[at..], &label) {
+                            ch.close().ok();
+                            return Err("неверный sudo-пароль".to_string());
+                        }
                     }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(8));
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+                let tail = &out[sent_at.unwrap_or(0)..];
+                if last_data.elapsed() >= PROMPT_IDLE && is_password_prompt(tail, &label) {
+                    ch.close().ok();
+                    stalled = true;
+                    break;
+                }
             }
             Err(_) => break,
         }
     }
-    ch.wait_close().ok();
-    let code = ch.exit_status().unwrap_or(-1);
-    let out = strip_sudo_label(&out.replace('\r', ""), &label);
+    if !stalled {
+        ch.wait_close().ok();
+    }
+    let code = if stalled { -1 } else { ch.exit_status().unwrap_or(-1) };
+    let mut out = strip_sudo_label(&out.replace('\r', ""), &label);
+    if let Some(pw) = sudo_pw.as_deref().filter(|p| !p.is_empty()) {
+        out = out.replace(pw, "********");
+    }
+    if stalled {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("команда ждёт ввода пароля (su/doas/sudo -p не поддерживаются)");
+    }
     Ok(ExecOut {
         code,
         ms: start.elapsed().as_millis() as u64,
@@ -501,8 +536,18 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
     })
 }
 
+const PROMPT_IDLE: Duration = Duration::from_secs(120);
+
 fn has_sudo_prompt(out: &str, label: &str) -> bool {
-    out.contains(&format!("{label}:"))
+    out.trim_end().ends_with(&format!("{label}:"))
+}
+
+fn is_password_prompt(tail: &str, label: &str) -> bool {
+    if has_sudo_prompt(tail, label) {
+        return true;
+    }
+    let low = tail.trim_end().to_lowercase();
+    low.ends_with("password:") || low.ends_with("пароль:")
 }
 
 fn strip_sudo_label(out: &str, label: &str) -> String {
@@ -659,7 +704,21 @@ mod tests {
         assert!(!has_sudo_prompt("[sudo] password for root: ", label));
         assert!(!has_sudo_prompt("Password: ", label));
         assert!(has_sudo_prompt(&format!("{label}: "), label));
-        assert!(has_sudo_prompt(&format!("out\n{label}:"), label));
+        assert!(has_sudo_prompt(&format!("out\n{label}: "), label));
+        assert!(!has_sudo_prompt(&format!("SUDO_PROMPT={label}: \nHOME=/root\n"), label));
+        assert!(!has_sudo_prompt(&format!("{label}: \nok\n"), label));
+    }
+
+    #[test]
+    fn password_prompt_detection() {
+        let label = "nimbus-sudo-0123456789abcdef";
+        assert!(is_password_prompt(&format!("x\n{label}: "), label));
+        assert!(is_password_prompt("Password: ", label));
+        assert!(is_password_prompt("[sudo] password for me:", label));
+        assert!(is_password_prompt("Пароль: ", label));
+        assert!(!is_password_prompt("done\n", label));
+        assert!(!is_password_prompt("password: ok\n", label));
+        assert!(!is_password_prompt("", label));
     }
 
     #[test]

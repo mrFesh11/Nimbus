@@ -101,6 +101,11 @@ fn provide_secret(key: String, value: String) {
     ssh::set_secret(key, value);
 }
 
+#[tauri::command]
+fn clear_secret(key: String) {
+    ssh::clear_secret(&key);
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultStatus {
@@ -798,6 +803,7 @@ fn main() {
             systemd_action,
             list_services,
             provide_secret,
+            clear_secret,
             vault_status,
             vault_create,
             vault_unlock,

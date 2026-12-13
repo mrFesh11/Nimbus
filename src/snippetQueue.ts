@@ -10,6 +10,7 @@ export type QueueResult =
 export interface QueueOptions {
   mode: QueueMode;
   stopOnError: boolean;
+  shouldStop?: () => boolean;
   onStart: (id: string) => void;
   onResult: (id: string, result: QueueResult) => void;
 }
@@ -20,6 +21,10 @@ export async function runQueue<T extends { id: string }>(
   opts: QueueOptions
 ): Promise<void> {
   const one = async (target: T): Promise<boolean> => {
+    if (opts.shouldStop?.()) {
+      opts.onResult(target.id, { status: "skipped" });
+      return true;
+    }
     opts.onStart(target.id);
     try {
       const out = await run(target);
@@ -38,7 +43,7 @@ export async function runQueue<T extends { id: string }>(
 
   let halted = false;
   for (const target of targets) {
-    if (halted) {
+    if (halted || opts.shouldStop?.()) {
       opts.onResult(target.id, { status: "skipped" });
       continue;
     }

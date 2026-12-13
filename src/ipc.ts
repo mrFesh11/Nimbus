@@ -35,6 +35,7 @@ export const ipc = {
     invoke<number>("sftp_upload_dir", { cfg, local, remote }),
   sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string) =>
     invoke<number>("sftp_download_dir", { cfg, remote, local }),
+  clearSecret: (key: string) => invoke<void>("clear_secret", { key }),
   provideSecret: (key: string, value: string) => invoke<void>("provide_secret", { key, value }),
   trustHostKey: (label: string, fingerprint: string) =>
     invoke<void>("trust_host_key", { label, fingerprint }),
