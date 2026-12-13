@@ -238,9 +238,9 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
   if (windowFrom) facts.push(`Интервал наблюдения: ${fmtUtc(windowFrom)} — ${fmtUtc(myStats[0].windowTo)}.`);
   for (const s of perSet) {
     if (s.st) {
-      const total = s.st.full + s.st.partial + s.st.fail;
+      const total = s.st.full + s.st.partial + s.st.fail + s.st.skipped;
       facts.push(
-        `${s.set}, TCP 443 из РФ: ${total} циклов — ${s.st.full} полных, ${s.st.partial} частичных, ${s.st.fail} без доступа${s.st.skipped ? `, пропущено ${s.st.skipped}` : ""}.`
+        `${s.set}, TCP 443 из РФ: циклов ${total} — ${s.st.full} полных, ${s.st.partial} частичных, ${s.st.fail} без доступа${s.st.skipped ? `, пропущено ${s.st.skipped}` : ""}.`
       );
     }
     const h = s.head;

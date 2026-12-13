@@ -48,7 +48,8 @@ export function buildReport(input: ReportInput): string {
   const { node, incidents, observations, now } = input;
   const mine = incidents.filter((i) => i.nodeId === node.id);
   const active = mine.filter((i) => i.kind === "incident");
-  const from = input.intervalFrom ?? mine.map((i) => i.openedAt).sort()[0] ?? now;
+  const from =
+    input.intervalFrom ?? mine.find((i) => i.rule === "R2")?.openedAt ?? mine.map((i) => i.openedAt).sort()[0] ?? now;
   const lines: string[] = [];
   lines.push(`# Разбор инцидента: ${node.name}`);
   lines.push("");
@@ -58,7 +59,7 @@ export function buildReport(input: ReportInput): string {
   lines.push("## Факты по источникам");
   lines.push("");
   for (const v of sourceViews(observations, node.id, now)) {
-    const age = v.ageSec === null ? "" : `, возраст данных ${fmtAge(v.ageSec)}${v.state === "stale" ? " — устарело" : ""}`;
+    const age = v.ageSec === null ? "" : `, возраст данных ${fmtAge(v.ageSec)}`;
     lines.push(`- **${SOURCE_LABEL[v.source]}:** ${STATE_LABEL[v.state]}${age}`);
     const errs = new Set<string>();
     for (const o of v.observations) {
