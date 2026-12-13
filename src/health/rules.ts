@@ -1,6 +1,7 @@
 import type {
   Incident,
   NodeInfo,
+  ObsStatus,
   Observation,
   ProbeStats,
   RuleInput,
@@ -39,7 +40,45 @@ export function fmtAge(sec: number, tr: Tr = fill): string {
 }
 
 export function fmtUtc(iso: string): string {
-  return iso.slice(0, 16).replace("T", " ") + " UTC";
+  if (Number.isNaN(ms(iso))) return "—";
+  return new Date(ms(iso)).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
+
+function isoOf(v: unknown): string | undefined {
+  return typeof v === "string" && !Number.isNaN(ms(v)) ? v : undefined;
+}
+
+export type ErrorClass = "timeout" | "refused" | "tls" | "dns" | "auth" | "unreachable" | "other";
+
+export function classifyError(raw: string | undefined): ErrorClass {
+  const e = (raw ?? "").toLowerCase();
+  if (/time(?:d)?[\s-]?out|etimedout|deadline/.test(e)) return "timeout";
+  if (/refused|econnrefused/.test(e)) return "refused";
+  if (/tls|ssl|certificate|handshake/.test(e)) return "tls";
+  if (/dns|resolve|enotfound|name or service/.test(e)) return "dns";
+  if (/auth|permission denied|denied|publickey|password|forbidden|unauthori|\b40[13]\b/.test(e)) return "auth";
+  if (/unreachable|no route|ehostunreach|enetunreach/.test(e)) return "unreachable";
+  return "other";
+}
+
+const ERROR_PHRASE: Record<ErrorClass, string> = {
+  timeout: "тайм-аут",
+  refused: "соединение отклонено",
+  tls: "ошибка TLS",
+  dns: "ошибка DNS",
+  auth: "ошибка аутентификации",
+  unreachable: "узел недостижим",
+  other: "прочая ошибка",
+};
+
+export function errorPhrase(raw: string | undefined, tr: Tr = fill): string {
+  return tr(ERROR_PHRASE[classifyError(raw)]);
+}
+
+const IMAGE_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*:[0-9][A-Za-z0-9._-]{0,19}$/;
+
+function safeImage(v: unknown, tr: Tr): string | undefined {
+  return typeof v === "string" ? (IMAGE_RE.test(v) ? v : tr("образ не стандартного вида")) : undefined;
 }
 
 const byTimeDesc = (a: Observation, b: Observation) => ms(b.measuredAt) - ms(a.measuredAt);
@@ -54,8 +93,9 @@ function allOf(obs: Observation[], nodeId: string, source: SourceKind, check: st
 
 type CycleKind = "full" | "partial" | "fail" | "incomplete";
 
-interface Cycle {
+export interface Cycle {
   probeSet: string;
+  rows: { point: string; status: ObsStatus }[];
   at: string;
   lastAt: string;
   ttlSec: number;
@@ -81,6 +121,7 @@ function toCycle(g: Observation[], now: string): Cycle {
   const times = g.map((o) => o.measuredAt).sort();
   return {
     probeSet: g[0].probeSet ?? "",
+    rows: g.map((o) => ({ point: o.point, status: o.status })),
     at: times[0],
     lastAt: times[times.length - 1],
     ttlSec: Math.min(...g.map((o) => o.ttlSec)),
@@ -182,7 +223,7 @@ function ruleR1(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incide
   const gap = latest(obs, node.id, "ops", "report_gap");
   const collector = latest(obs, node.id, "ops", "collector");
   const opsAddr = latest(obs, node.id, "ops", "inventory_address");
-  const gapStart = typeof gap?.value === "string" ? gap.value : (gap?.since ?? report?.measuredAt);
+  const gapStart = isoOf(gap?.value) ?? isoOf(gap?.since) ?? report?.measuredAt;
   const base = {
     id: `R1:${node.id}`,
     nodeId: node.id,
@@ -201,7 +242,7 @@ function ruleR1(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incide
         facts: [
           tr("Свежий корректный отчёт получен {at}.", { at: fmtUtc(report.measuredAt) }),
           ...(gapStart ? [tr("Перерыв начался {at}.", { at: fmtUtc(gapStart) })] : []),
-          ...(opsAddr?.note ? [tr("Ops: {note}.", { note: tr(opsAddr.note) })] : []),
+          ...(opsAddr && typeof opsAddr.value === "string" && !addrDiffers ? [tr("Адрес узла в инвентаре Ops совпадает с адресом, по которому доступен SSH.")] : []),
         ],
         nextStep: tr("Наблюдать: убедиться, что следующие отчёты приходят в срок."),
         openedAt: gapStart ?? report.measuredAt,
@@ -235,7 +276,7 @@ function ruleR1(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incide
   else facts.push(tr("Отчётов Ops от узла нет."));
   facts.push(tr("SSH с ноутбука оператора успешен ({age} назад).", { age: fmtAge(ageSec(ssh, now), tr) }));
   if (metricsHealthy(obs, node.id, now)) facts.push(tr("Метрики узла в норме."));
-  if (collector?.error) facts.push(tr("Сборщик Ops: {error}.", { error: collector.error }));
+  if (collector && collector.status !== "ok") facts.push(tr("Сборщик Ops: {error}.", { error: errorPhrase(collector.error, tr) }));
   if (addrDiffers) facts.push(tr("Адрес узла в инвентаре Ops не совпадает с адресом, по которому доступен SSH."));
   return [
     {
@@ -251,14 +292,43 @@ function ruleR1(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incide
 }
 
 
-function trafficSign(v: number): string {
-  return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1).replace(".", ",")}%`;
+function trafficSign(v: number, tr: Tr): string {
+  return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1).replace(".", tr(","))}%`;
 }
 
 function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: string, tr: Tr): Incident[] {
   const cycles = cyclesOf(obs, node.id, now);
-  if (cycles.length === 0) return [];
   const myStats = stats.filter((s) => s.nodeId === node.id);
+  if (cycles.length === 0) {
+    if (!myStats.some((s) => s.partial + s.fail > 0)) return [];
+    const from = myStats.map((s) => s.firstFailAt ?? s.windowFrom).sort()[0];
+    return [
+      {
+        id: `R2:${node.id}`,
+        nodeId: node.id,
+        rule: "R2",
+        kind: "incident",
+        title: tr("Частичная доступность снаружи"),
+        summary: tr("Свежих внешних проб нет — закрыть или подтвердить инцидент нельзя."),
+        facts: [
+          ...myStats.map((s) =>
+            tr("{set}, TCP 443 из РФ: циклов {total} — {full} полных, {partial} частичных, {fail} без доступа{skipped}.", {
+              set: s.probeSet,
+              total: s.full + s.partial + s.fail + s.skipped,
+              full: s.full,
+              partial: s.partial,
+              fail: s.fail,
+              skipped: s.skipped ? tr(", пропущено {n}", { n: s.skipped }) : "",
+            })
+          ),
+          tr("Потеря данных не считается восстановлением."),
+        ],
+        nextStep: tr("Дождаться нового цикла проб."),
+        openedAt: from,
+        state: "stale-data",
+      },
+    ];
+  }
   const sets = [...new Set(cycles.map((c) => c.probeSet))];
   const hadProblem = cycles.some((c) => c.kind === "partial" || c.kind === "fail") || myStats.some((s) => s.partial + s.fail > 0);
   if (!hadProblem) return [];
@@ -300,7 +370,7 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
   } else openedAt = failCycles[0]?.at ?? cycles[cycles.length - 1].at;
 
   const facts: string[] = [];
-  if (!panel) facts.push(tr("Данных панели об узле нет."));
+  if (!panel) facts.push(tr("Данных панели нет."));
   else if (!panelFresh) facts.push(tr("Данные панели устарели ({age} назад).", { age: fmtAge(ageSec(panel, now), tr) }));
   else if (!panelOnline) facts.push(tr("Панель не видит узел."));
   else facts.push(tr("Панель: узел online, данные свежие ({age} назад).", { age: fmtAge(ageSec(panel, now), tr) }));
@@ -345,17 +415,17 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
   const lat = latest(obs, node.id, "probe", "vpn_latency_max");
   if (lat && isFresh(lat, now) && typeof lat.value === "number")
     facts.push(
-      lat.note
-        ? tr("Самый долгий запрос занял {v} {unit} ({note}).", { v: lat.value, unit: lat.unit ? tr(lat.unit) : "", note: tr(lat.note) })
-        : tr("Самый долгий запрос занял {v} {unit}.", { v: lat.value, unit: lat.unit ? tr(lat.unit) : "" })
+      lat.baseline !== undefined
+        ? tr("Самый долгий запрос занял {v} мс (обычно около {b} мс).", { v: lat.value, b: lat.baseline })
+        : tr("Самый долгий запрос занял {v} мс.", { v: lat.value })
     );
   const traffic = latest(obs, node.id, "panel", "traffic_delta");
   if (traffic && isFresh(traffic, now) && typeof traffic.value === "number" && Math.abs(traffic.value) >= 20) {
-    facts.push(tr("Трафик узла {v} за сопоставимые часы.", { v: trafficSign(traffic.value) }));
+    facts.push(tr("Трафик узла {v} за сопоставимые часы.", { v: trafficSign(traffic.value, tr) }));
     const up: string[] = [];
     for (const other of new Set(obs.filter((o) => o.check === "traffic_delta" && o.nodeId !== node.id).map((o) => o.nodeId))) {
       const o = latest(obs, other, "panel", "traffic_delta");
-      if (o && isFresh(o, now) && typeof o.value === "number" && o.value >= 20) up.push(`${other} ${trafficSign(o.value)}`);
+      if (o && isFresh(o, now) && typeof o.value === "number" && o.value >= 20) up.push(`${other} ${trafficSign(o.value, tr)}`);
     }
     if (up.length) facts.push(tr("Рост у других узлов: {list} — перераспределение возможно, но не доказано.", { list: up.join(", ") }));
   }
@@ -370,15 +440,18 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
   };
 
   if (panelFresh && !panelOnline) {
-    if (!freshProblem) return [];
     return [
       {
         ...base,
-        summary: tr("Панель не видит узел, внешние пробы частичны."),
-        facts,
+        summary: anyStale
+          ? tr("Панель не видит узел, свежих внешних проб нет.")
+          : freshProblem
+            ? tr("Панель не видит узел, внешние пробы частичны.")
+            : tr("Панель не видит узел, внешние пробы сейчас без отказов."),
+        facts: anyStale ? [...facts, tr("Потеря данных не считается восстановлением.")] : facts,
         openQuestion: tr("Узел недоступен и для панели, и для части внешних точек: общая причина или две разные проблемы?"),
         nextStep: tr("Проверить связь панели с узлом и состояние ноды."),
-        state: "open",
+        state: anyStale ? "stale-data" : "open",
       },
     ];
   }
@@ -386,7 +459,9 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
     return [
       {
         ...base,
-        summary: tr("Данные панели устарели — подтвердить или закрыть инцидент нельзя."),
+        summary: panel
+          ? tr("Данные панели устарели — подтвердить или закрыть инцидент нельзя.")
+          : tr("Данных панели нет — подтвердить или закрыть инцидент нельзя."),
         facts: [...facts, tr("Потеря данных не считается восстановлением.")],
         nextStep: tr("Дождаться свежих данных панели."),
         state: "stale-data",
@@ -446,12 +521,14 @@ function ruleR3(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incide
   const [cur, prev] = ids;
   if (cur.value === prev.value) return [];
   const created = latest(obs, node.id, "panel", "container_created");
-  const openedAt = typeof created?.value === "string" ? created.value : cur.measuredAt;
+  const openedAt = isoOf(created?.value) ?? cur.measuredAt;
   const images = allOf(obs, node.id, "panel", "container_image");
-  const imageNow = typeof images[0]?.value === "string" ? (images[0].value as string) : undefined;
-  const imagePrev = typeof images[1]?.value === "string" ? (images[1].value as string) : undefined;
+  const rawNow = images[0]?.value;
+  const rawPrev = images[1]?.value;
+  const imageNow = safeImage(rawNow, tr);
+  const imagePrev = safeImage(rawPrev, tr);
   const known = imageNow !== undefined && imagePrev !== undefined;
-  const same = known && imageNow === imagePrev;
+  const same = known && rawNow === rawPrev;
   const facts = [
     tr("Контейнер remnanode пересоздан {at}: идентификатор контейнера сменился.", { at: fmtUtc(openedAt) }),
     same

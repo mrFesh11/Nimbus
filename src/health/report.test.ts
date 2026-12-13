@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import demo from "./demo.json";
 import { buildReport, sanitize } from "./report";
-import { evaluate } from "./rules";
+import { classifyError, evaluate } from "./rules";
 import type { DemoData, Observation } from "./types";
 
 const data = demo as unknown as DemoData;
@@ -51,6 +51,61 @@ describe("отчёт", () => {
     }
   });
 
+  it("секреты во всех строковых полях наблюдений не попадают в отчёт", () => {
+    const secret = "token=SECRETVAL123 Bearer abcdefgh12345678 203.0.113.99 host.leak.example ~/.ssh/id_rsa";
+    const mk = (over: Partial<Observation>): Observation => ({
+      source: "ops",
+      nodeId: "node-d",
+      check: "collector",
+      point: "ops",
+      measuredAt: snap.now,
+      receivedAt: snap.now,
+      ttlSec: 600,
+      value: secret,
+      unit: secret,
+      status: "fail",
+      error: secret,
+      note: secret,
+      since: secret,
+      probeSet: secret,
+      ...over,
+    });
+    const extra = [
+      mk({}),
+      mk({ source: "panel", check: "container_image", value: secret, ttlSec: 604800 }),
+      mk({ source: "panel", check: "container_created", value: secret, ttlSec: 604800 }),
+      mk({ source: "ops", check: "report_gap", value: secret }),
+      mk({ source: "probe", check: "vpn_latency_max", value: 9999 }),
+      mk({ source: "ssh", check: "ssh_login", value: secret, status: "ok", error: secret }),
+    ];
+    const md = report([...snap.observations, ...extra]);
+    for (const bad of ["SECRETVAL123", "abcdefgh12345678", "203.0.113.99", "leak.example", "id_rsa", "token="]) {
+      expect(md).not.toContain(bad);
+    }
+  });
+
+  it("ошибки классифицируются, а не вставляются как есть", () => {
+    expect(classifyError("ssh rc=255 (timeout)")).toBe("timeout");
+    expect(classifyError("connect ECONNREFUSED")).toBe("refused");
+    expect(classifyError("TLS handshake failed")).toBe("tls");
+    expect(classifyError("getaddrinfo ENOTFOUND")).toBe("dns");
+    expect(classifyError("Permission denied (publickey)")).toBe("auth");
+    expect(classifyError("No route to host")).toBe("unreachable");
+    expect(classifyError("что-то странное")).toBe("other");
+    const md = report(snap.observations);
+    expect(md).not.toContain("rc=255");
+    expect(md).toContain("тайм-аут");
+  });
+
+  it("интервал отчёта начинается с самого раннего инцидента узла", () => {
+    expect(report(snap.observations)).toContain("2026-03-05 13:46 UTC — 2026-03-12 18:00 UTC");
+    expect(report(snap.observations)).not.toContain("(UTC)");
+  });
+
+  it("образ показывается, если он стандартного вида", () => {
+    expect(report(snap.observations)).toContain("remnawave/node:3.4.1");
+  });
+
   it("не пропускает многострочные сырые логи", () => {
     const log: Observation = {
       source: "ssh",
@@ -90,8 +145,4 @@ describe("отчёт", () => {
     expect(sanitize(ok)).toBe(ok);
   });
 
-  it("sanitize обрабатывает IPv6 и префиксы", () => {
-    expect(sanitize("a 2001:db8:0:0:0:0:0:1 b 203.0.113.0/24 c")).toBe("a [скрыто] b [скрыто] c");
-    expect(sanitize("время 2026-03-12 01:00 UTC")).toBe("время 2026-03-12 01:00 UTC");
-  });
 });

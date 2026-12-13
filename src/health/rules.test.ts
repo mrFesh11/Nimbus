@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import demo from "./demo.json";
-import { evaluate, sourceView } from "./rules";
+import { evaluate, makeTr, sourceView } from "./rules";
 import type { DemoData, NodeInfo, Observation, ProbeStats } from "./types";
 
 const data = demo as unknown as DemoData;
@@ -140,6 +140,37 @@ describe("R2 частичная доступность", () => {
     expect(inc[0].summary).toContain("Панель не видит узел");
   });
 
+  it("панель offline, пробы устарели — stale-data, не пропадает", () => {
+    const bad = o({ source: "panel", check: "node_online", status: "fail", value: false });
+    const inc = run([bad, ...cycle(120, "G", PTS, ["p1"])]).filter((i) => i.rule === "R2");
+    expect(inc).toHaveLength(1);
+    expect(inc[0].state).toBe("stale-data");
+    expect(inc[0].summary).toContain("Панель не видит узел");
+  });
+
+  it("панель offline и пробы без отказов — всё равно открыт", () => {
+    const bad = o({ source: "panel", check: "node_online", status: "fail", value: false });
+    const inc = run([bad, ...cycle(12, "G", PTS), ...cycle(6, "G", PTS)], [stats(10)]).filter((i) => i.rule === "R2");
+    expect(inc).toHaveLength(1);
+    expect(inc[0].state).toBe("open");
+  });
+
+  it("нет tcp443-наблюдений, но статистика с отказами — stale-data", () => {
+    const inc = run([panelOk], [stats(10)]).filter((i) => i.rule === "R2");
+    expect(inc).toHaveLength(1);
+    expect(inc[0].state).toBe("stale-data");
+  });
+
+  it("нет наблюдений и чистая статистика — инцидента нет", () => {
+    expect(run([panelOk], [stats(0)]).filter((i) => i.rule === "R2")).toHaveLength(0);
+  });
+
+  it("данных панели нет — отдельная формулировка", () => {
+    const inc = run([...cycle(6, "G", PTS, ["p1"])]).filter((i) => i.rule === "R2");
+    expect(inc[0].state).toBe("stale-data");
+    expect(inc[0].summary).toContain("Данных панели нет");
+  });
+
   it("панель устарела — инцидент не теряется, stale-data", () => {
     const old = o({ source: "panel", check: "node_online", measuredAt: t(60) });
     const inc = run([old, ...cycle(6, "G", PTS, ["p1"])]).filter((i) => i.rule === "R2");
@@ -252,5 +283,16 @@ describe("демо-сценарий", () => {
     const ips = text.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) ?? [];
     expect(ips.length).toBeGreaterThan(0);
     expect(ips.every((ip) => ip.startsWith("203.0.113.") || ip.startsWith("198.51.100."))).toBe(true);
+  });
+});
+
+describe("локаль чисел", () => {
+  it("процент использует разделитель из перевода", () => {
+    const s = data.snapshots[0];
+    const input = { nodes: data.nodes, observations: s.observations, probeStats: s.probeStats, now: s.now };
+    const ru = evaluate(input).find((i) => i.rule === "R2")!.facts.join(" ");
+    const en = evaluate(input, makeTr((x) => (x === "," ? "." : x))).find((i) => i.rule === "R2")!.facts.join(" ");
+    expect(ru).toContain("−70,4%");
+    expect(en).toContain("−70.4%");
   });
 });

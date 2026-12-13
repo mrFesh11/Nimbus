@@ -19,6 +19,7 @@ export interface Observation {
   total?: number;
   note?: string;
   cycleId?: string;
+  baseline?: number;
 }
 
 export interface NodeInfo {
