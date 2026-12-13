@@ -14,73 +14,73 @@
    }
   },
   {
-   "id": "edge-de",
-   "name": "Запад-1",
+   "id": "node-a",
+   "name": "node-a",
    "role": "Узел доступа",
    "site": "Площадка B",
    "address": "203.0.113.21",
    "ids": {
-    "panel": "node-2b91",
-    "ops": "de-1",
-    "probe": "tcp:de-1"
+    "panel": "pn-a",
+    "ops": "ops-a",
+    "probe": "pr-a"
    }
   },
   {
-   "id": "edge-nl",
-   "name": "Запад-2",
+   "id": "node-b",
+   "name": "node-b",
    "role": "Узел доступа",
    "site": "Площадка C",
    "address": "203.0.113.22",
    "ids": {
-    "panel": "node-4c07",
-    "ops": "nl-1",
-    "probe": "tcp:nl-1"
+    "panel": "pn-b",
+    "ops": "ops-b",
+    "probe": "pr-b"
    }
   },
   {
-   "id": "edge-fi",
-   "name": "Север-2",
+   "id": "node-c",
+   "name": "node-c",
    "role": "Узел доступа",
    "site": "Площадка D",
    "address": "203.0.113.23",
    "ids": {
-    "panel": "node-9d15",
-    "ops": "fi-1",
-    "probe": "tcp:fi-1"
+    "panel": "pn-c",
+    "ops": "ops-c",
+    "probe": "pr-c"
    }
   },
   {
-   "id": "edge-north",
-   "name": "Север-1",
+   "id": "node-d",
+   "name": "node-d",
    "role": "Узел доступа",
    "site": "Площадка E",
    "address": "203.0.113.38",
    "ids": {
-    "panel": "node-7f3a",
-    "ops": "north-1",
-    "probe": "tcp:north-1"
+    "panel": "pn-d",
+    "ops": "ops-d",
+    "probe": "pr-d"
    }
   },
   {
-   "id": "relay-ru-1",
-   "name": "Релей РФ-1",
-   "role": "Каскадный релей",
+   "id": "probe-1",
+   "name": "Контрольная точка 1",
+   "role": "Контрольная точка",
    "site": "Площадка F",
    "address": "198.51.100.51",
    "ids": {
-    "panel": "node-r1a2",
-    "ops": "relay-1"
+    "panel": "pn-p1",
+    "ops": "ops-p1"
    }
   },
   {
-   "id": "relay-ru-2",
-   "name": "Релей РФ-2",
-   "role": "Каскадный релей",
+   "id": "probe-2",
+   "name": "Контрольная точка 2",
+   "role": "Контрольная точка",
    "site": "Площадка G",
    "address": "198.51.100.52",
    "ids": {
-    "panel": "node-r2b3",
-    "ops": "relay-2"
+    "panel": "pn-p2",
+    "ops": "ops-p2"
    }
   }
  ],
@@ -205,7 +205,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -216,7 +216,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -228,7 +228,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -240,7 +240,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -252,7 +252,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -263,7 +263,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -274,7 +274,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -285,7 +285,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -296,7 +296,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -307,7 +307,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -318,7 +318,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -331,29 +331,29 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-08T10:00:00Z",
      "receivedAt": "2026-03-08T10:00:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
      "receivedAt": "2026-03-12T17:58:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -364,7 +364,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -376,7 +376,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -388,7 +388,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -400,7 +400,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -412,7 +412,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -424,7 +424,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -436,7 +436,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -448,7 +448,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -460,7 +460,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -472,7 +472,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -484,7 +484,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -496,7 +496,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -508,7 +508,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -520,7 +520,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -532,7 +532,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -544,7 +544,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -556,7 +556,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -568,7 +568,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -580,7 +580,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -592,7 +592,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -604,7 +604,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -616,7 +616,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -628,7 +628,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -639,7 +639,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -651,7 +651,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -663,7 +663,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -675,7 +675,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -686,7 +686,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -697,7 +697,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -708,7 +708,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -719,7 +719,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -730,7 +730,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -741,7 +741,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -754,29 +754,29 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-08T10:00:00Z",
      "receivedAt": "2026-03-08T10:00:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
      "receivedAt": "2026-03-12T17:58:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -787,7 +787,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -799,7 +799,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -811,7 +811,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -823,7 +823,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -835,7 +835,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -847,7 +847,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -859,7 +859,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -871,7 +871,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -883,7 +883,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -895,7 +895,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -907,7 +907,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -919,7 +919,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -931,7 +931,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -943,7 +943,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -955,7 +955,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -967,7 +967,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -979,7 +979,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -991,7 +991,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1003,7 +1003,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1015,7 +1015,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1027,7 +1027,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1039,7 +1039,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1051,7 +1051,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1062,7 +1062,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1074,7 +1074,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1086,7 +1086,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1098,7 +1098,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1109,7 +1109,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1120,7 +1120,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1131,7 +1131,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1142,7 +1142,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1153,7 +1153,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1164,7 +1164,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1177,29 +1177,29 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-08T10:00:00Z",
      "receivedAt": "2026-03-08T10:00:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
      "receivedAt": "2026-03-12T17:58:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1210,7 +1210,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1222,7 +1222,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1234,7 +1234,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1246,7 +1246,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1258,7 +1258,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1270,7 +1270,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1282,7 +1282,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1294,7 +1294,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1306,7 +1306,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1318,7 +1318,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1330,7 +1330,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1342,7 +1342,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1354,7 +1354,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1366,7 +1366,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1378,7 +1378,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1390,7 +1390,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1402,7 +1402,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1414,7 +1414,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1426,7 +1426,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1438,7 +1438,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1450,7 +1450,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1462,7 +1462,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -1474,7 +1474,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1485,7 +1485,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1497,7 +1497,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1509,7 +1509,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1521,7 +1521,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1532,7 +1532,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1543,7 +1543,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1554,7 +1554,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1565,7 +1565,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1576,7 +1576,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1587,7 +1587,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1598,7 +1598,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1610,7 +1610,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1622,7 +1622,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1634,7 +1634,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1645,7 +1645,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1656,7 +1656,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1667,7 +1667,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1678,7 +1678,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1689,7 +1689,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T17:56:00Z",
@@ -1700,7 +1700,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1711,7 +1711,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1723,7 +1723,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1735,7 +1735,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T17:57:00Z",
@@ -1747,7 +1747,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1758,7 +1758,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1769,7 +1769,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1780,7 +1780,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1791,7 +1791,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T17:58:00Z",
@@ -1804,7 +1804,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-09T20:00:00Z",
@@ -1815,7 +1815,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-10T09:20:00Z",
@@ -1826,7 +1826,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_created",
      "point": "панель",
      "measuredAt": "2026-03-10T09:20:00Z",
@@ -1837,7 +1837,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-05T13:46:00Z",
@@ -1849,7 +1849,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "report_gap",
      "point": "ops",
      "measuredAt": "2026-03-12T17:55:00Z",
@@ -1862,7 +1862,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T17:55:00Z",
@@ -1874,7 +1874,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T17:55:00Z",
@@ -1885,7 +1885,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -1898,7 +1898,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -1910,7 +1910,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -1922,7 +1922,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -1935,7 +1935,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -1947,7 +1947,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -1960,7 +1960,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1972,7 +1972,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1984,7 +1984,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -1997,7 +1997,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2009,7 +2009,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2022,7 +2022,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2034,7 +2034,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2046,7 +2046,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2059,7 +2059,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2071,7 +2071,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2084,7 +2084,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2096,7 +2096,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2109,7 +2109,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2121,7 +2121,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2133,7 +2133,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2145,7 +2145,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2158,7 +2158,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2171,7 +2171,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2184,7 +2184,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -2196,7 +2196,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -2208,7 +2208,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -2221,7 +2221,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -2233,7 +2233,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:36:00Z",
@@ -2245,7 +2245,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2257,7 +2257,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2269,7 +2269,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2281,7 +2281,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2293,7 +2293,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:42:00Z",
@@ -2306,7 +2306,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2318,7 +2318,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2330,7 +2330,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2342,7 +2342,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2354,7 +2354,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:48:00Z",
@@ -2366,7 +2366,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2378,7 +2378,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2391,7 +2391,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2403,7 +2403,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2415,7 +2415,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T17:54:00Z",
@@ -2427,9 +2427,9 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "vpn_tunnel",
-     "point": "relay-ru-1 (через туннель)",
+     "point": "контрольная точка 1",
      "measuredAt": "2026-03-12T17:53:00Z",
      "receivedAt": "2026-03-12T17:53:03Z",
      "ttlSec": 1800,
@@ -2439,9 +2439,9 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "vpn_tunnel",
-     "point": "relay-ru-2 (через туннель)",
+     "point": "контрольная точка 2",
      "measuredAt": "2026-03-12T17:53:00Z",
      "receivedAt": "2026-03-12T17:53:03Z",
      "ttlSec": 1800,
@@ -2451,9 +2451,9 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "vpn_latency_max",
-     "point": "relay-ru-2 (через туннель)",
+     "point": "контрольная точка 2",
      "measuredAt": "2026-03-12T17:53:00Z",
      "receivedAt": "2026-03-12T17:53:03Z",
      "ttlSec": 1800,
@@ -2465,7 +2465,7 @@
    ],
    "probeStats": [
     {
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2491,7 +2491,7 @@
      ]
     },
     {
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2515,7 +2515,7 @@
      ]
     },
     {
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2541,7 +2541,7 @@
      ]
     },
     {
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2565,7 +2565,7 @@
      ]
     },
     {
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2591,7 +2591,7 @@
      ]
     },
     {
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2615,7 +2615,7 @@
      ]
     },
     {
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2638,10 +2638,11 @@
       "RU · Провайдер D · Казань",
       "RU · Провайдер E · Новосибирск",
       "RU · Провайдер F · Екатеринбург"
-     ]
+     ],
+     "firstFailAt": "2026-03-12T01:00:00Z"
     },
     {
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:00:00Z",
@@ -2662,7 +2663,8 @@
       "RU · Казань",
       "RU · Новосибирск",
       "RU · Самара"
-     ]
+     ],
+     "firstFailAt": "2026-03-12T01:00:00Z"
     }
    ]
   },
@@ -2786,7 +2788,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -2797,7 +2799,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -2809,7 +2811,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -2821,7 +2823,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -2833,7 +2835,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -2844,7 +2846,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -2855,7 +2857,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -2866,7 +2868,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -2877,7 +2879,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -2888,7 +2890,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -2899,7 +2901,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -2912,29 +2914,29 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-08T10:00:00Z",
      "receivedAt": "2026-03-08T10:00:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
      "receivedAt": "2026-03-12T18:28:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -2945,7 +2947,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -2957,7 +2959,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -2969,7 +2971,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -2981,7 +2983,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -2993,7 +2995,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3005,7 +3007,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3017,7 +3019,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3029,7 +3031,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3041,7 +3043,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3053,7 +3055,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3065,7 +3067,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3077,7 +3079,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3089,7 +3091,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3101,7 +3103,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3113,7 +3115,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3125,7 +3127,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3137,7 +3139,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3149,7 +3151,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3161,7 +3163,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3173,7 +3175,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3185,7 +3187,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3197,7 +3199,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3209,7 +3211,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3220,7 +3222,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3232,7 +3234,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3244,7 +3246,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3256,7 +3258,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3267,7 +3269,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3278,7 +3280,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3289,7 +3291,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -3300,7 +3302,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -3311,7 +3313,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -3322,7 +3324,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3335,29 +3337,29 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-08T10:00:00Z",
      "receivedAt": "2026-03-08T10:00:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
      "receivedAt": "2026-03-12T18:28:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3368,7 +3370,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3380,7 +3382,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3392,7 +3394,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3404,7 +3406,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3416,7 +3418,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3428,7 +3430,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3440,7 +3442,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3452,7 +3454,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3464,7 +3466,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3476,7 +3478,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3488,7 +3490,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3500,7 +3502,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3512,7 +3514,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3524,7 +3526,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3536,7 +3538,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3548,7 +3550,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3560,7 +3562,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3572,7 +3574,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3584,7 +3586,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3596,7 +3598,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3608,7 +3610,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3620,7 +3622,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3632,7 +3634,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3643,7 +3645,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3655,7 +3657,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3667,7 +3669,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -3679,7 +3681,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3690,7 +3692,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3701,7 +3703,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3712,7 +3714,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -3723,7 +3725,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -3734,7 +3736,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -3745,7 +3747,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3758,29 +3760,29 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-08T10:00:00Z",
      "receivedAt": "2026-03-08T10:00:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
      "receivedAt": "2026-03-12T18:28:03Z",
      "ttlSec": 604800,
-     "value": "a7c4e1b07d92",
+     "value": "a6c4e1b07d92",
      "status": "ok"
     },
     {
      "source": "panel",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -3791,7 +3793,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3803,7 +3805,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3815,7 +3817,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3827,7 +3829,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3839,7 +3841,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3851,7 +3853,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3863,7 +3865,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3875,7 +3877,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3887,7 +3889,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3899,7 +3901,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3911,7 +3913,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3923,7 +3925,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Провайдер F · Екатеринбург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -3935,7 +3937,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3947,7 +3949,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3959,7 +3961,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3971,7 +3973,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3983,7 +3985,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -3995,7 +3997,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4007,7 +4009,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4019,7 +4021,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4031,7 +4033,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4043,7 +4045,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4055,7 +4057,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4066,7 +4068,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4078,7 +4080,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4090,7 +4092,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4102,7 +4104,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4113,7 +4115,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4124,7 +4126,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4135,7 +4137,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -4146,7 +4148,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -4157,7 +4159,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-1",
+     "nodeId": "probe-1",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -4168,7 +4170,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4179,7 +4181,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4191,7 +4193,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4203,7 +4205,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4215,7 +4217,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4226,7 +4228,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4237,7 +4239,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4248,7 +4250,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -4259,7 +4261,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -4270,7 +4272,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "relay-ru-2",
+     "nodeId": "probe-2",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T18:26:00Z",
@@ -4281,7 +4283,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "ssh_login",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4292,7 +4294,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "cpu",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4304,7 +4306,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "ram",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4316,7 +4318,7 @@
     },
     {
      "source": "ssh",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "disk",
      "point": "ноутбук оператора",
      "measuredAt": "2026-03-12T18:27:00Z",
@@ -4328,7 +4330,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "node_online",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4339,7 +4341,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "xray",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4350,7 +4352,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "connected_address",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4361,7 +4363,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_image",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4372,7 +4374,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "traffic_delta",
      "point": "панель",
      "measuredAt": "2026-03-12T18:28:00Z",
@@ -4385,7 +4387,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-09T20:00:00Z",
@@ -4396,7 +4398,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_id",
      "point": "панель",
      "measuredAt": "2026-03-10T09:20:00Z",
@@ -4407,7 +4409,7 @@
     },
     {
      "source": "panel",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "container_created",
      "point": "панель",
      "measuredAt": "2026-03-10T09:20:00Z",
@@ -4418,7 +4420,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "report",
      "point": "ops",
      "measuredAt": "2026-03-12T18:22:00Z",
@@ -4429,7 +4431,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "report_gap",
      "point": "ops",
      "measuredAt": "2026-03-12T18:22:00Z",
@@ -4442,7 +4444,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "collector",
      "point": "ops",
      "measuredAt": "2026-03-12T18:22:00Z",
@@ -4453,7 +4455,7 @@
     },
     {
      "source": "ops",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "inventory_address",
      "point": "ops",
      "measuredAt": "2026-03-12T18:22:00Z",
@@ -4465,7 +4467,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4477,7 +4479,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4490,7 +4492,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4502,7 +4504,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4514,7 +4516,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4527,7 +4529,19 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
+     "check": "tcp443",
+     "point": "RU · Провайдер F · Екатеринбург",
+     "measuredAt": "2026-03-12T18:06:00Z",
+     "receivedAt": "2026-03-12T18:06:03Z",
+     "ttlSec": 900,
+     "value": true,
+     "status": "ok",
+     "probeSet": "Globalping"
+    },
+    {
+     "source": "probe",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4539,7 +4553,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4551,7 +4565,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4563,7 +4577,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4576,7 +4590,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4589,7 +4603,19 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
+     "check": "tcp443",
+     "point": "RU · Провайдер F · Екатеринбург",
+     "measuredAt": "2026-03-12T18:12:00Z",
+     "receivedAt": "2026-03-12T18:12:03Z",
+     "ttlSec": 900,
+     "value": true,
+     "status": "ok",
+     "probeSet": "Globalping"
+    },
+    {
+     "source": "probe",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4602,7 +4628,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4614,7 +4640,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4627,7 +4653,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4639,7 +4665,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4651,7 +4677,19 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
+     "check": "tcp443",
+     "point": "RU · Провайдер F · Екатеринбург",
+     "measuredAt": "2026-03-12T18:18:00Z",
+     "receivedAt": "2026-03-12T18:18:03Z",
+     "ttlSec": 900,
+     "value": true,
+     "status": "ok",
+     "probeSet": "Globalping"
+    },
+    {
+     "source": "probe",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер A · Москва",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4663,7 +4701,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер B · Москва",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4675,7 +4713,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер C · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4687,7 +4725,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер D · Казань",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4700,7 +4738,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Провайдер E · Новосибирск",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4712,7 +4750,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4724,7 +4762,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4736,7 +4774,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4748,7 +4786,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4761,7 +4799,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:06:00Z",
@@ -4773,7 +4811,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4785,7 +4823,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4797,7 +4835,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4809,7 +4847,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4821,7 +4859,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:12:00Z",
@@ -4833,7 +4871,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4845,7 +4883,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4857,7 +4895,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4870,7 +4908,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4882,7 +4920,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:18:00Z",
@@ -4894,7 +4932,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Москва",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4906,7 +4944,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Санкт-Петербург",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4918,7 +4956,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Казань",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4930,7 +4968,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Новосибирск",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4942,7 +4980,7 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "tcp443",
      "point": "RU · Самара",
      "measuredAt": "2026-03-12T18:24:00Z",
@@ -4955,9 +4993,9 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "vpn_tunnel",
-     "point": "relay-ru-1 (через туннель)",
+     "point": "контрольная точка 1",
      "measuredAt": "2026-03-12T18:23:00Z",
      "receivedAt": "2026-03-12T18:23:03Z",
      "ttlSec": 1800,
@@ -4967,9 +5005,9 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "vpn_tunnel",
-     "point": "relay-ru-2 (через туннель)",
+     "point": "контрольная точка 2",
      "measuredAt": "2026-03-12T18:23:00Z",
      "receivedAt": "2026-03-12T18:23:03Z",
      "ttlSec": 1800,
@@ -4979,21 +5017,21 @@
     },
     {
      "source": "probe",
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "check": "vpn_latency_max",
-     "point": "relay-ru-2 (через туннель)",
+     "point": "контрольная точка 2",
      "measuredAt": "2026-03-12T18:23:00Z",
      "receivedAt": "2026-03-12T18:23:03Z",
      "ttlSec": 1800,
      "value": 4674,
      "status": "ok",
      "unit": "мс",
-     "note": "один запрос; обычно около 443 мс"
+     "note": "обычно около 443 мс"
     }
    ],
    "probeStats": [
     {
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5019,7 +5057,7 @@
      ]
     },
     {
-     "nodeId": "edge-de",
+     "nodeId": "node-a",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5043,7 +5081,7 @@
      ]
     },
     {
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5069,7 +5107,7 @@
      ]
     },
     {
-     "nodeId": "edge-nl",
+     "nodeId": "node-b",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5093,7 +5131,7 @@
      ]
     },
     {
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5119,7 +5157,7 @@
      ]
     },
     {
-     "nodeId": "edge-fi",
+     "nodeId": "node-c",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5143,7 +5181,7 @@
      ]
     },
     {
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "probeSet": "Globalping",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5165,10 +5203,11 @@
       "RU · Провайдер D · Казань",
       "RU · Провайдер E · Новосибирск",
       "RU · Провайдер F · Екатеринбург"
-     ]
+     ],
+     "firstFailAt": "2026-03-12T01:00:00Z"
     },
     {
-     "nodeId": "edge-north",
+     "nodeId": "node-d",
      "probeSet": "Check-Host",
      "windowFrom": "2026-03-12T01:00:00Z",
      "windowTo": "2026-03-12T18:30:00Z",
@@ -5189,7 +5228,8 @@
       "RU · Казань",
       "RU · Новосибирск",
       "RU · Самара"
-     ]
+     ],
+     "firstFailAt": "2026-03-12T01:00:00Z"
     }
    ]
   }

@@ -10,7 +10,18 @@ import type {
   TimelineEntry,
 } from "./types";
 
+export type Tr = (template: string, vars?: Record<string, string | number>) => string;
+
+export const fill: Tr = (template, vars) =>
+  vars ? template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : template;
+
+export const makeTr =
+  (t: (s: string) => string): Tr =>
+  (template, vars) =>
+    fill(t(template), vars);
+
 const ms = (iso: string) => Date.parse(iso);
+const CYCLE_WINDOW_MS = 120_000;
 
 export function isFresh(o: Observation, now: string): boolean {
   return ms(o.measuredAt) + o.ttlSec * 1000 >= ms(now);
@@ -20,11 +31,11 @@ export function ageSec(o: Observation, now: string): number {
   return Math.max(0, Math.round((ms(now) - ms(o.measuredAt)) / 1000));
 }
 
-export function fmtAge(sec: number): string {
-  if (sec < 60) return `${sec} с`;
-  if (sec < 3600) return `${Math.round(sec / 60)} мин`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)} ч ${Math.round((sec % 3600) / 60)} мин`;
-  return `${Math.floor(sec / 86400)} д ${Math.round((sec % 86400) / 3600)} ч`;
+export function fmtAge(sec: number, tr: Tr = fill): string {
+  if (sec < 60) return `${sec} ${tr("с")}`;
+  if (sec < 3600) return `${Math.round(sec / 60)} ${tr("мин")}`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} ${tr("ч")} ${Math.round((sec % 3600) / 60)} ${tr("мин")}`;
+  return `${Math.floor(sec / 86400)} ${tr("д")} ${Math.round((sec % 86400) / 3600)} ${tr("ч")}`;
 }
 
 export function fmtUtc(iso: string): string {
@@ -46,6 +57,8 @@ type CycleKind = "full" | "partial" | "fail" | "incomplete";
 interface Cycle {
   probeSet: string;
   at: string;
+  lastAt: string;
+  ttlSec: number;
   points: string[];
   failed: string[];
   unknown: string[];
@@ -53,35 +66,64 @@ interface Cycle {
   fresh: boolean;
 }
 
-function cyclesOf(obs: Observation[], nodeId: string, now: string): Cycle[] {
-  const groups = new Map<string, Observation[]>();
+function toCycle(g: Observation[], now: string): Cycle {
+  const failed = g.filter((o) => o.status === "fail" || o.status === "partial").map((o) => o.point);
+  const unknown = g.filter((o) => o.status === "unknown").map((o) => o.point);
+  const okCount = g.filter((o) => o.status === "ok").length;
+  const kind: CycleKind =
+    failed.length === 0 && unknown.length === 0
+      ? "full"
+      : failed.length > 0 && okCount === 0
+        ? "fail"
+        : failed.length > 0
+          ? "partial"
+          : "incomplete";
+  const times = g.map((o) => o.measuredAt).sort();
+  return {
+    probeSet: g[0].probeSet ?? "",
+    at: times[0],
+    lastAt: times[times.length - 1],
+    ttlSec: Math.min(...g.map((o) => o.ttlSec)),
+    points: g.map((o) => o.point).sort(),
+    failed,
+    unknown,
+    kind,
+    fresh: g.every((o) => isFresh(o, now)),
+  };
+}
+
+export function cyclesOf(obs: Observation[], nodeId: string, now: string): Cycle[] {
+  const bySet = new Map<string, Observation[]>();
   for (const o of obs) {
     if (o.nodeId !== nodeId || o.source !== "probe" || o.check !== "tcp443") continue;
-    const key = `${o.probeSet ?? ""}|${o.measuredAt}`;
-    groups.set(key, [...(groups.get(key) ?? []), o]);
+    const k = o.probeSet ?? "";
+    bySet.set(k, [...(bySet.get(k) ?? []), o]);
   }
   const out: Cycle[] = [];
-  for (const g of groups.values()) {
-    const failed = g.filter((o) => o.status === "fail" || o.status === "partial").map((o) => o.point);
-    const unknown = g.filter((o) => o.status === "unknown").map((o) => o.point);
-    const okCount = g.filter((o) => o.status === "ok").length;
-    const kind: CycleKind =
-      failed.length === 0 && unknown.length === 0
-        ? "full"
-        : failed.length > 0 && okCount === 0
-          ? "fail"
-          : failed.length > 0
-            ? "partial"
-            : "incomplete";
-    out.push({
-      probeSet: g[0].probeSet ?? "",
-      at: g[0].measuredAt,
-      points: g.map((o) => o.point).sort(),
-      failed,
-      unknown,
-      kind,
-      fresh: g.every((o) => isFresh(o, now)),
-    });
+  for (const list of bySet.values()) {
+    const groups: Observation[][] = [];
+    const ids = new Map<string, Observation[]>();
+    const sorted = [...list].sort((a, b) => ms(a.measuredAt) - ms(b.measuredAt));
+    let start = 0;
+    let cur: Observation[] = [];
+    for (const o of sorted) {
+      if (o.cycleId) {
+        const g = ids.get(o.cycleId);
+        if (g) g.push(o);
+        else {
+          const ng = [o];
+          ids.set(o.cycleId, ng);
+          groups.push(ng);
+        }
+        continue;
+      }
+      if (cur.length === 0 || ms(o.measuredAt) - start > CYCLE_WINDOW_MS) {
+        cur = [o];
+        start = ms(o.measuredAt);
+        groups.push(cur);
+      } else cur.push(o);
+    }
+    for (const g of groups) out.push(toCycle(g, now));
   }
   return out.sort((a, b) => ms(b.at) - ms(a.at));
 }
@@ -127,75 +169,81 @@ export function sourceViews(obs: Observation[], nodeId: string, now: string): So
   return (["ssh", "panel", "probe", "ops"] as SourceKind[]).map((s) => sourceView(obs, nodeId, s, now));
 }
 
-function freshOk(o: Observation | undefined, now: string): boolean {
-  return !!o && isFresh(o, now) && o.status === "ok";
+const isFreshOk = (o: Observation | undefined, now: string) => !!o && isFresh(o, now) && o.status === "ok";
+
+function metricsHealthy(obs: Observation[], nodeId: string, now: string): boolean {
+  const vals = ["cpu", "ram", "disk"].map((c) => latest(obs, nodeId, "ssh", c));
+  return vals.every((o) => !!o && isFresh(o, now) && typeof o.value === "number" && o.value < 90);
 }
 
-function ruleR1(node: NodeInfo, obs: Observation[], now: string): Incident[] {
+function ruleR1(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incident[] {
   const ssh = latest(obs, node.id, "ssh", "ssh_login");
   const report = latest(obs, node.id, "ops", "report");
   const gap = latest(obs, node.id, "ops", "report_gap");
   const collector = latest(obs, node.id, "ops", "collector");
-  const reportFresh = freshOk(report, now);
+  const opsAddr = latest(obs, node.id, "ops", "inventory_address");
   const gapStart = typeof gap?.value === "string" ? gap.value : (gap?.since ?? report?.measuredAt);
   const base = {
     id: `R1:${node.id}`,
     nodeId: node.id,
     rule: "R1" as const,
     kind: "incident" as const,
-    title: "Потеря телеметрии Ops",
+    title: tr("Потеря телеметрии Ops"),
   };
-  const panelAddr = latest(obs, node.id, "panel", "connected_address");
-  const opsAddr = latest(obs, node.id, "ops", "inventory_address");
-  const addrDiffers =
-    !!panelAddr && !!opsAddr && typeof panelAddr.value === "string" && typeof opsAddr.value === "string" && panelAddr.value !== opsAddr.value;
+  const addrDiffers = !!opsAddr && typeof opsAddr.value === "string" && opsAddr.value !== node.address;
 
-  if (reportFresh && report) {
+  if (report && isFresh(report, now) && report.status === "ok") {
     if (!gap) return [];
     return [
       {
         ...base,
-        summary: "Отчёты Ops снова приходят.",
+        summary: tr("Отчёты Ops снова приходят."),
         facts: [
-          `Свежий корректный отчёт получен ${fmtUtc(report.measuredAt)}.`,
-          ...(gapStart ? [`Перерыв начался ${fmtUtc(gapStart)}.`] : []),
-          ...(opsAddr?.note ? [`Адрес в инвентаре Ops: ${opsAddr.note}.`] : []),
+          tr("Свежий корректный отчёт получен {at}.", { at: fmtUtc(report.measuredAt) }),
+          ...(gapStart ? [tr("Перерыв начался {at}.", { at: fmtUtc(gapStart) })] : []),
+          ...(opsAddr?.note ? [tr("Ops: {note}.", { note: tr(opsAddr.note) })] : []),
         ],
-        nextStep: "Наблюдать: убедиться, что следующие отчёты приходят в срок.",
+        nextStep: tr("Наблюдать: убедиться, что следующие отчёты приходят в срок."),
         openedAt: gapStart ?? report.measuredAt,
         closedAt: report.measuredAt,
         state: "resolved",
       },
     ];
   }
-  if (!ssh && !gap) return [];
   const openedAt = gapStart ?? report?.measuredAt ?? now;
-  if (!ssh || !freshOk(ssh, now)) {
+  if (!ssh) return [];
+  if (!isFresh(ssh, now)) {
     if (!gap) return [];
     return [
       {
         ...base,
-        summary: "Нет свежих данных, чтобы подтвердить или закрыть потерю телеметрии.",
-        facts: ["SSH-проверка устарела или не выполнена; данные источников неполные."],
-        nextStep: "Повторить SSH-проверку с ноутбука оператора.",
+        summary: tr("Нет свежих данных, чтобы подтвердить или закрыть потерю телеметрии."),
+        facts: [tr("SSH-проверка устарела; данные источников неполные.")],
+        nextStep: tr("Повторить SSH-проверку с ноутбука оператора."),
         openedAt,
         state: "stale-data",
       },
     ];
   }
-  const facts = [
-    report ? `Последний принятый отчёт Ops: ${fmtUtc(report.measuredAt)} (${fmtAge(ageSec(report, now))} назад).` : "Отчётов Ops от узла нет.",
-    `SSH с ноутбука оператора успешен (${fmtAge(ageSec(ssh, now))} назад), метрики в норме.`,
-  ];
-  if (collector?.error) facts.push(`Сборщик Ops: ${collector.error}.`);
-  if (addrDiffers) facts.push("Адрес узла в инвентаре Ops не совпадает с адресом, по которому его видит панель.");
+  if (ssh.status !== "ok") return [];
+
+  const facts: string[] = [];
+  const reportFailed = !!report && isFresh(report, now) && report.status !== "ok";
+  if (report && !reportFailed)
+    facts.push(tr("Последний принятый отчёт Ops: {at} ({age} назад).", { at: fmtUtc(report.measuredAt), age: fmtAge(ageSec(report, now), tr) }));
+  else if (reportFailed) facts.push(tr("Свежий отчёт Ops пришёл со статусом сбоя."));
+  else facts.push(tr("Отчётов Ops от узла нет."));
+  facts.push(tr("SSH с ноутбука оператора успешен ({age} назад).", { age: fmtAge(ageSec(ssh, now), tr) }));
+  if (metricsHealthy(obs, node.id, now)) facts.push(tr("Метрики узла в норме."));
+  if (collector?.error) facts.push(tr("Сборщик Ops: {error}.", { error: collector.error }));
+  if (addrDiffers) facts.push(tr("Адрес узла в инвентаре Ops не совпадает с адресом, по которому доступен SSH."));
   return [
     {
       ...base,
-      summary: "Узел доступен по SSH, но отчёты Ops от него не приходят.",
+      summary: reportFailed ? tr("Отчёт Ops пришёл с ошибкой, хотя узел доступен по SSH.") : tr("Узел доступен по SSH, но отчёты Ops от него не приходят."),
       facts,
-      openQuestion: addrDiffers ? undefined : "Почему сборщик не получает отчёты, если SSH с другой точки работает?",
-      nextStep: "Проверить адрес узла в инвентаре Ops.",
+      openQuestion: addrDiffers ? undefined : tr("Почему Ops не получает отчёты, если SSH с другой точки работает?"),
+      nextStep: addrDiffers ? tr("Проверить адрес узла в инвентаре Ops.") : tr("Проверить доступ Ops к узлу."),
       openedAt,
       state: "open",
     },
@@ -203,25 +251,35 @@ function ruleR1(node: NodeInfo, obs: Observation[], now: string): Incident[] {
 }
 
 
-function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: string): Incident[] {
-  const panelOnline = latest(obs, node.id, "panel", "node_online");
-  if (!panelOnline || !freshOk(panelOnline, now) || panelOnline.value !== true) return [];
+function trafficSign(v: number): string {
+  return `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1).replace(".", ",")}%`;
+}
+
+function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: string, tr: Tr): Incident[] {
   const cycles = cyclesOf(obs, node.id, now);
   if (cycles.length === 0) return [];
   const myStats = stats.filter((s) => s.nodeId === node.id);
   const sets = [...new Set(cycles.map((c) => c.probeSet))];
-  const hadProblem =
-    cycles.some((c) => c.kind === "partial" || c.kind === "fail") || myStats.some((s) => s.partial + s.fail > 0);
+  const hadProblem = cycles.some((c) => c.kind === "partial" || c.kind === "fail") || myStats.some((s) => s.partial + s.fail > 0);
   if (!hadProblem) return [];
+
+  const panel = latest(obs, node.id, "panel", "node_online");
+  const panelFresh = !!panel && isFresh(panel, now);
+  const panelOnline = panelFresh && panel.status === "ok" && panel.value === true;
 
   const perSet = sets.map((set) => {
     const list = cycles.filter((c) => c.probeSet === set);
-    const st = myStats.find((s) => s.probeSet === set);
-    const baseline = st?.baselinePoints ?? list[list.length - 1].points;
-    const last2 = list.slice(0, 2);
-    const setChanged = list.some((c) => !sameSet(c.points, baseline));
-    const closing = last2.length === 2 && last2.every((c) => c.kind === "full" && c.fresh) && !setChanged;
-    return { set, list, st, baseline, setChanged, closing, head: list[0] };
+    const head = list[0];
+    const prev = list[1];
+    const setChanged = !!prev && !sameSet(head.points, prev.points);
+    const closing =
+      !!prev &&
+      head.kind === "full" &&
+      prev.kind === "full" &&
+      head.fresh &&
+      ms(prev.lastAt) + 2 * prev.ttlSec * 1000 >= ms(now) &&
+      !setChanged;
+    return { set, list, st: myStats.find((s) => s.probeSet === set), setChanged, closing, head, prev };
   });
 
   const freshProblem = perSet.some((s) => s.head.fresh && (s.head.kind === "partial" || s.head.kind === "fail"));
@@ -229,45 +287,77 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
   const anyUnknownHead = perSet.some((s) => s.head.fresh && s.head.kind === "incomplete");
   const allClosing = perSet.every((s) => s.closing);
 
+  const firstFails = myStats.map((s) => s.firstFailAt).filter((x): x is string => !!x).sort();
+  const failCycles = cycles.filter((c) => c.kind === "partial" || c.kind === "fail").sort((a, b) => ms(a.at) - ms(b.at));
   const windowFrom = myStats.map((s) => s.windowFrom).sort()[0];
-  const earliestObs = cycles[cycles.length - 1].at;
-  const openedAt = windowFrom ?? earliestObs;
+  let openedAt: string;
+  let startNote: string | undefined;
+  if (firstFails.length) openedAt = firstFails[0];
+  else if (myStats.length === 0 && failCycles.length) openedAt = failCycles[0].at;
+  else if (windowFrom) {
+    openedAt = windowFrom;
+    startNote = tr("Начало не раньше {at}.", { at: fmtUtc(windowFrom) });
+  } else openedAt = failCycles[0]?.at ?? cycles[cycles.length - 1].at;
 
   const facts: string[] = [];
-  facts.push(`Панель: узел online, данные свежие (${fmtAge(ageSec(panelOnline, now))} назад).`);
-  if (windowFrom) facts.push(`Интервал наблюдения: ${fmtUtc(windowFrom)} — ${fmtUtc(myStats[0].windowTo)}.`);
+  if (!panel) facts.push(tr("Данных панели об узле нет."));
+  else if (!panelFresh) facts.push(tr("Данные панели устарели ({age} назад).", { age: fmtAge(ageSec(panel, now), tr) }));
+  else if (!panelOnline) facts.push(tr("Панель не видит узел."));
+  else facts.push(tr("Панель: узел online, данные свежие ({age} назад).", { age: fmtAge(ageSec(panel, now), tr) }));
+  const s0 = [...myStats].sort((a, b) => a.windowFrom.localeCompare(b.windowFrom))[0];
+  if (s0) facts.push(tr("Интервал наблюдения: {from} — {to}.", { from: fmtUtc(s0.windowFrom), to: fmtUtc(s0.windowTo) }));
+  if (startNote) facts.push(startNote);
   for (const s of perSet) {
     if (s.st) {
       const total = s.st.full + s.st.partial + s.st.fail + s.st.skipped;
       facts.push(
-        `${s.set}, TCP 443 из РФ: циклов ${total} — ${s.st.full} полных, ${s.st.partial} частичных, ${s.st.fail} без доступа${s.st.skipped ? `, пропущено ${s.st.skipped}` : ""}.`
+        tr("{set}, TCP 443 из РФ: циклов {total} — {full} полных, {partial} частичных, {fail} без доступа{skipped}.", {
+          set: s.set,
+          total,
+          full: s.st.full,
+          partial: s.st.partial,
+          fail: s.st.fail,
+          skipped: s.st.skipped ? tr(", пропущено {n}", { n: s.st.skipped }) : "",
+        })
       );
     }
     const h = s.head;
     const okN = h.points.length - h.failed.length - h.unknown.length;
     facts.push(
-      `${s.set}, последний цикл (${fmtUtc(h.at)}): доступно ${okN} из ${h.points.length}${h.failed.length ? `; недоступны: ${h.failed.join(", ")}` : ""}${h.unknown.length ? `; нет данных: ${h.unknown.join(", ")}` : ""}.`
+      tr("{set}, последний цикл ({at}): доступно {ok} из {all}{failed}{unknown}.", {
+        set: s.set,
+        at: fmtUtc(h.at),
+        ok: okN,
+        all: h.points.length,
+        failed: h.failed.length ? tr("; недоступны: {list}", { list: h.failed.join(", ") }) : "",
+        unknown: h.unknown.length ? tr("; нет данных: {list}", { list: h.unknown.join(", ") }) : "",
+      })
     );
-    if (s.setChanged) {
-      facts.push(`${s.set}: набор точек изменился (${s.baseline.length} → ${s.head.points.length}), сравнение неполное.`);
-    }
+    if (s.setChanged && s.prev)
+      facts.push(tr("{set}: набор точек изменился ({a} → {b}), сравнение неполное.", { set: s.set, a: s.prev.points.length, b: s.head.points.length }));
   }
   const tunnels = obs.filter((o) => o.nodeId === node.id && o.source === "probe" && o.check === "vpn_tunnel" && isFresh(o, now));
   if (tunnels.length) {
     const okSum = tunnels.reduce((a, o) => a + (typeof o.value === "number" ? o.value : 0), 0);
     const totalSum = tunnels.reduce((a, o) => a + (o.total ?? 0), 0);
-    facts.push(`VPN-пробы через туннель с релеев: ${okSum} из ${totalSum} успешны.`);
+    facts.push(tr("VPN-пробы с контрольных точек: {ok} из {total} успешны.", { ok: okSum, total: totalSum }));
   }
   const lat = latest(obs, node.id, "probe", "vpn_latency_max");
-  if (lat && typeof lat.value === "number") facts.push(`Один запрос занял ${lat.value} ${lat.unit ?? ""}${lat.note ? ` (${lat.note})` : ""}.`.replace(" .", "."));
+  if (lat && isFresh(lat, now) && typeof lat.value === "number")
+    facts.push(
+      lat.note
+        ? tr("Самый долгий запрос занял {v} {unit} ({note}).", { v: lat.value, unit: lat.unit ? tr(lat.unit) : "", note: tr(lat.note) })
+        : tr("Самый долгий запрос занял {v} {unit}.", { v: lat.value, unit: lat.unit ? tr(lat.unit) : "" })
+    );
   const traffic = latest(obs, node.id, "panel", "traffic_delta");
-  if (traffic && typeof traffic.value === "number" && Math.abs(traffic.value) >= 20) {
-    const sign = (v: number) => `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1).replace(".", ",")}%`;
-    facts.push(`Трафик узла ${sign(traffic.value)} за сопоставимые часы.`);
-    const up = obs
-      .filter((o) => o.check === "traffic_delta" && o.nodeId !== node.id && typeof o.value === "number" && o.value >= 20)
-      .map((o) => `${o.nodeId} ${sign(o.value as number)}`);
-    if (up.length) facts.push(`Рост у других узлов: ${up.join(", ")} — перераспределение возможно, но не доказано.`);
+  if (traffic && isFresh(traffic, now) && typeof traffic.value === "number" && Math.abs(traffic.value) >= 20) {
+    facts.push(tr("Трафик узла {v} за сопоставимые часы.", { v: trafficSign(traffic.value) }));
+    const up: string[] = [];
+    for (const other of new Set(obs.filter((o) => o.check === "traffic_delta" && o.nodeId !== node.id).map((o) => o.nodeId))) {
+      const o = latest(obs, other, "panel", "traffic_delta");
+      if (o && isFresh(o, now) && typeof o.value === "number" && o.value >= 20) up.push(`${other} ${trafficSign(o.value)}`);
+    }
+    if (up.length) facts.push(tr("Рост у других узлов: {list} — перераспределение возможно, но не доказано.", { list: up.join(", ") }));
   }
 
   const base = {
@@ -275,19 +365,42 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
     nodeId: node.id,
     rule: "R2" as const,
     kind: "incident" as const,
-    title: "Частичная доступность снаружи",
+    title: tr("Частичная доступность снаружи"),
     openedAt,
   };
 
+  if (panelFresh && !panelOnline) {
+    if (!freshProblem) return [];
+    return [
+      {
+        ...base,
+        summary: tr("Панель не видит узел, внешние пробы частичны."),
+        facts,
+        openQuestion: tr("Узел недоступен и для панели, и для части внешних точек: общая причина или две разные проблемы?"),
+        nextStep: tr("Проверить связь панели с узлом и состояние ноды."),
+        state: "open",
+      },
+    ];
+  }
+  if (!panelFresh) {
+    return [
+      {
+        ...base,
+        summary: tr("Данные панели устарели — подтвердить или закрыть инцидент нельзя."),
+        facts: [...facts, tr("Потеря данных не считается восстановлением.")],
+        nextStep: tr("Дождаться свежих данных панели."),
+        state: "stale-data",
+      },
+    ];
+  }
   if (freshProblem) {
     return [
       {
         ...base,
-        summary: "Панель видит узел, но часть внешних точек не достучалась до TCP 443.",
+        summary: tr("Панель видит узел, но часть внешних точек не достучалась до TCP 443."),
         facts,
-        openQuestion:
-          "Причина не установлена: ограничение у отдельных провайдеров, проблема маршрута или нестабильность самих проб? Имеющихся данных не хватает, чтобы различить.",
-        nextStep: "Повторить проверку с тех же точек, сравнить с узлами без проблемы и при необходимости запросить трассировку у оператора связи.",
+        openQuestion: tr("Причина не установлена: ограничение у отдельных провайдеров, проблема маршрута или нестабильность самих проб? Имеющихся данных не хватает, чтобы различить."),
+        nextStep: tr("Повторить проверку с тех же точек, сравнить с узлами без проблемы и при необходимости запросить трассировку у оператора связи."),
         state: "open",
       },
     ];
@@ -296,9 +409,9 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
     return [
       {
         ...base,
-        summary: "Свежих внешних проб нет — закрыть или подтвердить инцидент нельзя.",
-        facts: [...facts, "Потеря данных не считается восстановлением."],
-        nextStep: "Дождаться нового цикла проб.",
+        summary: tr("Свежих внешних проб нет — закрыть или подтвердить инцидент нельзя."),
+        facts: [...facts, tr("Потеря данных не считается восстановлением.")],
+        nextStep: tr("Дождаться нового цикла проб."),
         state: "stale-data",
       },
     ];
@@ -307,9 +420,9 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
     return [
       {
         ...base,
-        summary: "Два подряд полных цикла с тем же набором точек — доступность восстановилась.",
+        summary: tr("Два подряд полных цикла с тем же набором точек — доступность восстановилась."),
         facts,
-        nextStep: "Продолжить наблюдение ещё несколько циклов.",
+        nextStep: tr("Продолжить наблюдение ещё несколько циклов."),
         closedAt: perSet.map((s) => s.head.at).sort()[0],
         state: "resolved",
       },
@@ -318,16 +431,16 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
   return [
     {
       ...base,
-      summary: "Циклы без отказов есть, но закрывать рано: нужно 2 подряд полных цикла с тем же набором точек.",
+      summary: tr("Циклы без отказов есть, но закрывать рано: нужно 2 подряд полных цикла с тем же набором точек."),
       facts,
-      openQuestion: perSet.some((s) => s.setChanged) ? "Сравнение неполное: набор точек изменился." : undefined,
-      nextStep: "Дождаться двух подряд полных циклов с прежним набором точек.",
+      openQuestion: perSet.some((s) => s.setChanged) ? tr("Сравнение неполное: набор точек изменился.") : undefined,
+      nextStep: tr("Дождаться двух подряд полных циклов с прежним набором точек."),
       state: "open",
     },
   ];
 }
 
-function ruleR3(node: NodeInfo, obs: Observation[], now: string): Incident[] {
+function ruleR3(node: NodeInfo, obs: Observation[], now: string, tr: Tr): Incident[] {
   const ids = allOf(obs, node.id, "panel", "container_id");
   if (ids.length < 2) return [];
   const [cur, prev] = ids;
@@ -335,13 +448,18 @@ function ruleR3(node: NodeInfo, obs: Observation[], now: string): Incident[] {
   const created = latest(obs, node.id, "panel", "container_created");
   const openedAt = typeof created?.value === "string" ? created.value : cur.measuredAt;
   const images = allOf(obs, node.id, "panel", "container_image");
-  const imageNow = images[0]?.value;
-  const imagePrev = images[1]?.value ?? images[0]?.value;
-  const sameImage = imageNow !== undefined && imageNow === imagePrev;
+  const imageNow = typeof images[0]?.value === "string" ? (images[0].value as string) : undefined;
+  const imagePrev = typeof images[1]?.value === "string" ? (images[1].value as string) : undefined;
+  const known = imageNow !== undefined && imagePrev !== undefined;
+  const same = known && imageNow === imagePrev;
   const facts = [
-    `Контейнер remnanode пересоздан ${fmtUtc(openedAt)}: идентификатор контейнера сменился.`,
-    sameImage ? `Образ тот же: ${String(imageNow)}.` : `Образ изменился: ${String(imagePrev)} → ${String(imageNow)}.`,
-    "Смена идентификатора сама по себе не доказывает изменение конфигурации.",
+    tr("Контейнер remnanode пересоздан {at}: идентификатор контейнера сменился.", { at: fmtUtc(openedAt) }),
+    same
+      ? tr("Образ тот же: {image}.", { image: imageNow })
+      : known
+        ? tr("Образ изменился: {a} → {b}.", { a: imagePrev, b: imageNow })
+        : tr("Образ не известен: данных об образе нет в одном из наблюдений."),
+    tr("Смена идентификатора сама по себе не доказывает изменение конфигурации."),
   ];
   const recent = ms(now) - ms(openedAt) < 72 * 3600 * 1000;
   return [
@@ -350,37 +468,41 @@ function ruleR3(node: NodeInfo, obs: Observation[], now: string): Incident[] {
       nodeId: node.id,
       rule: "R3",
       kind: "event",
-      title: "Контейнер пересоздан",
-      summary: sameImage ? "Событие, не авария: контейнер пересоздан на том же образе." : "Событие: контейнер пересоздан, версия образа другая.",
+      title: tr("Контейнер пересоздан"),
+      summary: same
+        ? tr("Событие, не авария: контейнер пересоздан на том же образе.")
+        : known
+          ? tr("Событие: контейнер пересоздан, версия образа другая.")
+          : tr("Событие: контейнер пересоздан, образ не известен."),
       facts,
-      nextStep: "Сверить версию образа и конфигурацию с плановым обновлением.",
+      nextStep: tr("Сверить версию образа и конфигурацию с плановым обновлением."),
       openedAt,
       state: recent ? "open" : "resolved",
     },
   ];
 }
 
-export function evaluate(input: RuleInput): Incident[] {
+export function evaluate(input: RuleInput, tr: Tr = fill): Incident[] {
   const out: Incident[] = [];
   for (const n of input.nodes) {
-    out.push(...ruleR1(n, input.observations, input.now));
-    out.push(...ruleR2(n, input.observations, input.probeStats, input.now));
-    out.push(...ruleR3(n, input.observations, input.now));
+    out.push(...ruleR1(n, input.observations, input.now, tr));
+    out.push(...ruleR2(n, input.observations, input.probeStats, input.now, tr));
+    out.push(...ruleR3(n, input.observations, input.now, tr));
   }
   return out;
 }
 
-export function buildTimeline(nodeId: string, incidents: Incident[]): TimelineEntry[] {
+export function buildTimeline(nodeId: string, incidents: Incident[], tr: Tr = fill): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   for (const i of incidents.filter((x) => x.nodeId === nodeId)) {
     if (i.rule === "R1") {
-      entries.push({ at: i.openedAt, nodeId, label: "report_stale: отчёты Ops перестали приходить", tone: "red" });
-      if (i.closedAt) entries.push({ at: i.closedAt, nodeId, label: "Отчёты Ops снова приходят", tone: "green" });
+      entries.push({ at: i.openedAt, nodeId, label: tr("report_stale: отчёты Ops перестали приходить"), tone: "red" });
+      if (i.closedAt) entries.push({ at: i.closedAt, nodeId, label: tr("Отчёты Ops снова приходят"), tone: "green" });
     } else if (i.rule === "R2") {
-      entries.push({ at: i.openedAt, nodeId, label: "Началась частичная недоступность TCP 443 из РФ", tone: "yellow" });
-      if (i.closedAt) entries.push({ at: i.closedAt, nodeId, label: "Доступность восстановилась", tone: "green" });
+      entries.push({ at: i.openedAt, nodeId, label: tr("Началась частичная недоступность TCP 443 из РФ"), tone: "yellow" });
+      if (i.closedAt) entries.push({ at: i.closedAt, nodeId, label: tr("Доступность восстановилась"), tone: "green" });
     } else {
-      entries.push({ at: i.openedAt, nodeId, label: "Контейнер remnanode пересоздан", tone: "muted" });
+      entries.push({ at: i.openedAt, nodeId, label: tr("Контейнер remnanode пересоздан"), tone: "muted" });
     }
   }
   return entries.sort((a, b) => ms(a.at) - ms(b.at));
@@ -388,6 +510,7 @@ export function buildTimeline(nodeId: string, incidents: Incident[]): TimelineEn
 
 export function worstSource(views: SourceView[]): SourceState {
   const order: SourceState[] = ["fail", "partial", "stale", "unknown", "ok"];
-  return order.find((s) => views.some((v) => v.state === s)) ?? "unknown";
+  const active = views.filter((v) => v.ageSec !== null);
+  const pool = active.length ? active : views;
+  return order.find((s) => pool.some((v) => v.state === s)) ?? "unknown";
 }
-

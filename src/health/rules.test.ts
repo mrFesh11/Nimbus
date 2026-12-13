@@ -50,7 +50,35 @@ describe("R1 потеря телеметрии", () => {
     const inc = run([sshOk, staleReport]).filter((i) => i.rule === "R1");
     expect(inc).toHaveLength(1);
     expect(inc[0].state).toBe("open");
+    expect(inc[0].nextStep).toContain("доступ Ops");
+  });
+
+  it("подсказка про инвентарь — только если адрес в Ops отличается", () => {
+    const addr = o({ source: "ops", check: "inventory_address", value: "198.51.100.9", ttlSec: 600 });
+    const inc = run([sshOk, staleReport, addr]).filter((i) => i.rule === "R1");
     expect(inc[0].nextStep).toContain("инвентаре Ops");
+    const same = o({ source: "ops", check: "inventory_address", value: node.address, ttlSec: 600 });
+    expect(run([sshOk, staleReport, same]).filter((i) => i.rule === "R1")[0].nextStep).toContain("доступ Ops");
+  });
+
+  it("не открывается, если SSH отвечает ошибкой", () => {
+    const bad = o({ source: "ssh", check: "ssh_login", status: "fail", value: false });
+    expect(run([bad, staleReport]).filter((i) => i.rule === "R1")).toHaveLength(0);
+  });
+
+  it("свежий отчёт со сбоем — «пришёл с ошибкой»", () => {
+    const failed = o({ source: "ops", check: "report", status: "fail", ttlSec: 600 });
+    const inc = run([sshOk, failed]).filter((i) => i.rule === "R1");
+    expect(inc[0].summary).toContain("с ошибкой");
+  });
+
+  it("«метрики в норме» пишется только при наличии метрик", () => {
+    const txt = (obs: Observation[]) => run(obs).filter((i) => i.rule === "R1")[0].facts.join(" ");
+    expect(txt([sshOk, staleReport])).not.toContain("Метрики");
+    const m = ["cpu", "ram", "disk"].map((c) => o({ source: "ssh", check: c, value: 30 }));
+    expect(txt([sshOk, staleReport, ...m])).toContain("Метрики узла в норме");
+    const hot = [o({ source: "ssh", check: "cpu", value: 95 }), ...m.slice(1)];
+    expect(txt([sshOk, staleReport, ...hot])).not.toContain("Метрики");
   });
 
   it("не открывается, если отчёт свежий", () => {
@@ -104,9 +132,40 @@ describe("R2 частичная доступность", () => {
     expect(run([panelOk, ...cycle(6, "G", PTS), ...cycle(12, "G", PTS)]).filter((i) => i.rule === "R2")).toHaveLength(0);
   });
 
-  it("не открывается, если панель не видит ноду", () => {
+  it("панель свежая и не видит ноду — открыт с отдельным текстом", () => {
     const bad = o({ source: "panel", check: "node_online", status: "fail", value: false });
-    expect(run([bad, ...cycle(6, "G", PTS, ["p1"])]).filter((i) => i.rule === "R2")).toHaveLength(0);
+    const inc = run([bad, ...cycle(6, "G", PTS, ["p1"])]).filter((i) => i.rule === "R2");
+    expect(inc).toHaveLength(1);
+    expect(inc[0].state).toBe("open");
+    expect(inc[0].summary).toContain("Панель не видит узел");
+  });
+
+  it("панель устарела — инцидент не теряется, stale-data", () => {
+    const old = o({ source: "panel", check: "node_online", measuredAt: t(60) });
+    const inc = run([old, ...cycle(6, "G", PTS, ["p1"])]).filter((i) => i.rule === "R2");
+    expect(inc).toHaveLength(1);
+    expect(inc[0].state).toBe("stale-data");
+    expect(inc[0].facts.join(" ")).toContain("Данные панели устарели");
+  });
+
+  it("точки цикла с разницей в 1–2 с — один цикл, partial", () => {
+    const pts = ["p1", "p2", "p3"];
+    const obs = pts.map((point, i) =>
+      o({
+        source: "probe",
+        check: "tcp443",
+        probeSet: "G",
+        point,
+        measuredAt: new Date(Date.parse(t(6)) + i * 1000).toISOString().replace(".000Z", "Z"),
+        ttlSec: 900,
+        status: point === "p2" ? "fail" : "ok",
+        value: point !== "p2",
+      })
+    );
+    const inc = run([panelOk, ...obs]).filter((i) => i.rule === "R2");
+    expect(inc).toHaveLength(1);
+    expect(inc[0].facts.join(" ")).toContain("доступно 2 из 3");
+    expect(sourceView([panelOk, ...obs], "n1", "probe", NOW).state).toBe("partial");
   });
 
   it("закрывается после двух подряд полных циклов", () => {
@@ -122,7 +181,7 @@ describe("R2 частичная доступность", () => {
 
   it("смена набора точек не закрывает инцидент", () => {
     const fewer = PTS.slice(0, 3);
-    const obs = [panelOk, ...cycle(12, "G", fewer), ...cycle(6, "G", fewer)];
+    const obs = [panelOk, ...cycle(12, "G", PTS), ...cycle(6, "G", fewer)];
     const inc = run(obs, [{ ...stats(10), points: fewer }]).filter((i) => i.rule === "R2");
     expect(inc[0].state).toBe("open");
     expect(inc[0].facts.join(" ")).toContain("неполное");
@@ -152,6 +211,14 @@ describe("R3 контейнер пересоздан", () => {
     expect(inc[0].facts.join(" ")).toContain("Образ тот же");
   });
 
+  it("образ неизвестен — без undefined и без «образ тот же»", () => {
+    const inc = run([id("aaa", 3000), id("bbb", 10), img("img:1", 10)]).filter((i) => i.rule === "R3");
+    const txt = inc[0].facts.join(" ") + inc[0].summary;
+    expect(txt).toContain("Образ не известен");
+    expect(txt).not.toContain("undefined");
+    expect(txt).not.toContain("Образ тот же");
+  });
+
   it("не срабатывает при том же id", () => {
     expect(run([id("aaa", 3000), id("aaa", 10)]).filter((i) => i.rule === "R3")).toHaveLength(0);
   });
@@ -166,9 +233,9 @@ describe("демо-сценарий", () => {
   const ev = (i: number) =>
     evaluate({ nodes: data.nodes, observations: data.snapshots[i].observations, probeStats: data.snapshots[i].probeStats, now: data.snapshots[i].now });
 
-  it("первый снимок: три правила на edge-north, остальные узлы чисты", () => {
+  it("первый снимок: три правила на node-d, остальные узлы чисты", () => {
     const inc = ev(0);
-    expect(inc.every((i) => i.nodeId === "edge-north")).toBe(true);
+    expect(inc.every((i) => i.nodeId === "node-d")).toBe(true);
     expect(inc.map((i) => `${i.rule}:${i.state}`).sort()).toEqual(["R1:open", "R2:open", "R3:open"]);
   });
 

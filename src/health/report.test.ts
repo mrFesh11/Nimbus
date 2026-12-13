@@ -6,7 +6,7 @@ import type { DemoData, Observation } from "./types";
 
 const data = demo as unknown as DemoData;
 const snap = data.snapshots[0];
-const node = data.nodes.find((n) => n.id === "edge-north")!;
+const node = data.nodes.find((n) => n.id === "node-d")!;
 
 function report(observations: Observation[]) {
   const incidents = evaluate({ nodes: data.nodes, observations, probeStats: snap.probeStats, now: snap.now });
@@ -16,7 +16,7 @@ function report(observations: Observation[]) {
 describe("отчёт", () => {
   it("содержит основные разделы и псевдоним узла", () => {
     const md = report(snap.observations);
-    expect(md).toContain("# Разбор инцидента: Север-1");
+    expect(md).toContain("# Разбор инцидента: node-d");
     expect(md).toContain("UTC");
     expect(md).toContain("## Факты по источникам");
     expect(md).toContain("## Гипотезы и открытые вопросы");
@@ -33,7 +33,7 @@ describe("отчёт", () => {
   it("вычищает искусственные секреты", () => {
     const evil: Observation = {
       source: "ops",
-      nodeId: "edge-north",
+      nodeId: "node-d",
       check: "collector",
       point: "ops",
       measuredAt: snap.now,
@@ -54,7 +54,7 @@ describe("отчёт", () => {
   it("не пропускает многострочные сырые логи", () => {
     const log: Observation = {
       source: "ssh",
-      nodeId: "edge-north",
+      nodeId: "node-d",
       check: "ssh_login",
       point: "x",
       measuredAt: "2026-03-01T00:00:00Z",
@@ -66,6 +66,28 @@ describe("отчёт", () => {
     };
     const md = report([...snap.observations.filter((o) => o.check !== "ssh_login"), log]);
     expect(md).not.toContain("raw log");
+  });
+
+  it("sanitize закрывает расширенные формы секретов и адресов", () => {
+    const bad = [
+      "::ffff:10.1.2.3",
+      "Authorization: Basic dXNlcjpwYXNz",
+      'api_key: "abc def"',
+      "node7.real-host.ru",
+      "user@host.example",
+      "a.b.example.com/path?token=1",
+      "token=zzz",
+      '"password": "hunter two"',
+    ];
+    const out = sanitize("x " + bad.join(" ; ") + " y connect node7.real-host.ru:443 end");
+    for (const b of ["10.1.2.3", "dXNlcjpwYXNz", "abc def", "real-host", "host.example", "example.com", "hunter", "zzz", "ffff"]) {
+      expect(out).not.toContain(b);
+    }
+  });
+
+  it("sanitize не портит легитимный текст", () => {
+    const ok = "node-d, remnawave/node:3.4.1, Globalping, Check-Host, 2026-03-12 18:00 UTC, TCP 443, 7 д 4 ч, ssh rc=255 (timeout)";
+    expect(sanitize(ok)).toBe(ok);
   });
 
   it("sanitize обрабатывает IPv6 и префиксы", () => {

@@ -18,6 +18,7 @@ export interface Observation {
   since?: string;
   total?: number;
   note?: string;
+  cycleId?: string;
 }
 
 export interface NodeInfo {
@@ -40,6 +41,7 @@ export interface ProbeStats {
   skipped: number;
   points: string[];
   baselinePoints: string[];
+  firstFailAt?: string;
 }
 
 export interface Snapshot {
