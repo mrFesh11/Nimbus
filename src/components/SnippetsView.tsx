@@ -6,6 +6,8 @@ import type { ToastFn } from "./Toasts";
 import { uid } from "../App";
 import { runQueue, type QueueMode } from "../snippetQueue";
 
+let runSeq = 0;
+
 interface Props {
   snippets: Snippet[];
   setSnippets: (fn: (s: Snippet[]) => Snippet[]) => void;
@@ -55,6 +57,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
     setConfirm(null);
     cancelled.current = false;
     setRunning(true);
+    const myRun = ++runSeq;
     const cmd = active.cmd;
     const usePty = /\bsudo\b/.test(cmd);
     const sequential = mode === "sequential";
@@ -82,7 +85,8 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
       );
     } finally {
       setSudoPw("");
-      await Promise.all(targetsList.map((s) => ipc.clearSecret(`sudo:${s.id}`).catch(() => {})));
+      if (myRun === runSeq)
+        await Promise.all(targetsList.map((s) => ipc.clearSecret(`sudo:${s.id}`).catch(() => {})));
       setRunning(false);
     }
   };
@@ -164,7 +168,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>{t("Выполнить на")}</span>
                 <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{t("выбрано")} {selectedIds.length}</span>
                 <span style={{ flex: 1 }} />
-                {running && (
+                {running && mode === "sequential" && (
                   <div className="btn-text" onClick={() => (cancelled.current = true)}>{t("Остановить")}</div>
                 )}
                 <div className={"run-btn" + (!selectedIds.length || running ? " disabled" : "")} onClick={askRun}>

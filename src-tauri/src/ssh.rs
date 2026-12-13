@@ -471,14 +471,12 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
     let mut sent_at: Option<usize> = None;
     let mut out = String::new();
     let mut buf = [0u8; 8192];
-    let mut last_data = Instant::now();
-    let mut stalled = false;
+    let mut note: Option<&str> = None;
     loop {
         match ch.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 out.push_str(&String::from_utf8_lossy(&buf[..n]));
-                last_data = Instant::now();
                 match sent_at {
                     None => {
                         if has_sudo_prompt(&out, &label) {
@@ -493,41 +491,39 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
                     Some(at) => {
                         if has_sudo_prompt(&out[at..], &label) {
                             ch.close().ok();
-                            return Err("неверный sudo-пароль".to_string());
+                            note = Some("sudo снова запросил пароль — вероятно, неверный пароль");
+                            break;
                         }
                     }
                 }
             }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                if e.kind() == std::io::ErrorKind::WouldBlock {
-                    std::thread::sleep(Duration::from_millis(8));
-                }
-                let tail = &out[sent_at.unwrap_or(0)..];
-                if last_data.elapsed() >= PROMPT_IDLE && is_password_prompt(tail, &label) {
-                    ch.close().ok();
-                    stalled = true;
-                    break;
-                }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(8));
             }
-            Err(_) => break,
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    && is_password_prompt(&out[sent_at.unwrap_or(0)..], &label)
+                {
+                    ch.close().ok();
+                    note = Some("команда ждала ввода пароля (su/doas/sudo -p не поддерживаются)");
+                }
+                break;
+            }
         }
     }
-    if !stalled {
+    if note.is_none() {
         ch.wait_close().ok();
     }
-    let code = if stalled { -1 } else { ch.exit_status().unwrap_or(-1) };
+    let code = if note.is_some() { -1 } else { ch.exit_status().unwrap_or(-1) };
     let mut out = strip_sudo_label(&out.replace('\r', ""), &label);
-    if let Some(pw) = sudo_pw.as_deref().filter(|p| !p.is_empty()) {
+    if let Some(pw) = sudo_pw.as_deref().filter(|p| p.len() >= 4) {
         out = out.replace(pw, "********");
     }
-    if stalled {
+    if let Some(msg) = note {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str("команда ждёт ввода пароля (su/doas/sudo -p не поддерживаются)");
+        out.push_str(msg);
     }
     Ok(ExecOut {
         code,
@@ -536,18 +532,19 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
     })
 }
 
-const PROMPT_IDLE: Duration = Duration::from_secs(120);
-
 fn has_sudo_prompt(out: &str, label: &str) -> bool {
     out.trim_end().ends_with(&format!("{label}:"))
 }
 
 fn is_password_prompt(tail: &str, label: &str) -> bool {
-    if has_sudo_prompt(tail, label) {
-        return true;
+    let Some(line) = tail.trim_end().lines().last() else {
+        return false;
+    };
+    if !line.ends_with(':') {
+        return false;
     }
-    let low = tail.trim_end().to_lowercase();
-    low.ends_with("password:") || low.ends_with("пароль:")
+    let low = line.to_lowercase();
+    line.contains(label) || low.contains("password") || low.contains("пароль")
 }
 
 fn strip_sudo_label(out: &str, label: &str) -> String {
@@ -718,6 +715,8 @@ mod tests {
         assert!(is_password_prompt("Пароль: ", label));
         assert!(!is_password_prompt("done\n", label));
         assert!(!is_password_prompt("password: ok\n", label));
+        assert!(!is_password_prompt("Continue? [Y/n]", label));
+        assert!(!is_password_prompt("password reset done\n", label));
         assert!(!is_password_prompt("", label));
     }
 
