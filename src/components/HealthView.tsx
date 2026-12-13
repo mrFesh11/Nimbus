@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
-import { useT } from "../i18n";
+import { useLang, useT } from "../i18n";
 import demo from "../health/demo.json";
 import { buildReport } from "../health/report";
-import { buildTimeline, evaluate, fmtAge, fmtUtc, isFresh, sourceViews, worstSource } from "../health/rules";
+import { buildTimeline, evaluate, fmtAge, fmtUtc, isFresh, latest, makeTr, sourceViews, worstSource } from "../health/rules";
 import type { DemoData, Incident, NodeInfo, Observation, ProbeStats, SourceKind, SourceState, SourceView } from "../health/types";
 import type { ToastFn } from "./Toasts";
 
 const DATA = demo as unknown as DemoData;
-const DEFAULT_NODE = "edge-north";
+const DEFAULT_NODE = "node-d";
 
 const STATE_COLOR: Record<SourceState, string> = {
   ok: "var(--green)",
@@ -43,6 +43,8 @@ const CHECK_LABEL: Record<string, string> = {
   vpn_latency_max: "Самый долгий запрос",
 };
 
+const PT_COLOR = { ok: "var(--green)", fail: "var(--red)", partial: "var(--yellow)", unknown: "var(--dimmer)" } as const;
+
 const HIDDEN = new Set(["tcp443", "container_id", "container_image", "container_created", "report_gap"]);
 
 const INC_COLOR = { open: "var(--red)", "stale-data": "var(--yellow)", resolved: "var(--green)" } as const;
@@ -76,10 +78,10 @@ function Pill({ color, children }: { color: string; children: React.ReactNode })
   );
 }
 
-function AgeText({ view, now }: { view: SourceView; now: string }) {
+function AgeText({ view }: { view: SourceView }) {
   const t = useT();
   if (view.ageSec === null) return <>{t("нет данных")}</>;
-  return <>{fmtAge(view.ageSec)}{view.state === "stale" ? ` — ${t("устарело")}` : ""}</>;
+  return <>{fmtAge(view.ageSec, makeTr(t))}{view.state === "stale" ? ` — ${t("устарело")}` : ""}</>;
 }
 
 function ProbeBlock({ obs, stats, nodeId, now }: { obs: Observation[]; stats: ProbeStats[]; nodeId: string; now: string }) {
@@ -100,16 +102,16 @@ function ProbeBlock({ obs, stats, nodeId, now }: { obs: Observation[]; stats: Pr
               <span style={{ fontSize: 12, fontWeight: 600 }}>{s.probeSet}</span>
               {last && (
                 <span className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>
-                  {t("последний цикл")} · {fmtAge(Math.round((Date.parse(now) - Date.parse(last)) / 1000))}
+                  {t("последний цикл")} · {fmtAge(Math.round((Date.parse(now) - Date.parse(last)) / 1000), makeTr(t))}
                 </span>
               )}
             </div>
             {rows.map((o) => (
               <div key={o.point} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5 }}>
-                <span className="dot" style={{ background: o.status === "ok" ? "var(--green)" : o.status === "fail" ? "var(--red)" : "var(--dimmer)" }} />
+                <span className="dot" style={{ background: PT_COLOR[o.status] }} />
                 <span style={{ flex: 1, color: "var(--body)" }}>{o.point}</span>
-                <span className="mono" style={{ fontSize: 10.5, color: o.status === "ok" ? "var(--green)" : o.status === "fail" ? "var(--red)" : "var(--dim)" }}>
-                  {o.status === "ok" ? "ok" : o.status === "fail" ? "fail" : t("нет данных")}
+                <span className="mono" style={{ fontSize: 10.5, color: PT_COLOR[o.status] }}>
+                  {o.status === "ok" ? "ok" : o.status === "fail" ? "fail" : o.status === "partial" ? "partial" : t("нет данных")}
                 </span>
               </div>
             ))}
@@ -142,7 +144,7 @@ function SourceCard({ view, obs, stats, nodeId, now }: { view: SourceView; obs: 
         <Pill color={STATE_COLOR[view.state]}>{t(STATE_LABEL[view.state])}</Pill>
       </div>
       <div className="mono" style={{ fontSize: 10.5, color: view.state === "stale" ? "var(--yellow)" : "var(--dim)" }}>
-        {t("данные")}: <AgeText view={view} now={now} />
+        {t("данные")}: <AgeText view={view} />
       </div>
       {view.source === "probe" && <ProbeBlock obs={obs} stats={stats} nodeId={nodeId} now={now} />}
       {rows
@@ -156,10 +158,10 @@ function SourceCard({ view, obs, stats, nodeId, now }: { view: SourceView; obs: 
                 <span className="mono" style={{ color: o.status === "fail" ? "var(--red)" : "var(--text)" }}>{fmtValue(o, t)}</span>
               </div>
               <div className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>
-                {o.point} · {fmtAge(Math.round((Date.parse(now) - Date.parse(o.measuredAt)) / 1000))}
+                {t(o.point)} · {fmtAge(Math.round((Date.parse(now) - Date.parse(o.measuredAt)) / 1000), makeTr(t))}
                 {stale ? ` — ${t("устарело")}` : ""}
-                {o.error ? ` · ${o.error}` : ""}
-                {o.note ? ` · ${o.note}` : ""}
+                {o.error ? ` · ${t(o.error)}` : ""}
+                {o.note ? ` · ${t(o.note)}` : ""}
               </div>
             </div>
           );
@@ -175,7 +177,7 @@ function Mini({ view, now }: { view: SourceView; now: string }) {
       <span className="dot" style={{ width: 6, height: 6, background: STATE_COLOR[view.state] }} />
       <span style={{ fontSize: 10, color: "var(--muted)" }}>{t(SOURCE_LABEL[view.source])}</span>
       <span className="mono" style={{ fontSize: 9.5, color: view.state === "stale" ? "var(--yellow)" : "var(--dim)", whiteSpace: "nowrap" }}>
-        {view.ageSec === null ? "—" : fmtAge(view.ageSec)}
+        {view.ageSec === null ? "—" : fmtAge(view.ageSec, makeTr(t))}
         {view.state === "stale" ? ` ${t("устарело")}` : ""}
       </span>
     </div>
@@ -187,11 +189,11 @@ function IncidentCard({ inc }: { inc: Incident }) {
   return (
     <div className="card" style={{ gap: 8 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{t(inc.title)}</span>
+        <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>{inc.title}</span>
         <span className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>{inc.rule} · {inc.kind === "event" ? t("событие") : t("инцидент")}</span>
         <Pill color={INC_COLOR[inc.state]}>{t(INC_LABEL[inc.state])}</Pill>
       </div>
-      <div style={{ fontSize: 12.5, color: "var(--body)" }}>{t(inc.summary)}</div>
+      <div style={{ fontSize: 12.5, color: "var(--body)" }}>{inc.summary}</div>
       <div className="mono" style={{ fontSize: 10.5, color: "var(--dim)" }}>
         {fmtUtc(inc.openedAt)}{inc.closedAt ? ` → ${fmtUtc(inc.closedAt)}` : ""}
       </div>
@@ -243,14 +245,16 @@ function ReportModal({ text, onClose, toast }: { text: string; onClose: () => vo
 
 export function HealthView({ toast }: { toast: ToastFn }) {
   const t = useT();
+  const { lang } = useLang();
+  const trl = useMemo(() => makeTr(t), [lang]);
   const [snapIdx, setSnapIdx] = useState(0);
   const [selected, setSelected] = useState(DEFAULT_NODE);
   const [reportOpen, setReportOpen] = useState(false);
   const snap = DATA.snapshots[snapIdx];
 
   const incidents = useMemo(
-    () => evaluate({ nodes: DATA.nodes, observations: snap.observations, probeStats: snap.probeStats, now: snap.now }),
-    [snap]
+    () => evaluate({ nodes: DATA.nodes, observations: snap.observations, probeStats: snap.probeStats, now: snap.now }, trl),
+    [snap, trl]
   );
   const views = useMemo(
     () => Object.fromEntries(DATA.nodes.map((n) => [n.id, sourceViews(snap.observations, n.id, snap.now)])) as Record<string, SourceView[]>,
@@ -259,14 +263,14 @@ export function HealthView({ toast }: { toast: ToastFn }) {
   const attention = new Set(incidents.filter((i) => i.kind === "incident" && i.state !== "resolved").map((i) => i.nodeId));
   const node: NodeInfo = DATA.nodes.find((n) => n.id === selected) ?? DATA.nodes[0];
   const nodeIncidents = incidents.filter((i) => i.nodeId === node.id);
-  const timeline = buildTimeline(node.id, incidents);
+  const timeline = buildTimeline(node.id, incidents, trl);
   const report = useMemo(
-    () => (reportOpen ? buildReport({ node, incidents, observations: snap.observations, now: snap.now }) : ""),
-    [reportOpen, node, incidents, snap]
+    () => (reportOpen ? buildReport({ node, incidents, observations: snap.observations, now: snap.now }, trl) : ""),
+    [reportOpen, node, incidents, snap, trl]
   );
 
-  const panelAddr = snap.observations.find((o) => o.nodeId === node.id && o.check === "connected_address");
-  const opsAddr = snap.observations.find((o) => o.nodeId === node.id && o.check === "inventory_address");
+  const panelAddr = latest(snap.observations, node.id, "panel", "connected_address");
+  const opsAddr = latest(snap.observations, node.id, "ops", "inventory_address");
   const mismatch = !!panelAddr && !!opsAddr && panelAddr.value !== opsAddr.value;
 
   return (
@@ -297,7 +301,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
             const vs = views[n.id];
             const warn = attention.has(n.id);
             const worst = worstSource(vs);
-            const color = warn ? "var(--red)" : worst === "ok" || worst === "unknown" ? "var(--green)" : "var(--yellow)";
+            const color = warn ? "var(--red)" : worst === "ok" ? "var(--green)" : worst === "unknown" ? "var(--dimmer)" : "var(--yellow)";
             return (
               <div
                 key={n.id}
@@ -321,7 +325,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ fontSize: 15, fontWeight: 600 }}>{node.name}</span>
-            <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{node.role} · {node.site}</span>
+            <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{t(node.role)} · {node.site}</span>
             <span style={{ flex: 1 }} />
             <div className="btn-accent" style={{ padding: "6px 14px" }} onClick={() => setReportOpen(true)}>{t("Отчёт")}</div>
           </div>
@@ -348,7 +352,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
                   </div>
                   <div style={{ paddingBottom: 12 }}>
                     <div className="mono" style={{ fontSize: 10.5, color: "var(--dim)" }}>{fmtUtc(e.at)}</div>
-                    <div style={{ fontSize: 12.5, color: "var(--body)" }}>{t(e.label)}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--body)" }}>{e.label}</div>
                   </div>
                 </div>
               ))}
