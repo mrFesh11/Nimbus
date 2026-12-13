@@ -22,6 +22,7 @@ interface SidebarProps {
   onPalette: () => void;
   onSnippets: () => void;
   onDashboard: () => void;
+  onHealth: () => void;
   onSettings: () => void;
 }
 
@@ -48,13 +49,17 @@ export function Sidebar(p: SidebarProps) {
       <div style={{ padding: "10px 12px 4px" }}>
         <div className="sb-add" onClick={p.onAdd}>{t("+ Добавить сервер")}</div>
       </div>
-      <div style={{ display: "flex", gap: 8, padding: "0 12px 8px", justifyContent: "center" }}>
+      <div style={{ display: "flex", gap: 8, padding: "0 12px 8px", justifyContent: "center", flexWrap: "wrap" }}>
         <span style={{ fontSize: 11, color: "var(--accent)", cursor: "pointer" }} onClick={p.onDashboard}>
           {t("Дашборд")}
         </span>
         <span style={{ color: "var(--dimmer)" }}>·</span>
         <span style={{ fontSize: 11, color: "var(--dim)", cursor: "pointer" }} onClick={p.onImport}>
           {t("Импорт ssh-config")}
+        </span>
+        <span style={{ color: "var(--dimmer)" }}>·</span>
+        <span style={{ fontSize: 11, color: "var(--dim)", cursor: "pointer" }} onClick={p.onHealth}>
+          {t("Демо: разбор инцидента")}
         </span>
       </div>
 

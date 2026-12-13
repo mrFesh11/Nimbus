@@ -19,6 +19,7 @@ interface Props {
   onServer: (s: ServerCfg, mode: TabMode) => void;
   onAdd: () => void;
   onSnippets: () => void;
+  onHealth: () => void;
 }
 
 export function Palette(p: Props) {
@@ -53,6 +54,7 @@ export function Palette(p: Props) {
     const actions: Item[] = [
       { kind: "action", label: t("Добавить сервер"), icon: "+", run: p.onAdd },
       { kind: "action", label: t("Открыть библиотеку сниппетов"), icon: "⌗", run: p.onSnippets },
+      { kind: "action", label: t("Демо: разбор инцидента"), icon: "♥", run: p.onHealth },
     ];
     let all = [...servers, ...actions];
     if (query)

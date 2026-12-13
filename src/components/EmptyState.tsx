@@ -1,6 +1,6 @@
 import { useT } from "../i18n";
 
-export function EmptyState({ onAdd }: { onAdd: () => void }) {
+export function EmptyState({ onAdd, onDemo }: { onAdd: () => void; onDemo: () => void }) {
   const t = useT();
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 18, padding: 40 }}>
@@ -14,6 +14,7 @@ export function EmptyState({ onAdd }: { onAdd: () => void }) {
         </div>
       </div>
       <div className="btn-accent" onClick={onAdd}>{t("+ Добавить сервер")}</div>
+      <span style={{ fontSize: 12.5, color: "var(--accent)", cursor: "pointer" }} onClick={onDemo}>{t("Демо: разбор инцидента")}</span>
     </div>
   );
 }

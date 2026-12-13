@@ -21,6 +21,7 @@ import { ImportModal } from "./components/ImportModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { SettingsModal } from "./components/SettingsModal";
 import { Dashboard } from "./components/Dashboard";
+import { HealthView } from "./components/HealthView";
 import { parseAuthError } from "./authFlow";
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
@@ -391,6 +392,7 @@ function AppInner() {
     if (!activeTab) return null;
     if (view === "dashboard")
       return <Dashboard servers={servers} runtimes={runtimes} onOpen={(id) => openTab(id, "overview")} />;
+    if (view === "health") return <HealthView toast={toast} />;
     if (activeTab.mode !== "terminal" && !viewServer && activeTab.mode !== "snippets") return null;
     switch (view) {
       case "overview":
@@ -447,6 +449,7 @@ function AppInner() {
           onPalette={() => setPalette(true)}
           onSnippets={() => openTab(null, "snippets")}
           onDashboard={() => openTab(null, "dashboard")}
+          onHealth={() => openTab(null, "health")}
           onSettings={() => setSettingsOpen(true)}
         />
       )}
@@ -482,13 +485,16 @@ function AppInner() {
         {view !== "terminal" && content}
 
         {servers.length === 0 && tabs.length === 0 && loaded && (
-          <EmptyState onAdd={() => setServerModal("new")} />
+          <EmptyState onAdd={() => setServerModal("new")} onDemo={() => openTab(null, "health")} />
         )}
         {servers.length > 0 && tabs.length === 0 && (
           <div className="ex-state" style={{ flex: 1 }}>
             <div style={{ fontSize: 14, color: "var(--muted)" }}>
               {t("Выберите сервер слева или нажмите")} <span className="kbd">Ctrl K</span>
             </div>
+            <span style={{ fontSize: 12.5, color: "var(--accent)", cursor: "pointer", marginTop: 10 }} onClick={() => openTab(null, "health")}>
+              {t("Демо: разбор инцидента")}
+            </span>
           </div>
         )}
       </div>
@@ -504,6 +510,7 @@ function AppInner() {
             setServerModal("new");
           }}
           onSnippets={() => openTab(null, "snippets")}
+          onHealth={() => openTab(null, "health")}
         />
       )}
 
