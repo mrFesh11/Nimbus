@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
-import { fmtBytes, fmtUptime, sparkPoints } from "../metrics";
+import { fmtBytes, fmtNum, fmtPct, fmtUptime, sparkSegments } from "../metrics";
 import type { Runtime, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { ipc } from "../ipc";
@@ -22,7 +22,7 @@ function Spark({
   color,
   fmt,
 }: {
-  vals: number[];
+  vals: (number | null)[];
   ts: number[];
   color: string;
   fmt: (v: number) => string;
@@ -30,14 +30,15 @@ function Spark({
   const [idx, setIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
 
-  if (vals.length < 2)
+  if (vals.length < 2 || vals.every((v) => v === null))
     return <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="28" preserveAspectRatio="none" style={{ display: "block" }} />;
 
-  const mn = Math.min(...vals);
-  const mx = Math.max(...vals);
+  const real = vals.filter((v): v is number => v !== null);
+  const mn = Math.min(...real);
+  const mx = Math.max(...real);
   const r = mx - mn || 1;
   const xAt = (i: number) => P + (i * (W - 2 * P)) / (vals.length - 1);
-  const yAt = (i: number) => H - P - ((vals[i] - mn) / r) * (H - 2 * P);
+  const yAt = (i: number) => H - P - (((vals[i] ?? mn) - mn) / r) * (H - 2 * P);
 
   const onMove = (e: React.MouseEvent) => {
     const rect = svgRef.current!.getBoundingClientRect();
@@ -63,14 +64,17 @@ function Spark({
         onMouseMove={onMove}
         onMouseLeave={() => setIdx(null)}
       >
-        <polyline
-          points={sparkPoints(vals, W, H, P)}
-          fill="none"
-          stroke={color}
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
+        {sparkSegments(vals, W, H, P).map((pts, k) => (
+          <polyline
+            key={k}
+            points={pts}
+            fill="none"
+            stroke={color}
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        ))}
         {idx !== null && (
           <>
             <line
@@ -82,7 +86,9 @@ function Spark({
               strokeWidth="0.7"
               vectorEffect="non-scaling-stroke"
             />
-            <circle cx={xAt(idx)} cy={yAt(idx)} r="2.2" fill={color} stroke="#0e1013" strokeWidth="0.8" />
+            {vals[idx] !== null && (
+              <circle cx={xAt(idx)} cy={yAt(idx)} r="2.2" fill={color} stroke="#0e1013" strokeWidth="0.8" />
+            )}
           </>
         )}
       </svg>
@@ -91,7 +97,7 @@ function Spark({
           className="spark-tip mono"
           style={{ left: `${Math.max(12, Math.min(88, (xAt(idx) / W) * 100))}%` }}
         >
-          <span style={{ color }}>{fmt(vals[idx])}</span>
+          <span style={{ color }}>{vals[idx] === null ? "—" : fmt(vals[idx] as number)}</span>
           <span style={{ color: "var(--dim)", marginLeft: 7 }}>{timeOf(idx)}</span>
         </div>
       )}
@@ -199,12 +205,13 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
   }
 
   const pct = (v: number) => `${Math.round(v)}%`;
+  const lvl = (v: number | null) => (v === null ? "var(--dim)" : v >= 80 ? "var(--red)" : v >= 60 ? "var(--yellow)" : "var(--accent)");
   const cards = [
-    { label: "CPU", value: `${Math.round(m.cpu)}%`, sub: `${m.cpus} vCPU`, vals: runtime.hist.cpu, fmt: pct, color: m.cpu >= 80 ? "var(--red)" : m.cpu >= 60 ? "var(--yellow)" : "var(--accent)" },
-    { label: "RAM", value: `${Math.round(m.ramPct)}%`, sub: `${fmtBytes(m.ramUsed)} / ${fmtBytes(m.ramTotal)}`, vals: runtime.hist.ram, fmt: pct, color: m.ramPct >= 80 ? "var(--red)" : m.ramPct >= 60 ? "var(--yellow)" : "var(--accent)" },
-    { label: t("Диск"), value: `${Math.round(m.diskPct)}%`, sub: `${fmtBytes(m.diskUsed)} / ${fmtBytes(m.diskTotal)}`, vals: runtime.hist.disk, fmt: pct, color: "var(--green)" },
-    { label: t("Сеть"), value: `${fmtBytes(m.rxRate)}/s`, sub: t("↓ входящий"), vals: runtime.hist.net, fmt: (v: number) => `${fmtBytes(v)}/s`, color: "var(--accent)" },
-    { label: "Load avg", value: m.load1.toFixed(2), sub: `${m.load5.toFixed(2)} · ${m.load15.toFixed(2)}`, vals: runtime.hist.load, fmt: (v: number) => v.toFixed(2), color: "var(--accent)" },
+    { label: "CPU", value: fmtPct(m.cpu), sub: `${m.cpus ?? "—"} vCPU`, vals: runtime.hist.cpu, fmt: pct, color: lvl(m.cpu) },
+    { label: "RAM", value: fmtPct(m.ramPct), sub: `${fmtBytes(m.ramUsed)} / ${fmtBytes(m.ramTotal)}`, vals: runtime.hist.ram, fmt: pct, color: lvl(m.ramPct) },
+    { label: t("Диск"), value: fmtPct(m.diskPct), sub: `${fmtBytes(m.diskUsed)} / ${fmtBytes(m.diskTotal)}`, vals: runtime.hist.disk, fmt: pct, color: "var(--green)" },
+    { label: t("Сеть"), value: m.rxRate === null ? "—" : `${fmtBytes(m.rxRate)}/s`, sub: t("↓ входящий"), vals: runtime.hist.net, fmt: (v: number) => `${fmtBytes(v)}/s`, color: "var(--accent)" },
+    { label: "Load avg", value: fmtNum(m.load1), sub: `${fmtNum(m.load5)} · ${fmtNum(m.load15)}`, vals: runtime.hist.load, fmt: (v: number) => v.toFixed(2), color: "var(--accent)" },
     { label: "Uptime", value: fmtUptime(m.uptimeSec), sub: m.os || "—", vals: [] as number[], fmt: pct, color: "var(--dim)" },
   ];
 
@@ -215,7 +222,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
       <div className="ov-head">
         <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>{server.name}</h2>
         <span className="mono" style={{ fontSize: 12, color: "var(--dim)" }}>
-          {server.host} · {m.os || "Linux"} · {m.cpus} vCPU / {fmtBytes(m.ramTotal)}
+          {server.host} · {m.os || "Linux"} · {m.cpus ?? "—"} vCPU / {fmtBytes(m.ramTotal)}
         </span>
         <span style={{ flex: 1 }} />
         <span className="mono" style={{ fontSize: 11, color: "var(--green)" }}>

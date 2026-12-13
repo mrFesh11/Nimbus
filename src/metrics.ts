@@ -8,17 +8,22 @@ echo @DISK@; df -B1 -P / 2>/dev/null | tail -1
 echo @LOAD@; cat /proc/loadavg 2>/dev/null
 echo @UP@; cat /proc/uptime 2>/dev/null
 echo @OS@; . /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"; nproc 2>/dev/null
-echo @NET@; IF=$(ip route show default 2>/dev/null | awk '{print $5; exit}'); cat /sys/class/net/$IF/statistics/rx_bytes 2>/dev/null || echo 0${
+echo @NET@; IF=$(ip route show default 2>/dev/null | awk '{print $5; exit}'); cat /sys/class/net/$IF/statistics/rx_bytes 2>/dev/null ${
     docker
       ? "\necho @DOCKER@; docker ps -a --format '{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}' 2>/dev/null || true"
       : ""
   }`;
 }
 
-function section(out: string, marker: string): string {
-  const re = new RegExp(`@${marker}@\\n([\\s\\S]*?)(?=\\n@[A-Z]+@|$)`);
+export function section(out: string, marker: string): string {
+  const re = new RegExp(`@${marker}@\\n?([\\s\\S]*?)(?=\\n?@[A-Z]+@|$)`);
   const m = out.match(re);
   return m ? m[1].trim() : "";
+}
+
+function num(s: string | undefined): number | null {
+  const v = parseFloat(s ?? "");
+  return Number.isFinite(v) ? v : null;
 }
 
 function cpuSample(line: string): { total: number; idle: number } | null {
@@ -29,6 +34,10 @@ function cpuSample(line: string): { total: number; idle: number } | null {
   return { total, idle: v[3] + (v[4] || 0) };
 }
 
+function pctOf(used: number | null, total: number | null): number | null {
+  return used !== null && total !== null && total > 0 ? (used / total) * 100 : null;
+}
+
 export function parseMetrics(out: string, prev?: Metrics): Metrics {
   const cpuLines = section(out, "CPU").split("\n").map(cpuSample).filter(Boolean) as {
     total: number;
@@ -36,28 +45,29 @@ export function parseMetrics(out: string, prev?: Metrics): Metrics {
   }[];
   const cur = cpuLines[cpuLines.length - 1];
   const base = cpuLines.length > 1 ? cpuLines[0] : prev?.cpuSample;
-  let cpu = prev?.cpu ?? 0;
+  let cpu: number | null = null;
   if (cur && base && cur.total > base.total) {
     const dt = cur.total - base.total;
     cpu = Math.max(0, Math.min(100, (1 - (cur.idle - base.idle) / dt) * 100));
   }
 
   const mem = section(out, "MEM").split(/\s+/);
-  const ramTotal = parseInt(mem[1] || "0") || 0;
-  const ramUsed = parseInt(mem[2] || "0") || 0;
+  const ramTotal = num(mem[1]);
+  const ramUsed = num(mem[2]);
 
   const disk = section(out, "DISK").split(/\s+/);
-  const diskTotal = parseInt(disk[1] || "0") || 0;
-  const diskUsed = parseInt(disk[2] || "0") || 0;
+  const diskTotal = num(disk[1]);
+  const diskUsed = num(disk[2]);
 
   const load = section(out, "LOAD").split(/\s+/);
   const up = section(out, "UP").split(/\s+/);
   const osLines = section(out, "OS").split("\n");
-  const net = parseInt(section(out, "NET")) || 0;
+  const cpus = parseInt(osLines[1]);
+  const net = num(section(out, "NET"));
 
   const ts = Date.now();
-  let rxRate = 0;
-  if (prev && prev.rxBytes > 0 && net >= prev.rxBytes && ts > prev.ts)
+  let rxRate: number | null = null;
+  if (prev && prev.rxBytes !== null && net !== null && prev.rxBytes > 0 && net >= prev.rxBytes && ts > prev.ts)
     rxRate = ((net - prev.rxBytes) / (ts - prev.ts)) * 1000;
 
   const containers: Container[] = out.includes("@DOCKER@")
@@ -73,18 +83,18 @@ export function parseMetrics(out: string, prev?: Metrics): Metrics {
   return {
     cpu,
     cpuSample: cur ?? prev?.cpuSample,
-    ramPct: ramTotal ? (ramUsed / ramTotal) * 100 : 0,
+    ramPct: pctOf(ramUsed, ramTotal),
     ramUsed,
     ramTotal,
-    diskPct: diskTotal ? (diskUsed / diskTotal) * 100 : 0,
+    diskPct: pctOf(diskUsed, diskTotal),
     diskUsed,
     diskTotal,
-    load1: parseFloat(load[0]) || 0,
-    load5: parseFloat(load[1]) || 0,
-    load15: parseFloat(load[2]) || 0,
-    uptimeSec: parseFloat(up[0]) || 0,
+    load1: num(load[0]),
+    load5: num(load[1]),
+    load15: num(load[2]),
+    uptimeSec: num(up[0]),
     os: osLines[0] || "",
-    cpus: parseInt(osLines[1]) || 0,
+    cpus: Number.isFinite(cpus) && cpus > 0 ? cpus : null,
     rxBytes: net,
     rxRate,
     containers,
@@ -92,7 +102,16 @@ export function parseMetrics(out: string, prev?: Metrics): Metrics {
   };
 }
 
-export function fmtBytes(n: number, digits = 1): string {
+export function fmtPct(v: number | null): string {
+  return v === null ? "—" : `${Math.round(v)}%`;
+}
+
+export function fmtNum(v: number | null, digits = 2): string {
+  return v === null ? "—" : v.toFixed(digits);
+}
+
+export function fmtBytes(n: number | null, digits = 1): string {
+  if (n === null) return "—";
   if (!n) return "0 B";
   const u = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
@@ -103,7 +122,8 @@ export function fmtBytes(n: number, digits = 1): string {
   return `${n.toFixed(n >= 100 || i === 0 ? 0 : digits)} ${u[i]}`;
 }
 
-export function fmtUptime(sec: number): string {
+export function fmtUptime(sec: number | null): string {
+  if (sec === null) return "—";
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   if (d > 0) return `${d}d ${h}h`;
@@ -120,16 +140,26 @@ export function fmtMtime(sec: number): string {
   return `${pad(d.getDate())} ${MONTHS[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function sparkPoints(vals: number[], w = 110, h = 30, p = 3): string {
-  if (vals.length < 2) return "";
-  const mn = Math.min(...vals);
-  const mx = Math.max(...vals);
+export function sparkSegments(vals: (number | null)[], w = 110, h = 30, p = 3): string[] {
+  const real = vals.filter((v): v is number => v !== null);
+  if (real.length === 0 || vals.length < 2) return [];
+  const mn = Math.min(...real);
+  const mx = Math.max(...real);
   const r = mx - mn || 1;
-  return vals
-    .map((v, i) => {
-      const x = p + (i * (w - 2 * p)) / (vals.length - 1);
-      const y = h - p - ((v - mn) / r) * (h - 2 * p);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  const segs: string[][] = [];
+  let open = false;
+  vals.forEach((v, i) => {
+    if (v === null) {
+      open = false;
+      return;
+    }
+    const x = p + (i * (w - 2 * p)) / (vals.length - 1);
+    const y = h - p - ((v - mn) / r) * (h - 2 * p);
+    const pt = `${x.toFixed(1)},${y.toFixed(1)}`;
+    if (!open) {
+      segs.push([pt]);
+      open = true;
+    } else segs[segs.length - 1].push(pt);
+  });
+  return segs.map((sg) => (sg.length === 1 ? `${sg[0]} ${sg[0]}` : sg.join(" ")));
 }

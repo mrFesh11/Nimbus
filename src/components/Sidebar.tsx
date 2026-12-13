@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useLang, useT } from "../i18n";
+import { fmtPct } from "../metrics";
 import type { Runtime, ServerCfg, Snippet, Status, TabMode } from "../types";
 
 export const statusColor = (s: Status) =>
   s === "online" ? "var(--green)" : s === "offline" ? "var(--red)" : "var(--yellow)";
 
-export const barColor = (v: number) =>
-  v >= 80 ? "var(--red)" : v >= 60 ? "var(--yellow)" : "var(--accent)";
+export const barColor = (v: number | null) =>
+  v === null ? "var(--dim)" : v >= 80 ? "var(--red)" : v >= 60 ? "var(--yellow)" : "var(--accent)";
 
 interface SidebarProps {
   servers: ServerCfg[];
@@ -115,10 +116,10 @@ export function Sidebar(p: SidebarProps) {
                       <div key={lbl} style={{ display: "flex", alignItems: "center", gap: 5, flex: 1 }}>
                         <span className="mono" style={{ fontSize: 9, color: "var(--dim)", width: 22 }}>{lbl}</span>
                         <span className="meter">
-                          <span style={{ width: `${Math.round(v)}%`, background: barColor(v) }} />
+                          <span style={{ width: `${v === null ? 0 : Math.round(v)}%`, background: barColor(v) }} />
                         </span>
                         <span className="mono" style={{ fontSize: 9, color: "var(--muted)", width: 24, textAlign: "right" }}>
-                          {Math.round(v)}%
+                          {fmtPct(v)}
                         </span>
                       </div>
                     );

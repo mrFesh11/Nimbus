@@ -1,5 +1,5 @@
 import { useT } from "../i18n";
-import { fmtBytes, fmtUptime } from "../metrics";
+import { fmtBytes, fmtPct, fmtUptime } from "../metrics";
 import type { Runtime, ServerCfg } from "../types";
 import { statusColor, barColor } from "./Sidebar";
 
@@ -42,17 +42,17 @@ export function Dashboard({
               <div className="mono" style={{ fontSize: 10.5, color: "var(--dim)" }}>{s.user}@{s.host}</div>
               {st === "online" && m ? (
                 <>
-                  {([["CPU", m.cpu], ["RAM", m.ramPct], [t("Диск"), m.diskPct]] as [string, number][]).map(([lbl, v]) => (
+                  {([["CPU", m.cpu], ["RAM", m.ramPct], [t("Диск"), m.diskPct]] as [string, number | null][]).map(([lbl, v]) => (
                     <div key={lbl} style={{ display: "flex", alignItems: "center", gap: 7 }}>
                       <span className="mono" style={{ fontSize: 9.5, color: "var(--dim)", width: 26 }}>{lbl}</span>
                       <span className="meter" style={{ flex: 1 }}>
-                        <span style={{ width: `${Math.round(v)}%`, background: barColor(v) }} />
+                        <span style={{ width: `${v === null ? 0 : Math.round(v)}%`, background: barColor(v) }} />
                       </span>
-                      <span className="mono" style={{ fontSize: 9.5, color: "var(--muted)", width: 30, textAlign: "right" }}>{Math.round(v)}%</span>
+                      <span className="mono" style={{ fontSize: 9.5, color: "var(--muted)", width: 30, textAlign: "right" }}>{fmtPct(v)}</span>
                     </div>
                   ))}
                   <div className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>
-                    up {fmtUptime(m.uptimeSec)} · {fmtBytes(m.ramTotal)} · {m.cpus} vCPU
+                    up {fmtUptime(m.uptimeSec)} · {fmtBytes(m.ramTotal)} · {m.cpus ?? "—"} vCPU
                   </div>
                 </>
               ) : (

@@ -213,7 +213,8 @@ function AppInner() {
       if (prevStatus === "offline" && cfgS.notifyOffline) void notify(`🟢 ${s.name}`, "Сервер снова онлайн");
       if (cfgS.notifyThresholds) {
         const al = alertStateRef.current[s.id] ?? { cpu: false, ram: false, disk: false };
-        const check = (key: "cpu" | "ram" | "disk", val: number, thr: number, label: string) => {
+        const check = (key: "cpu" | "ram" | "disk", val: number | null, thr: number, label: string) => {
+          if (val === null) return;
           if (val >= thr && !al[key]) void notify(`⚠ ${s.name}`, `${label} ${Math.round(val)}% (порог ${thr}%)`);
           al[key] = val >= thr;
         };
@@ -224,7 +225,7 @@ function AppInner() {
       }
       setRuntimes((r) => {
         const cur = r[s.id] ?? emptyRuntime();
-        const push = (arr: number[], v: number) => [...arr.slice(-59), v];
+        const push = <T,>(arr: T[], v: T) => [...arr.slice(-59), v];
         return {
           ...r,
           [s.id]: {

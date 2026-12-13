@@ -70,22 +70,22 @@ export interface Container {
 }
 
 export interface Metrics {
-  cpu: number;
+  cpu: number | null;
   cpuSample?: { total: number; idle: number };
-  ramPct: number;
-  ramUsed: number;
-  ramTotal: number;
-  diskPct: number;
-  diskUsed: number;
-  diskTotal: number;
-  load1: number;
-  load5: number;
-  load15: number;
-  uptimeSec: number;
+  ramPct: number | null;
+  ramUsed: number | null;
+  ramTotal: number | null;
+  diskPct: number | null;
+  diskUsed: number | null;
+  diskTotal: number | null;
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  uptimeSec: number | null;
   os: string;
-  cpus: number;
-  rxBytes: number;
-  rxRate: number;
+  cpus: number | null;
+  rxBytes: number | null;
+  rxRate: number | null;
   containers: Container[];
   ts: number;
 }
@@ -93,7 +93,14 @@ export interface Metrics {
 export interface Runtime {
   status: Status;
   metrics?: Metrics;
-  hist: { cpu: number[]; ram: number[]; disk: number[]; net: number[]; load: number[]; ts: number[] };
+  hist: {
+    cpu: (number | null)[];
+    ram: (number | null)[];
+    disk: (number | null)[];
+    net: (number | null)[];
+    load: (number | null)[];
+    ts: number[];
+  };
   latency?: number;
   error?: string;
 }
@@ -133,6 +140,8 @@ export interface SnippetResult {
   serverId: string;
   name: string;
   running: boolean;
+  queued?: boolean;
+  skipped?: boolean;
   code?: number;
   ms?: number;
   lines?: string[];
