@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Snippet, SnippetResult } from "../types";
 import type { ToastFn } from "./Toasts";
 import { uid } from "../App";
+import { runQueue, type QueueMode } from "../snippetQueue";
 
 interface Props {
   snippets: Snippet[];
@@ -22,6 +23,9 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
   const [running, setRunning] = useState(false);
   const [editor, setEditor] = useState<{ title: string; cmd: string; tags: string } | null>(null);
   const [sudoPw, setSudoPw] = useState("");
+  const [mode, setMode] = useState<QueueMode>("sequential");
+  const [stopOnError, setStopOnError] = useState(true);
+  const [confirm, setConfirm] = useState<ServerCfg[] | null>(null);
 
   const active = snippets.find((s) => s.id === activeId) ?? null;
   const needsSudo = !!active && /\bsudo\b/.test(active.cmd);
@@ -39,34 +43,43 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
     );
   }, [snippets, query]);
 
-  const run = async () => {
+  const askRun = () => {
     if (!active || !selectedIds.length || running) return;
+    setConfirm(servers.filter((s) => selectedIds.includes(s.id)));
+  };
+
+  const run = async (targetsList: ServerCfg[]) => {
+    if (!active || !targetsList.length || running) return;
+    setConfirm(null);
     setRunning(true);
-    const targetsList = servers.filter((s) => selectedIds.includes(s.id));
-    if (needsSudo && sudoPw)
-      await Promise.all(targetsList.map((s) => ipc.provideSecret(`sudo:${s.id}`, sudoPw).catch(() => {})));
-    setResults(targetsList.map((s) => ({ serverId: s.id, name: s.name, running: true })));
-    await Promise.all(
-      targetsList.map(async (s) => {
-        try {
-          const r = /\bsudo\b/.test(active.cmd)
-            ? await ipc.execPty(s, active.cmd)
-            : await ipc.exec(s, active.cmd);
-          setResults((rs) =>
-            rs.map((x) =>
-              x.serverId === s.id
-                ? { ...x, running: false, code: r.code, ms: r.ms, lines: r.out.split("\n") }
-                : x
-            )
-          );
-        } catch (e) {
-          setResults((rs) =>
-            rs.map((x) => (x.serverId === s.id ? { ...x, running: false, error: String(e) } : x))
-          );
+    const cmd = active.cmd;
+    const usePty = /\bsudo\b/.test(cmd);
+    const sequential = mode === "sequential";
+    try {
+      if (usePty && sudoPw)
+        await Promise.all(targetsList.map((s) => ipc.provideSecret(`sudo:${s.id}`, sudoPw).catch(() => {})));
+      setResults(targetsList.map((s) => ({ serverId: s.id, name: s.name, running: true, queued: sequential })));
+      const patch = (id: string, p: Partial<SnippetResult>) =>
+        setResults((rs) => rs.map((x) => (x.serverId === id ? { ...x, ...p } : x)));
+      await runQueue(
+        targetsList,
+        (s) => (usePty ? ipc.execPty(s, cmd) : ipc.exec(s, cmd)),
+        {
+          mode,
+          stopOnError,
+          onStart: (id) => patch(id, { queued: false }),
+          onResult: (id, r) => {
+            if (r.status === "ok")
+              patch(id, { running: false, queued: false, code: r.out.code, ms: r.out.ms, lines: r.out.out.split("\n") });
+            else if (r.status === "error") patch(id, { running: false, queued: false, error: r.error });
+            else patch(id, { running: false, queued: false, skipped: true });
+          },
         }
-      })
-    );
-    setRunning(false);
+      );
+    } finally {
+      setSudoPw("");
+      setRunning(false);
+    }
   };
 
   const saveEditor = () => {
@@ -146,9 +159,32 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>{t("Выполнить на")}</span>
                 <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{t("выбрано")} {selectedIds.length}</span>
                 <span style={{ flex: 1 }} />
-                <div className={"run-btn" + (!selectedIds.length || running ? " disabled" : "")} onClick={() => void run()}>
+                <div className={"run-btn" + (!selectedIds.length || running ? " disabled" : "")} onClick={askRun}>
                   {running ? t("Выполняется…") : t("▸ Выполнить")}
                 </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 9, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 11, color: "var(--muted)" }}>{t("Режим запуска")}</span>
+                {(["sequential", "parallel"] as const).map((m) => (
+                  <div
+                    key={m}
+                    className={"chip" + (mode === m ? " on" : "")}
+                    onClick={() => !running && setMode(m)}
+                  >
+                    <span>{m === "sequential" ? t("по очереди") : t("параллельно")}</span>
+                  </div>
+                ))}
+                {mode === "sequential" && (
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--muted)", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={stopOnError}
+                      disabled={running}
+                      onChange={(e) => setStopOnError(e.target.checked)}
+                    />
+                    {t("Остановить при ошибке")}
+                  </label>
+                )}
               </div>
               {needsSudo && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 9 }}>
@@ -188,21 +224,25 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
               {results.map((r) => (
                 <div className="out-block" key={r.serverId}>
                   <div className="out-head">
-                    {r.running ? (
+                    {r.running && !r.queued ? (
                       <span className="spin" style={{ width: 8, height: 8 }} />
+                    ) : r.skipped || r.queued ? (
+                      <span style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--dim)" }} />
                     ) : (
                       <span style={{ width: 7, height: 7, borderRadius: "50%", background: r.error || r.code !== 0 ? "var(--red)" : "var(--green)" }} />
                     )}
                     <span className="mono" style={{ fontSize: 12 }}>{r.name}</span>
                     <span style={{ flex: 1 }} />
-                    {!r.running && !r.error && (
+                    {!r.running && !r.error && !r.skipped && (
                       <span className="mono" style={{ fontSize: 10.5, color: r.code === 0 ? "var(--green)" : "var(--red)" }}>
                         exit {r.code} · {r.ms}ms
                       </span>
                     )}
                   </div>
                   <div className="out-body">
-                    {r.running && <div>{t("выполняется…")}</div>}
+                    {r.queued && <div>{t("в очереди")}</div>}
+                    {r.running && !r.queued && <div>{t("выполняется…")}</div>}
+                    {r.skipped && <div>{t("пропущен")}</div>}
                     {r.error && <div style={{ color: "var(--red)" }}>{r.error}</div>}
                     {r.lines?.map((l, i) => <div key={i}>{l || " "}</div>)}
                   </div>
@@ -221,6 +261,39 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
           </div>
         )}
       </div>
+
+      {confirm && (
+        <div className="overlay" onClick={() => setConfirm(null)}>
+          <div className="modal" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              {t("Запустить сниппет?")}
+              <span className="modal-x" onClick={() => setConfirm(null)}>×</span>
+            </div>
+            <div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="mono" style={{ fontSize: 12, color: "var(--body)", background: "var(--term)", border: "1px solid var(--border)", borderRadius: 7, padding: "8px 11px" }}>
+                $ {active?.cmd}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                {t("Будет выполнено на серверах")}: {confirm.length}
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {confirm.map((s) => (
+                  <span className="sn-tag" key={s.id}>{s.name}</span>
+                ))}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--dim)" }}>
+                {mode === "sequential" ? t("по очереди") : t("параллельно")}
+                {mode === "sequential" && stopOnError ? ` · ${t("Остановить при ошибке")}` : ""}
+              </div>
+            </div>
+            <div className="modal-foot">
+              <span style={{ flex: 1 }} />
+              <div className="btn-text" onClick={() => setConfirm(null)}>{t("Отмена")}</div>
+              <div className="btn-accent" onClick={() => void run(confirm)}>{t("Запустить")}</div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {editor && (
         <div className="overlay" onClick={() => setEditor(null)}>
