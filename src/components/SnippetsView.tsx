@@ -187,7 +187,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                   </div>
                 ))}
                 {mode === "sequential" && (
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--muted)", cursor: "pointer" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--muted)", cursor: "pointer", whiteSpace: "nowrap" }}>
                     <input
                       type="checkbox"
                       checked={stopOnError}

@@ -7,6 +7,7 @@ const RU_EN: Record<string, string> = {
   "Добавить сервер": "Add server",
   "Серверы": "Servers",
   "Сниппеты": "Snippets",
+  "Все серверы": "All servers",
   "Открыть →": "Open →",
   "Нет серверов. Добавьте первый.": "No servers yet. Add one.",
   "Свернуть": "Collapse",
