@@ -170,7 +170,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
   const showLogs = async (name: string) => {
     setLogs({ name, text: t("загрузка…") });
     try {
-      const res = await ipc.exec(server, `docker logs --tail 120 ${name} 2>&1`);
+      const res = await ipc.exec(server, `docker logs --tail 120 '${name.replace(/'/g, `'\\''`)}' 2>&1`);
       setLogs({ name, text: res.out || t("(пусто)") });
     } catch (e) {
       setLogs({ name, text: String(e) });

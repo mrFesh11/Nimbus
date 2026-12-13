@@ -27,7 +27,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/mrFesh11/serverdeck/releases/latest/download/latest.json"
+        "https://github.com/mrFesh11/Nimbus/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY3MDk2RTg0NjFEQUU5QjgKUldTNDZkcGhoRzRKWitwci9hNXV5RnJINUVvS1hYQ0tZSUdpT0R2S1lYV09RbTRPYUp3THlxdGEK"
     }

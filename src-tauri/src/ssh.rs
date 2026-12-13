@@ -1,4 +1,5 @@
 use base64::Engine;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
 use std::collections::HashMap;
@@ -58,11 +59,34 @@ pub fn trust_host(label: &str, fp: &str) -> Result<(), String> {
         }
     }
     out.push_str(&format!("{label} {fp}\n"));
-    std::fs::write(path, &out).map_err(|e| e.to_string())?;
+    write_private(path, out.as_bytes())
+}
+
+pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| "invalid path".to_string())?
+        .to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok();
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = res {
+        std::fs::remove_file(&tmp).ok();
+        return Err(e.to_string());
     }
     Ok(())
 }
@@ -426,15 +450,21 @@ pub fn exec(sess: &Session, cmd: &str) -> Result<ExecOut, String> {
     })
 }
 
-/// Run a command over a PTY, feeding the cached sudo password when a
-/// `[sudo] password` prompt appears. Used by the snippet runner so that
-/// `sudo` commands don't hang. `sudo_pw` is looked up under "sudo:<id>".
+/// Run a command over a PTY, feeding the cached sudo password only when sudo
+/// prints a per-call random prompt label. `sudo_pw` is looked up under "sudo:<id>".
 pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, String> {
     let start = Instant::now();
     let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
     ch.request_pty("dumb", None, Some((200, 50, 0, 0)))
         .map_err(|e| e.to_string())?;
-    ch.exec(cmd).map_err(|e| e.to_string())?;
+    let mut rnd = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    let label = format!(
+        "nimbus-sudo-{}",
+        rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    ch.exec(&format!("export SUDO_PROMPT='{label}: '; {cmd}"))
+        .map_err(|e| e.to_string())?;
 
     let sudo_pw = get_secret(&format!("sudo:{sudo_key}"));
     let mut sent = false;
@@ -446,15 +476,12 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
             Ok(n) => {
                 let chunk = String::from_utf8_lossy(&buf[..n]);
                 out.push_str(&chunk);
-                if !sent {
-                    let low = out.to_lowercase();
-                    if low.contains("[sudo]") || low.contains("password for") || low.contains("password:") {
-                        if let Some(pw) = &sudo_pw {
-                            use std::io::Write;
-                            ch.write_all(pw.as_bytes()).ok();
-                            ch.write_all(b"\n").ok();
-                            sent = true;
-                        }
+                if !sent && has_sudo_prompt(&out, &label) {
+                    if let Some(pw) = &sudo_pw {
+                        use std::io::Write;
+                        ch.write_all(pw.as_bytes()).ok();
+                        ch.write_all(b"\n").ok();
+                        sent = true;
                     }
                 }
             }
@@ -466,12 +493,20 @@ pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, St
     }
     ch.wait_close().ok();
     let code = ch.exit_status().unwrap_or(-1);
-    let out = out.replace('\r', "");
+    let out = strip_sudo_label(&out.replace('\r', ""), &label);
     Ok(ExecOut {
         code,
         ms: start.elapsed().as_millis() as u64,
         out,
     })
+}
+
+fn has_sudo_prompt(out: &str, label: &str) -> bool {
+    out.contains(&format!("{label}:"))
+}
+
+fn strip_sudo_label(out: &str, label: &str) -> String {
+    out.replace(&format!("{label}: "), "").replace(&format!("{label}:"), "")
 }
 
 #[derive(Serialize)]
@@ -612,4 +647,48 @@ pub fn perms_string(mode: u32, is_dir: bool, is_link: bool) -> String {
         s.push(if bits & 1 != 0 { 'x' } else { '-' });
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sudo_prompt_requires_label() {
+        let label = "nimbus-sudo-0123456789abcdef";
+        assert!(!has_sudo_prompt("[sudo] password for root: ", label));
+        assert!(!has_sudo_prompt("Password: ", label));
+        assert!(has_sudo_prompt(&format!("{label}: "), label));
+        assert!(has_sudo_prompt(&format!("out\n{label}:"), label));
+    }
+
+    #[test]
+    fn sudo_label_is_stripped() {
+        let label = "nimbus-sudo-0123456789abcdef";
+        let out = format!("{label}: \nhello\n");
+        assert_eq!(strip_sudo_label(&out, label), "\nhello\n");
+    }
+
+    #[test]
+    fn write_private_replaces_atomically() {
+        let mut rnd = [0u8; 8];
+        rand::thread_rng().fill_bytes(&mut rnd);
+        let dir = std::env::temp_dir().join(format!(
+            "nimbus-test-{}",
+            rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secret.json");
+        write_private(&path, b"one").unwrap();
+        write_private(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert!(!dir.join("secret.json.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

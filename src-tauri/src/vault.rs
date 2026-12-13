@@ -52,13 +52,8 @@ fn write_encrypted(path: &PathBuf, key: &[u8; 32], salt: &[u8], secrets: &HashMa
         nonce: b64().encode(nonce_bytes),
         ciphertext: b64().encode(ct),
     };
-    std::fs::write(path, serde_json::to_vec_pretty(&file).unwrap()).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok();
-    }
-    Ok(())
+    let raw = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+    crate::ssh::write_private(path, &raw)
 }
 
 pub fn exists() -> bool {
