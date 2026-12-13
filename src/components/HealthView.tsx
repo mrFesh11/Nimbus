@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useLang, useT } from "../i18n";
 import demo from "../health/demo.json";
 import { buildReport } from "../health/report";
-import { buildTimeline, evaluate, fmtAge, fmtUtc, isFresh, latest, makeTr, sourceViews, worstSource } from "../health/rules";
+import { buildTimeline, cyclesOf, evaluate, fmtAge, fmtUtc, isFresh, latest, makeTr, sourceViews, worstSource } from "../health/rules";
 import type { DemoData, Incident, NodeInfo, Observation, ProbeStats, SourceKind, SourceState, SourceView } from "../health/types";
 import type { ToastFn } from "./Toasts";
 
@@ -87,14 +87,13 @@ function AgeText({ view }: { view: SourceView }) {
 function ProbeBlock({ obs, stats, nodeId, now }: { obs: Observation[]; stats: ProbeStats[]; nodeId: string; now: string }) {
   const t = useT();
   const sets = stats.filter((s) => s.nodeId === nodeId);
-  const tcp = obs.filter((o) => o.nodeId === nodeId && o.source === "probe" && o.check === "tcp443");
+  const cycles = cyclesOf(obs, nodeId, now);
   return (
     <>
       {sets.map((s) => {
-        const last = tcp
-          .filter((o) => o.probeSet === s.probeSet)
-          .reduce<string>((a, o) => (o.measuredAt > a ? o.measuredAt : a), "");
-        const rows = tcp.filter((o) => o.probeSet === s.probeSet && o.measuredAt === last);
+        const head = cycles.find((c) => c.probeSet === s.probeSet);
+        const last = head?.at ?? "";
+        const rows = head?.rows ?? [];
         const changed = s.points.length !== s.baselinePoints.length || s.points.some((p) => !s.baselinePoints.includes(p));
         return (
           <div key={s.probeSet} style={{ display: "flex", flexDirection: "column", gap: 5 }}>

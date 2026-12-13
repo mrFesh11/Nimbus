@@ -3,6 +3,23 @@ import { createContext, useContext } from "react";
 export type Lang = "ru" | "en";
 
 const RU_EN: Record<string, string> = {
+  "образ не стандартного вида": "image name in a non-standard form",
+  "Адрес узла в инвентаре Ops совпадает с адресом, по которому доступен SSH.": "The node address in the Ops inventory matches the address SSH works with.",
+  ",": ".",
+  "Данных панели нет.": "There is no panel data.",
+  "Самый долгий запрос занял {v} мс (обычно около {b} мс).": "The slowest request took {v} ms (usually about {b} ms).",
+  "Самый долгий запрос занял {v} мс.": "The slowest request took {v} ms.",
+  "Панель не видит узел, свежих внешних проб нет.": "The panel does not see the node, and there are no fresh external probes.",
+  "Панель не видит узел, внешние пробы сейчас без отказов.": "The panel does not see the node, external probes currently show no failures.",
+  "Данных панели нет — подтвердить или закрыть инцидент нельзя.": "There is no panel data — the incident cannot be confirmed or closed.",
+  "тайм-аут": "timeout",
+  "соединение отклонено": "connection refused",
+  "ошибка TLS": "TLS error",
+  "ошибка DNS": "DNS error",
+  "ошибка аутентификации": "authentication error",
+  "узел недостижим": "host unreachable",
+  "прочая ошибка": "other error",
+  "[скрыто]": "[redacted]",
   "с": "s",
   "мин": "min",
   "ч": "h",
