@@ -489,8 +489,8 @@ fn discard<T: Send + 'static>(items: T) {
     std::thread::spawn(move || drop(items));
 }
 
-pub fn drop_detached(sid: &str) {
-    let taken = DETACHED.lock().unwrap_or_else(|e| e.into_inner()).take(sid);
+pub fn drop_detached(id: &str) {
+    let taken = DETACHED.lock().unwrap_or_else(|e| e.into_inner()).take_prefix(&pool_prefix(id));
     if !taken.is_empty() {
         discard(taken);
     }
@@ -615,31 +615,52 @@ pub fn exec(sess: &Session, sid: &str, cmd: &str, wait: Wait) -> Result<ExecOut,
     Ok(run_exec(&mut ch, wait))
 }
 
-pub struct SftpFs<'a>(pub &'a ssh2::Sftp);
+pub struct SftpFs<'a> {
+    pub sftp: &'a ssh2::Sftp,
+    pub sess: &'a Session,
+    pub sid: &'a str,
+}
 
 impl crate::atomic::RemoteFs for SftpFs<'_> {
-    fn create(&self, p: &Path) -> Result<Box<dyn std::io::Write>, String> {
-        self.0.create(p).map(|f| Box::new(f) as Box<dyn std::io::Write>).map_err(|e| e.to_string())
+    fn create_tmp(&self, p: &Path) -> Result<Box<dyn std::io::Write>, String> {
+        let flags = ssh2::OpenFlags::WRITE | ssh2::OpenFlags::CREATE | ssh2::OpenFlags::EXCLUSIVE;
+        self.sftp
+            .open_mode(p, flags, 0o600, ssh2::OpenType::File)
+            .map(|f| Box::new(f) as Box<dyn std::io::Write>)
+            .map_err(|e| e.to_string())
     }
 
-    fn rename(&self, from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
-        let flags = overwrite.then(|| {
-            ssh2::RenameFlags::OVERWRITE | ssh2::RenameFlags::ATOMIC | ssh2::RenameFlags::NATIVE
-        });
-        self.0.rename(from, to, flags).map_err(|e| e.to_string())
+    fn create_plain(&self, p: &Path) -> Result<Box<dyn std::io::Write>, String> {
+        self.sftp.create(p).map(|f| Box::new(f) as Box<dyn std::io::Write>).map_err(|e| e.to_string())
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.sftp.rename(from, to, None).map_err(|e| e.to_string())
     }
 
     fn unlink(&self, p: &Path) -> Result<(), String> {
-        self.0.unlink(p).map_err(|e| e.to_string())
+        self.sftp.unlink(p).map_err(|e| e.to_string())
     }
 
-    fn mode(&self, p: &Path) -> Option<u32> {
-        self.0.stat(p).ok().map(|s| s.perm.unwrap_or(0o644) & 0o7777)
+    fn kind(&self, p: &Path) -> crate::atomic::Kind {
+        match self.sftp.stat(p) {
+            Ok(s) if s.is_dir() => crate::atomic::Kind::Dir,
+            Ok(_) => crate::atomic::Kind::File,
+            Err(_) => crate::atomic::Kind::Missing,
+        }
     }
 
     fn set_mode(&self, p: &Path, mode: u32) {
         let stat = ssh2::FileStat { size: None, uid: None, gid: None, perm: Some(mode), atime: None, mtime: None };
-        self.0.setstat(p, stat).ok();
+        self.sftp.setstat(p, stat).ok();
+    }
+
+    fn exec(&self, cmd: &str) -> Result<i32, String> {
+        let res = exec(self.sess, self.sid, cmd, WAIT_LONG)?;
+        match (res.outcome, res.code) {
+            (Outcome::Exited, Some(c)) => Ok(c),
+            _ => Err(res.failure_text()),
+        }
     }
 }
 
@@ -648,14 +669,14 @@ pub fn exec_checked(sess: &Session, cmd: &str, wait: Wait) -> Result<ExecOut, St
     run_exec(&mut ch, wait).into_checked()
 }
 
-pub fn exec_pty(sess: &Session, sudo_key: &str, cmd: &str, wait: Wait) -> Result<ExecOut, String> {
+pub fn exec_pty(sess: &Session, sid: &str, sudo_key: &str, cmd: &str, wait: Wait) -> Result<ExecOut, String> {
     let mut rnd = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut rnd);
     let label = format!(
         "nimbus-sudo-{}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
-    let mut ch = SshChannel::open(sess, Some(sudo_key), true, &format!("export SUDO_PROMPT='{label}: '; {cmd}"))?;
+    let mut ch = SshChannel::open(sess, Some(sid), true, &format!("export SUDO_PROMPT='{label}: '; {cmd}"))?;
     let sudo_pw = get_secret(&format!("sudo:{sudo_key}"));
     Ok(run_exec_pty(&mut ch, &label, sudo_pw.as_deref(), wait))
 }
@@ -749,14 +770,31 @@ pub fn pool_key(cfg: &ServerCfg) -> String {
     format!("{}{}", pool_prefix(&cfg.id), conn_key(cfg))
 }
 
-pub fn purge_stale<V>(map: &mut HashMap<String, V>, id: &str, key: &str) {
-    let prefix = pool_prefix(id);
-    map.retain(|k, _| !k.starts_with(&prefix) || k == key);
-}
-
 pub fn purge_server<V>(map: &mut HashMap<String, V>, id: &str) {
     let prefix = pool_prefix(id);
     map.retain(|k, _| !k.starts_with(&prefix));
+}
+
+static CURRENT: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+pub fn check_key(map: &mut HashMap<String, String>, id: &str, key: &str) -> Result<(), String> {
+    match map.get(id) {
+        Some(k) if k != key => Err("CONN_CHANGED".into()),
+        Some(_) => Ok(()),
+        None => {
+            map.insert(id.to_string(), key.to_string());
+            Ok(())
+        }
+    }
+}
+
+pub fn set_current_key(id: &str, key: Option<String>) {
+    let mut g = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    match key {
+        Some(k) => map.insert(id.to_string(), k),
+        None => map.remove(id),
+    };
 }
 
 pub fn with_session<T>(
@@ -765,10 +803,13 @@ pub fn with_session<T>(
     retry: Retry,
     f: impl Fn(&Session) -> Result<T, String>,
 ) -> Result<T, String> {
+    {
+        let mut g = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        check_key(g.get_or_insert_with(HashMap::new), &cfg.id, &conn_key(cfg))?;
+    }
     let arc = {
         let key = pool_key(cfg);
         let mut map = controls.lock().unwrap();
-        purge_stale(&mut map, &cfg.id, &key);
         map.entry(key)
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone()
@@ -846,13 +887,18 @@ mod tests {
         assert_eq!(pool_key(&a), pool_key(&renamed));
         let mut map: HashMap<String, u8> = HashMap::new();
         map.insert(pool_key(&a), 1);
-        map.insert("s2\u{1}x".into(), 2);
-        purge_stale(&mut map, "s1", &pool_key(&b));
-        assert_eq!(map.len(), 1);
-        assert!(map.contains_key("s2\u{1}x"));
         map.insert(pool_key(&b), 3);
+        map.insert("s2\u{1}x".into(), 2);
         purge_server(&mut map, "s1");
         assert_eq!(map.len(), 1);
+        assert!(map.contains_key("s2\u{1}x"));
+        let mut keys: HashMap<String, String> = HashMap::new();
+        assert!(check_key(&mut keys, "s1", &conn_key(&a)).is_ok());
+        assert!(check_key(&mut keys, "s1", &conn_key(&renamed)).is_ok());
+        assert_eq!(check_key(&mut keys, "s1", &conn_key(&b)).unwrap_err(), "CONN_CHANGED");
+        keys.insert("s1".into(), conn_key(&b));
+        assert!(check_key(&mut keys, "s1", &conn_key(&b)).is_ok());
+        assert!(check_key(&mut keys, "s1", &conn_key(&a)).is_err());
     }
 
     #[test]

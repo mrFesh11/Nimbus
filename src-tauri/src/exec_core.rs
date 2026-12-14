@@ -298,6 +298,12 @@ impl<T> DetachedStore<T> {
         mine.into_iter().map(|(_, t)| t).collect()
     }
 
+    pub fn take_prefix(&mut self, prefix: &str) -> Vec<T> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|(id, _)| id.starts_with(prefix));
+        self.items = rest;
+        mine.into_iter().map(|(_, t)| t).collect()
+    }
+
     pub fn count(&self, sid: &str) -> usize {
         self.items.iter().filter(|(id, _)| id == sid).count()
     }
@@ -746,6 +752,11 @@ mod tests {
         assert_eq!(st.take("a"), vec![2, 3, 4]);
         assert_eq!(st.count("a"), 0);
         assert_eq!(st.take("b"), vec![9]);
+        st.push("s1\u{1}k1", 5);
+        st.push("s1\u{1}k2", 6);
+        st.push("s2\u{1}k", 7);
+        assert_eq!(st.take_prefix("s1\u{1}"), vec![5, 6]);
+        assert_eq!(st.count("s2\u{1}k"), 1);
     }
 
     #[test]
