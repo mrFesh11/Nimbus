@@ -66,6 +66,13 @@ jobs:
           npm run build
           cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Rust write tests (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml atomic::
+
       - name: Build & release
         if: github.ref == 'refs/heads/main'
         uses: tauri-apps/tauri-action@v0

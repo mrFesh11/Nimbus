@@ -367,14 +367,23 @@ export function Explorer({ server, toast }: Props) {
         if (!dest) return;
         setBusy(true);
         const { dir: destDir, name: destName } = splitDest(dest);
-        const mode = downloadMode(await ipc.localList(destDir), destName, ci);
-        try {
-          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, mode);
-        } catch (e) {
-          if (errCode(e) !== "NEED_DIRECT" || !(await confirmDirect())) throw e;
-          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, mode, true);
-        }
-        toast(`${t("Скачано:")} ${files[0].name}`);
+        let first = true;
+        const done = await writeLoop({
+          fresh: () => ipc.localList(destDir),
+          pick: (entries) => {
+            if (first) {
+              first = false;
+              return Promise.resolve({ name: destName, replace: downloadMode(entries, destName, ci) === "replace" });
+            }
+            return pick(destName, entries, ci, false);
+          },
+          claim: () => true,
+          release: () => {},
+          confirmDirect,
+          alive: () => aliveRef.current,
+          run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, files[0].name), dest.slice(0, dest.length - destName.length) + plan.name, plan.replace ? "replace" : "create", allow),
+        });
+        if (done) toast(`${t("Скачано:")} ${files[0].name}`);
       } else {
         const dir = await openDialog({ directory: true });
         if (!dir || Array.isArray(dir)) return;
