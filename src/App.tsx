@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
+import { removeServerTabs } from "./tabState";
 import { PollEngine, emptyRuntime, saveAction } from "./pollState";
 import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
@@ -108,6 +109,8 @@ function AppInner() {
   runtimesRef.current = runtimes;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   useEffect(() => {
     ipc.vaultStatus()
@@ -296,7 +299,9 @@ function AppInner() {
 
   const deleteServer = useCallback((id: string) => {
     setServers((ss) => ss.filter((s) => s.id !== id));
-    setTabs((ts) => ts.filter((t) => t.serverId !== id));
+    const r = removeServerTabs(tabsRef.current, activeTabIdRef.current, id);
+    setTabs(r.tabs);
+    setActiveTabId(r.activeId);
     engine.remove(id);
     setServerModal(null);
     ipc.disconnect(id).catch(() => {});
