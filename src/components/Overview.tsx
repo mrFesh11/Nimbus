@@ -225,6 +225,11 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
           {server.host} · {m.os || "Linux"} · {m.cpus ?? "—"} vCPU / {fmtBytes(m.ramTotal)}
         </span>
         <span style={{ flex: 1 }} />
+        {runtime.quality && runtime.quality !== "full" && (
+          <span className="mono" style={{ fontSize: 11, color: "var(--yellow)" }}>
+            {runtime.quality === "none" ? t("нет метрик") : t("метрики неполные")}
+          </span>
+        )}
         <span className="mono" style={{ fontSize: 11, color: "var(--green)" }}>
           ● online · {t("обновлено")} {ago}{t("с назад")}
         </span>

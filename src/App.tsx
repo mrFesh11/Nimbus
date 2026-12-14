@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
-import { metricsCmd, parseMetrics } from "./metrics";
+import { metricsCmd, metricsQuality, parseMetrics } from "./metrics";
 import type { Runtime, ServerCfg, Settings, Snippet, Status, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
 import { Sidebar, Rail } from "./components/Sidebar";
@@ -95,6 +95,13 @@ function AppInner() {
   const [secretPrompt, setSecretPrompt] = useState<(SecretReq & { serverId: string }) | null>(null);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<(HostKeyReq & { serverId: string }) | null>(null);
   const { toasts, toast } = useToasts();
+  const errToastAt = useRef<Record<string, number>>({});
+  const toastThrottled = useCallback((text: string) => {
+    const now = Date.now();
+    if (now - (errToastAt.current[text] ?? 0) < 30000) return;
+    errToastAt.current[text] = now;
+    toast(text, true);
+  }, [toast]);
 
   const secretPromptRef = useRef(secretPrompt);
   secretPromptRef.current = secretPrompt;
@@ -167,8 +174,11 @@ function AppInner() {
   }, []);
 
   useEffect(() => {
-    if (loaded) ipc.saveConfig({ servers, snippets, settings }).catch(() => {});
-  }, [servers, snippets, settings, loaded]);
+    if (loaded)
+      ipc
+        .saveConfig({ servers, snippets, settings })
+        .catch((e) => toastThrottled(`${t("Не удалось сохранить настройки")}: ${String(e)}`));
+  }, [servers, snippets, settings, loaded, toastThrottled, t]);
 
   useEffect(() => {
     applyAccent(settings.accent);
@@ -233,6 +243,7 @@ function AppInner() {
             ...cur,
             status: "online",
             metrics: m,
+            quality: metricsQuality(m),
             latency: res.ms,
             error: undefined,
             hist: {
@@ -333,12 +344,18 @@ function AppInner() {
   const submitSecret = useCallback(async (value: string, remember: boolean) => {
     const p = secretPromptRef.current;
     if (!p) return;
-    if (remember) await ipc.vaultStore(p.secretKey, value).catch(() => {});
-    else await ipc.provideSecret(p.secretKey, value).catch(() => {});
+    if (remember) {
+      try {
+        await ipc.vaultStore(p.secretKey, value);
+      } catch (e) {
+        toastThrottled(`${t("Не удалось сохранить пароль в хранилище")}: ${String(e)}`);
+        await ipc.provideSecret(p.secretKey, value).catch(() => {});
+      }
+    } else await ipc.provideSecret(p.secretKey, value).catch(() => {});
     setSecretPrompt(null);
     const s = serversRef.current.find((x) => x.id === p.serverId);
     if (s) setTimeout(() => void pollServer(s), 50);
-  }, [pollServer]);
+  }, [pollServer, toastThrottled, t]);
 
   const acceptHostKey = useCallback(async () => {
     const p = hostKeyPromptRef.current;

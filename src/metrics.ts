@@ -1,4 +1,4 @@
-import type { Container, Metrics } from "./types";
+import type { Container, Metrics, MetricsQuality } from "./types";
 
 export function metricsCmd(baseline: boolean, docker: boolean): string {
   return `export LANG=C
@@ -162,4 +162,11 @@ export function sparkSegments(vals: (number | null)[], w = 110, h = 30, p = 3): 
     } else segs[segs.length - 1].push(pt);
   });
   return segs.map((sg) => (sg.length === 1 ? `${sg[0]} ${sg[0]}` : sg.join(" ")));
+}
+
+export function metricsQuality(m: Metrics): MetricsQuality {
+  const keys = [m.ramPct, m.diskPct, m.load1, m.uptimeSec];
+  const filled = keys.filter((v) => v !== null).length;
+  if (filled === keys.length) return "full";
+  return filled === 0 ? "none" : "partial";
 }

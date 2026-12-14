@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMetrics, sparkSegments } from "./metrics";
+import { metricsQuality, parseMetrics, sparkSegments } from "./metrics";
 
 const cpu1 = "cpu  100 0 100 800 0 0 0 0 0 0";
 const cpu2 = "cpu  200 0 200 1600 0 0 0 0 0 0";
@@ -118,5 +118,14 @@ describe("sparkSegments", () => {
     expect(segs).toHaveLength(2);
     const [a, b] = segs[0].split(" ");
     expect(a).toBe(b);
+  });
+});
+
+describe("metricsQuality", () => {
+  it("classifies full, partial and empty metrics", () => {
+    const m = parseMetrics(full(cpu1));
+    expect(metricsQuality(m)).toBe("full");
+    expect(metricsQuality({ ...m, diskPct: null })).toBe("partial");
+    expect(metricsQuality(parseMetrics(""))).toBe("none");
   });
 });

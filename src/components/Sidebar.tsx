@@ -113,6 +113,11 @@ export function Sidebar(p: SidebarProps) {
                 </span>
               </div>
               <div className="srv-host">{s.user}@{s.host}</div>
+              {st === "online" && rt?.quality && rt.quality !== "full" && (
+                <div className="mono" style={{ paddingLeft: 16, fontSize: 9.5, color: "var(--yellow)" }}>
+                  {rt.quality === "none" ? t("нет метрик") : t("метрики неполные")}
+                </div>
+              )}
               {st === "online" && m && (
                 <div style={{ display: "flex", gap: 12, paddingLeft: 16, paddingTop: 1 }}>
                   {(["CPU", "RAM"] as const).map((lbl) => {

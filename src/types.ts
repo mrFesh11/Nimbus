@@ -90,7 +90,10 @@ export interface Metrics {
   ts: number;
 }
 
+export type MetricsQuality = "full" | "partial" | "none";
+
 export interface Runtime {
+  quality?: MetricsQuality;
   status: Status;
   metrics?: Metrics;
   hist: {
