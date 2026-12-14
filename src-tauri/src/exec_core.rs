@@ -3,12 +3,13 @@ use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 pub const PROMPT_SILENCE: Duration = Duration::from_secs(20);
+pub const CLOSE_CAP: Duration = Duration::from_secs(20);
+pub const MAX_DETACHED: usize = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Wait {
     pub idle: Duration,
     pub total: Duration,
-    pub keep: bool,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,12 +31,12 @@ pub enum Note {
 }
 
 impl Note {
-    pub fn text(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
-            Note::Timeout => "Nimbus перестал ждать; команда продолжает работать на сервере, пока открыто подключение",
-            Note::Lost => "соединение прервано — результат команды неизвестен",
-            Note::WrongSudo => "sudo снова запросил пароль — вероятно, неверный пароль",
-            Note::NeedsInput => "команда ждала ввода пароля (su/doas/sudo -p не поддерживаются)",
+            Note::Timeout => "timeout",
+            Note::Lost => "lost",
+            Note::WrongSudo => "wrong_sudo",
+            Note::NeedsInput => "needs_input",
         }
     }
 }
@@ -53,8 +54,7 @@ pub struct ExecOut {
 impl ExecOut {
     pub fn failure_text(&self) -> String {
         match self.note {
-            Some(n) if self.out.is_empty() => n.text().to_string(),
-            Some(n) => format!("{}\n{}", self.out, n.text()),
+            Some(n) => format!("NOTE\t{}", n.code()),
             None => self.out.clone(),
         }
     }
@@ -85,24 +85,17 @@ fn budget_left(wait: Wait, elapsed: Duration) -> Duration {
     wait.total.saturating_sub(elapsed).max(Duration::from_secs(1))
 }
 
-fn release<C: ExecChannel>(ch: &mut C, wait: Wait) {
-    if wait.keep {
-        ch.detach();
-    } else {
-        ch.close();
-    }
-}
-
 fn expired(wait: Wait, now: Duration, last_data: Duration) -> bool {
     now >= wait.total || now.saturating_sub(last_data) >= wait.idle
 }
 
 fn closed<C: ExecChannel>(ch: &mut C, out: String, wait: Wait) -> ExecOut {
-    let left = budget_left(wait, ch.elapsed());
+    let left = budget_left(wait, ch.elapsed()).min(CLOSE_CAP);
     let ok = ch.wait_close(left).is_ok();
     let ms = ch.elapsed().as_millis() as u64;
     if !ok {
-        return finish(out, Outcome::Lost, None, Some(Note::Lost), ms);
+        ch.detach();
+        return finish(out, Outcome::Timeout, None, Some(Note::Timeout), ms);
     }
     if ch.exit_signal() {
         return finish(out, Outcome::Exited, None, None, ms);
@@ -168,7 +161,7 @@ pub fn run_exec<C: ExecChannel>(ch: &mut C, wait: Wait) -> ExecOut {
             last_data = now;
         }
         if expired(wait, now, last_data) {
-            release(ch, wait);
+            ch.detach();
             return finish(compose(&out, &err), Outcome::Timeout, None, Some(Note::Timeout), now.as_millis() as u64);
         }
         if !progress {
@@ -213,7 +206,7 @@ pub fn run_exec_pty<C: ExecChannel>(ch: &mut C, label: &str, sudo_pw: Option<&st
     loop {
         let now = ch.elapsed();
         if expired(wait, now, last_data) {
-            release(ch, wait);
+            ch.detach();
             return finish(clean(&out, label, sudo_pw), Outcome::Timeout, None, Some(Note::Timeout), now.as_millis() as u64);
         }
         match ch.read(&mut buf) {
@@ -232,6 +225,10 @@ pub fn run_exec_pty<C: ExecChannel>(ch: &mut C, label: &str, sudo_pw: Option<&st
                                     return finish(clean(&out, label, sudo_pw), Outcome::Lost, None, Some(Note::Lost), ms);
                                 }
                                 sent_at = Some(out.len());
+                            } else {
+                                ch.close();
+                                let ms = ch.elapsed().as_millis() as u64;
+                                return finish(clean(&out, label, sudo_pw), Outcome::NeedsInput, None, Some(Note::NeedsInput), ms);
                             }
                         }
                     }
@@ -248,7 +245,7 @@ pub fn run_exec_pty<C: ExecChannel>(ch: &mut C, label: &str, sudo_pw: Option<&st
                 if now.saturating_sub(last_data) >= PROMPT_SILENCE
                     && is_password_prompt(&out[sent_at.unwrap_or(0)..], label)
                 {
-                    release(ch, wait);
+                    ch.close();
                     return finish(clean(&out, label, sudo_pw), Outcome::NeedsInput, None, Some(Note::NeedsInput), now.as_millis() as u64);
                 }
                 ch.pause();
@@ -260,6 +257,38 @@ pub fn run_exec_pty<C: ExecChannel>(ch: &mut C, label: &str, sudo_pw: Option<&st
         }
     }
     closed(ch, clean(&out, label, sudo_pw), wait)
+}
+
+pub struct DetachedStore<T> {
+    items: Vec<(String, T)>,
+    max: usize,
+}
+
+impl<T> DetachedStore<T> {
+    pub const fn new(max: usize) -> Self {
+        DetachedStore { items: Vec::new(), max }
+    }
+
+    pub fn push(&mut self, sid: &str, item: T) -> Option<T> {
+        let evicted = if self.items.iter().filter(|(id, _)| id == sid).count() >= self.max {
+            let i = self.items.iter().position(|(id, _)| id == sid).unwrap();
+            Some(self.items.remove(i).1)
+        } else {
+            None
+        };
+        self.items.push((sid.to_string(), item));
+        evicted
+    }
+
+    pub fn take(&mut self, sid: &str) -> Vec<T> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|(id, _)| id == sid);
+        self.items = rest;
+        mine.into_iter().map(|(_, t)| t).collect()
+    }
+
+    pub fn count(&self, sid: &str) -> usize {
+        self.items.iter().filter(|(id, _)| id == sid).count()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -415,8 +444,8 @@ mod tests {
         }
     }
 
-    const LONG: Wait = Wait { idle: Duration::from_secs(300), total: Duration::from_secs(3600), keep: true };
-    const SHORT: Wait = Wait { idle: Duration::from_secs(25), total: Duration::from_secs(25), keep: false };
+    const LONG: Wait = Wait { idle: Duration::from_secs(300), total: Duration::from_secs(3600) };
+    const SHORT: Wait = Wait { idle: Duration::from_secs(25), total: Duration::from_secs(25) };
     const LABEL: &str = "nimbus-sudo-0123456789abcdef";
 
     #[test]
@@ -479,15 +508,18 @@ mod tests {
     }
 
     #[test]
-    fn wait_close_error_is_lost_not_exit_minus_one() {
+    fn wait_close_error_after_eof_is_timeout_and_detaches() {
         let mut s = Sim::new(vec![at(0, Kind::Data("ok\n")), at(0, Kind::Eof)], vec![at(0, Kind::Eof)], Some(0));
         s.close_fails = true;
         let r = run_exec(&mut s, LONG);
-        assert_eq!((r.outcome, r.code), (Outcome::Lost, None));
+        assert_eq!((r.outcome, r.code, r.note), (Outcome::Timeout, None, Some(Note::Timeout)));
         assert!(r.out.starts_with("ok\n"));
+        assert!(s.detached && !s.closed);
         let mut s = Sim::new(vec![at(0, Kind::Eof)], vec![], Some(0));
         s.close_fails = true;
-        assert_eq!(run_exec_pty(&mut s, LABEL, None, LONG).outcome, Outcome::Lost);
+        let r = run_exec_pty(&mut s, LABEL, None, LONG);
+        assert_eq!(r.outcome, Outcome::Timeout);
+        assert!(s.detached && !s.closed);
     }
 
     #[test]
@@ -542,7 +574,7 @@ mod tests {
         let mut s = Sim::new(vec![at(0, Kind::Data("Password: "))], vec![], None);
         let r = run_exec_pty(&mut s, LABEL, None, LONG);
         assert_eq!((r.outcome, r.code), (Outcome::NeedsInput, None));
-        assert!(s.detached && !s.closed);
+        assert!(s.closed && !s.detached);
         assert!(r.ms >= 20_000 && r.ms < 30_000);
         assert_eq!(r.note, Some(Note::NeedsInput));
     }
@@ -553,6 +585,9 @@ mod tests {
         let mut s = Sim::new(vec![at(0, Kind::Data(prompt))], vec![], None);
         let r = run_exec_pty(&mut s, LABEL, None, LONG);
         assert_eq!(r.outcome, Outcome::NeedsInput);
+        assert_eq!(r.note, Some(Note::NeedsInput));
+        assert!(s.closed && !s.detached);
+        assert!(r.ms < 1_000);
         assert!(s.writes.is_empty());
     }
 
@@ -569,15 +604,6 @@ mod tests {
         let r = run_exec_pty(&mut s, LABEL, None, LONG);
         assert_eq!(r.outcome, Outcome::Timeout);
         assert!(s.detached && !s.closed);
-    }
-
-    #[test]
-    fn short_timeout_closes_instead_of_detaching() {
-        let mut s = Sim::new(vec![], vec![], None);
-        let r = run_exec(&mut s, SHORT);
-        assert_eq!(r.outcome, Outcome::Timeout);
-        assert!(r.ms >= 25_000 && r.ms < 26_000);
-        assert!(s.closed && !s.detached);
     }
 
     #[test]
@@ -600,19 +626,11 @@ mod tests {
             items.push(at(i * 15, Kind::Data("x")));
         }
         let mut s = Sim::new(items, vec![], None);
-        let wait = Wait { idle: Duration::from_secs(300), total: Duration::from_secs(3600), keep: true };
+        let wait = Wait { idle: Duration::from_secs(300), total: Duration::from_secs(3600) };
         let r = run_exec(&mut s, wait);
         assert_eq!(r.outcome, Outcome::Timeout);
         assert!(r.ms >= 3_600_000 && r.ms < 3_601_000);
         assert!(s.detached && !s.closed);
-    }
-
-    #[test]
-    fn eof_without_confirmed_close_is_lost() {
-        let mut s = Sim::new(vec![at(0, Kind::Eof)], vec![at(0, Kind::Eof)], Some(0));
-        s.close_fails = true;
-        let r = run_exec(&mut s, LONG);
-        assert_eq!((r.outcome, r.code, r.note), (Outcome::Lost, None, Some(Note::Lost)));
     }
 
     #[test]
@@ -701,6 +719,27 @@ mod tests {
         }, Retry::Never);
         assert!(r.is_err());
         assert_eq!(sends, 0);
+    }
+
+    #[test]
+    fn detached_store_caps_per_server_and_evicts_oldest() {
+        let mut st: DetachedStore<u32> = DetachedStore::new(MAX_DETACHED);
+        assert_eq!(st.push("a", 1), None);
+        assert_eq!(st.push("a", 2), None);
+        assert_eq!(st.push("a", 3), None);
+        assert_eq!(st.push("b", 9), None);
+        assert_eq!(st.push("a", 4), Some(1));
+        assert_eq!(st.count("a"), 3);
+        assert_eq!(st.count("b"), 1);
+        assert_eq!(st.take("a"), vec![2, 3, 4]);
+        assert_eq!(st.count("a"), 0);
+        assert_eq!(st.take("b"), vec![9]);
+    }
+
+    #[test]
+    fn failure_text_is_a_code() {
+        let o = ExecOut { code: None, outcome: Outcome::Timeout, note: Some(Note::Timeout), ms: 1, out: "x".into() };
+        assert_eq!(o.failure_text(), "NOTE\ttimeout");
     }
 
     #[test]

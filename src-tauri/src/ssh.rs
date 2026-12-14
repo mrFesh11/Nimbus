@@ -5,7 +5,7 @@ use ssh2::Session;
 use std::collections::HashMap;
 pub use crate::exec_core::{ExecOut, Outcome, Retry, Wait};
 use crate::conn_log::{self, Class, Stage};
-use crate::exec_core::{run_exec, run_exec_pty, run_with_retry, ExecChannel};
+use crate::exec_core::{run_exec, run_exec_pty, run_with_retry, DetachedStore, ExecChannel, MAX_DETACHED};
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -463,59 +463,40 @@ pub fn connect(cfg: &ServerCfg) -> Result<Session, String> {
 pub const WAIT_SHORT: Wait = Wait {
     idle: Duration::from_secs(25),
     total: Duration::from_secs(25),
-    keep: false,
 };
 pub const WAIT_LONG: Wait = Wait {
     idle: Duration::from_secs(300),
     total: Duration::from_secs(3600),
-    keep: true,
 };
 
 struct Detached {
-    sess: Session,
-    ch: ssh2::Channel,
+    _sess: Session,
+    _ch: ssh2::Channel,
 }
 
-static DETACHED: Mutex<Vec<(String, Detached)>> = Mutex::new(Vec::new());
+static DETACHED: Mutex<DetachedStore<Detached>> = Mutex::new(DetachedStore::new(MAX_DETACHED));
 
-pub fn prune_detached(sid: &str) {
-    let mut list = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
-    list.retain_mut(|(id, d)| {
-        if id != sid {
-            return true;
-        }
-        d.sess.set_blocking(false);
-        let mut buf = [0u8; 16384];
-        let alive = loop {
-            match d.ch.read(&mut buf) {
-                Ok(0) => break false,
-                Ok(_) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break !d.ch.eof(),
-                Err(_) => break false,
-            }
-        };
-        if alive {
-            while matches!(d.ch.stderr().read(&mut buf), Ok(n) if n > 0) {}
-        }
-        d.sess.set_blocking(true);
-        alive
-    });
+fn discard<T: Send + 'static>(items: T) {
+    std::thread::spawn(move || drop(items));
 }
 
 pub fn drop_detached(sid: &str) {
-    DETACHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| id != sid);
+    let taken = DETACHED.lock().unwrap_or_else(|e| e.into_inner()).take(sid);
+    if !taken.is_empty() {
+        discard(taken);
+    }
 }
 
 struct SshChannel<'a> {
     ch: Option<ssh2::Channel>,
     sess: &'a Session,
-    sid: String,
+    sid: Option<String>,
     start: Instant,
     backoff_ms: u64,
 }
 
 impl<'a> SshChannel<'a> {
-    fn open(sess: &'a Session, sid: &str, pty: bool, cmd: &str) -> Result<SshChannel<'a>, String> {
+    fn open(sess: &'a Session, sid: Option<&str>, pty: bool, cmd: &str) -> Result<SshChannel<'a>, String> {
         let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
         if pty {
             ch.request_pty("dumb", None, Some((200, 50, 0, 0)))
@@ -524,7 +505,7 @@ impl<'a> SshChannel<'a> {
         let start = Instant::now();
         ch.exec(cmd).map_err(|e| e.to_string())?;
         sess.set_blocking(false);
-        Ok(SshChannel { ch: Some(ch), sess, sid: sid.to_string(), start, backoff_ms: 8 })
+        Ok(SshChannel { ch: Some(ch), sess, sid: sid.map(str::to_string), start, backoff_ms: 8 })
     }
 
     fn chan(&mut self) -> &mut ssh2::Channel {
@@ -598,11 +579,15 @@ impl ExecChannel for SshChannel<'_> {
     }
 
     fn detach(&mut self) {
+        let Some(sid) = self.sid.as_deref() else { return };
         if let Some(ch) = self.ch.take() {
-            DETACHED
+            let evicted = DETACHED
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push((self.sid.clone(), Detached { sess: self.sess.clone(), ch }));
+                .push(sid, Detached { _sess: self.sess.clone(), _ch: ch });
+            if let Some(old) = evicted {
+                discard(old);
+            }
         }
     }
 
@@ -617,12 +602,13 @@ impl ExecChannel for SshChannel<'_> {
 }
 
 pub fn exec(sess: &Session, sid: &str, cmd: &str, wait: Wait) -> Result<ExecOut, String> {
-    let mut ch = SshChannel::open(sess, sid, false, cmd)?;
+    let mut ch = SshChannel::open(sess, Some(sid), false, cmd)?;
     Ok(run_exec(&mut ch, wait))
 }
 
 pub fn exec_checked(sess: &Session, cmd: &str, wait: Wait) -> Result<ExecOut, String> {
-    let res = exec(sess, "", cmd, wait)?;
+    let mut ch = SshChannel::open(sess, None, false, cmd)?;
+    let res = run_exec(&mut ch, wait);
     if res.outcome != Outcome::Exited {
         return Err(res.failure_text());
     }
@@ -636,7 +622,7 @@ pub fn exec_pty(sess: &Session, sudo_key: &str, cmd: &str, wait: Wait) -> Result
         "nimbus-sudo-{}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
-    let mut ch = SshChannel::open(sess, sudo_key, true, &format!("export SUDO_PROMPT='{label}: '; {cmd}"))?;
+    let mut ch = SshChannel::open(sess, Some(sudo_key), true, &format!("export SUDO_PROMPT='{label}: '; {cmd}"))?;
     let sudo_pw = get_secret(&format!("sudo:{sudo_key}"));
     Ok(run_exec_pty(&mut ch, &label, sudo_pw.as_deref(), wait))
 }
@@ -726,7 +712,6 @@ pub fn with_session<T>(
             .clone()
     };
     let mut guard = arc.lock().unwrap();
-    prune_detached(&cfg.id);
     run_with_retry(&mut guard, session_alive, || connect(cfg), f, retry)
 }
 
