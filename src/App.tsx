@@ -408,9 +408,9 @@ function AppInner() {
           />
         );
       case "explorer":
-        return <Explorer key={activeTab.id} server={viewServer!} toast={toast} />;
+        return <Explorer key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} />;
       case "files":
-        return <FilesView key={activeTab.id} server={viewServer!} toast={toast} />;
+        return <FilesView key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} />;
       case "snippets":
         return (
           <SnippetsView

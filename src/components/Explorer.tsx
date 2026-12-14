@@ -3,6 +3,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { errText, isIncomplete } from "../execNote";
+import { useConflict } from "./Conflict";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
@@ -98,6 +99,11 @@ export function Explorer({ server, toast }: Props) {
   const [vScroll, setVScroll] = useState(0);
   const [vHeight, setVHeight] = useState(600);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const { ask, dialog } = useConflict();
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   const pathRef = useRef(path);
   pathRef.current = path;
 
@@ -194,29 +200,45 @@ export function Explorer({ server, toast }: Props) {
   }, [path, load]);
 
   useEffect(() => {
+    let alive = true;
     const unlisten = getCurrentWebview().onDragDropEvent((ev) => {
+      if (!alive) return;
       if (ev.payload.type === "over") setDragOver(true);
       else if (ev.payload.type === "drop") {
         setDragOver(false);
+        if (stateRef.current !== "ready") {
+          toast(t("Дождитесь загрузки списка"), true);
+          return;
+        }
         void uploadFiles(ev.payload.paths);
       } else setDragOver(false);
     });
     return () => {
+      alive = false;
       void unlisten.then((u) => u());
     };
   }, []);
 
   const uploadFiles = async (paths: string[]) => {
+    const dir = pathRef.current;
+    const names = entriesRef.current.map((f) => f.name);
     for (const local of paths) {
       const name = local.split(/[/\\]/).pop()!;
+      let target = name;
+      if (names.includes(name)) {
+        const choice = await ask(name, names);
+        if (choice.kind === "cancel") continue;
+        if (choice.kind === "copy") target = choice.name;
+      }
+      names.push(target);
       try {
-        await ipc.sftpUpload(server, local, joinPath(pathRef.current, name));
-        toast(`${t("Загружено:")} ${name}`);
+        await ipc.sftpUpload(server, local, joinPath(dir, target));
+        toast(`${t("Загружено:")} ${target}`);
       } catch (e) {
         toast(`${t("Ошибка загрузки")} ${name}: ${e}`, true);
       }
     }
-    void load(pathRef.current);
+    void load(dir);
   };
 
   const deepSearch = async () => {
@@ -953,6 +975,7 @@ export function Explorer({ server, toast }: Props) {
           </div>
         </div>
       )}
+      {dialog}
     </div>
   );
 }

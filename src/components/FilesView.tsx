@@ -5,6 +5,8 @@ import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
+import { useConflict } from "./Conflict";
+import { useDirPane } from "./useDirPane";
 
 const join = (base: string, name: string) => (base.replace(/\/+$/, "") || "") + "/" + name;
 const parentOf = (p: string) => {
@@ -13,14 +15,6 @@ const parentOf = (p: string) => {
   return a.join("/") || "/";
 };
 
-function sortEntries(list: FileEntry[]): FileEntry[] {
-  return [...list].sort((a, b) => {
-    if (a.ftype === "dir" && b.ftype !== "dir") return -1;
-    if (b.ftype === "dir" && a.ftype !== "dir") return 1;
-    return a.name.localeCompare(b.name);
-  });
-}
-
 interface Props {
   server: ServerCfg;
   toast: ToastFn;
@@ -28,20 +22,19 @@ interface Props {
 
 export function FilesView({ server, toast }: Props) {
   const t = useT();
-  const [localPath, setLocalPath] = useState("");
-  const [remotePath, setRemotePath] = useState("/");
-  const [localFiles, setLocalFiles] = useState<FileEntry[]>([]);
-  const [remoteFiles, setRemoteFiles] = useState<FileEntry[]>([]);
-  const [localSel, setLocalSel] = useState<string | null>(null);
-  const [remoteSel, setRemoteSel] = useState<string | null>(null);
+  const onLocalError = useCallback((e: unknown) => toast(`${t("Локально")}: ${e}`, true), [toast, t]);
+  const onRemoteError = useCallback((e: unknown) => toast(`SFTP: ${e}`, true), [toast]);
+  const local = useDirPane((p) => ipc.localList(p), onLocalError, "");
+  const remote = useDirPane((p) => ipc.sftpList(server, p), onRemoteError, "/");
   const [localQ, setLocalQ] = useState("");
   const [remoteQ, setRemoteQ] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [transfers, setTransfers] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [prog, setProg] = useState<{ done: number; total: number; name: string } | null>(null);
-  const remoteRef = useRef(remotePath);
-  remoteRef.current = remotePath;
+  const { ask, dialog } = useConflict();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
 
   useEffect(() => {
     const un = getCurrentWebview().listen<[number, number, string]>("transfer-progress", (e) => {
@@ -52,76 +45,83 @@ export function FilesView({ server, toast }: Props) {
     };
   }, []);
 
-  const loadLocal = useCallback(async (p: string) => {
-    try {
-      setLocalFiles(sortEntries(await ipc.localList(p)));
-      setLocalSel(null);
-    } catch (e) {
-      toast(`${t("Локально")}: ${e}`, true);
-    }
-  }, [toast]);
-
-  const loadRemote = useCallback(async (p: string) => {
-    try {
-      setRemoteFiles(sortEntries(await ipc.sftpList(server, p)));
-      setRemoteSel(null);
-    } catch (e) {
-      toast(`SFTP: ${e}`, true);
-    }
-  }, [server, toast]);
-
   useEffect(() => {
-    ipc.homeDir().then((h) => {
-      setLocalPath(h);
-      void loadLocal(h);
-    });
-    void loadRemote("/");
+    void ipc.homeDir().then((h) => local.go(h));
+    void remote.go("/");
   }, []);
 
+  const canTransfer = (): boolean => {
+    const ok = remote.stateRef.current.ready && !remote.loadingRef.current;
+    if (!ok) toast(t("Дождитесь загрузки списка"), true);
+    return ok;
+  };
+
+  const targetName = async (name: string, existing: string[]): Promise<string | null> => {
+    if (!existing.includes(name)) return name;
+    const choice = await ask(name, existing);
+    if (choice.kind === "cancel") return null;
+    return choice.kind === "copy" ? choice.name : name;
+  };
+
   useEffect(() => {
+    let alive = true;
     const unlisten = getCurrentWebview().onDragDropEvent((ev) => {
+      if (!alive) return;
       if (ev.payload.type === "over") setDragOver(true);
       else if (ev.payload.type === "drop") {
         setDragOver(false);
         const paths = ev.payload.paths;
+        if (!remote.stateRef.current.ready || remote.loadingRef.current) {
+          toastRef.current(t("Дождитесь загрузки списка"), true);
+          return;
+        }
         void (async () => {
-          for (const local of paths) {
-            const name = local.split(/[/\\]/).pop()!;
+          const dir = remote.stateRef.current.path;
+          const names = remote.stateRef.current.files.map((f) => f.name);
+          for (const src of paths) {
+            const name = src.split(/[/\\]/).pop()!;
+            const target = await targetName(name, names);
+            if (target === null) continue;
+            names.push(target);
             try {
               setBusy(name);
-              await ipc.sftpUpload(server, local, join(remoteRef.current, name));
+              await ipc.sftpUpload(server, src, join(dir, target));
               setTransfers((n) => n + 1);
-              toast(`${t("Загружено:")} ${name}`);
+              toastRef.current(`${t("Загружено:")} ${target}`);
             } catch (e) {
-              toast(`${t("Ошибка:")} ${e}`, true);
+              toastRef.current(`${t("Ошибка:")} ${e}`, true);
             } finally {
               setBusy(null);
             }
           }
-          void loadRemote(remoteRef.current);
+          if (alive) void remote.go(dir);
         })();
       } else setDragOver(false);
     });
     return () => {
+      alive = false;
       void unlisten.then((u) => u());
     };
   }, []);
 
   const upload = async () => {
-    if (!localSel) return;
-    const f = localFiles.find((x) => x.name === localSel);
-    if (!f) return;
+    if (!local.sel) return;
+    const f = local.files.find((x) => x.name === local.sel);
+    if (!f || !canTransfer()) return;
+    const dir = remote.path;
+    const target = await targetName(f.name, remote.files.map((x) => x.name));
+    if (target === null) return;
     try {
       setBusy(f.name);
       if (f.ftype === "dir") {
-        const n = await ipc.sftpUploadDir(server, join(localPath, f.name), join(remotePath, f.name));
-        toast(`${t("Загружено:")} ${f.name} (${n})`);
+        const n = await ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, target));
+        toast(`${t("Загружено:")} ${target} (${n})`);
       } else {
-        await ipc.sftpUpload(server, join(localPath, f.name), join(remotePath, f.name));
-        toast(`${t("Загружено:")} ${f.name}`);
+        await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
+        toast(`${t("Загружено:")} ${target}`);
       }
       setTransfers((n) => n + 1);
-      void loadRemote(remotePath);
+      void remote.go(dir);
     } catch (e) {
       toast(`${t("Ошибка:")} ${e}`, true);
     } finally {
@@ -131,20 +131,23 @@ export function FilesView({ server, toast }: Props) {
   };
 
   const download = async () => {
-    if (!remoteSel) return;
-    const f = remoteFiles.find((x) => x.name === remoteSel);
-    if (!f) return;
+    if (!remote.sel) return;
+    const f = remote.files.find((x) => x.name === remote.sel);
+    if (!f || !canTransfer()) return;
+    const dir = local.path;
+    const target = await targetName(f.name, local.files.map((x) => x.name));
+    if (target === null) return;
     try {
       setBusy(f.name);
       if (f.ftype === "dir") {
-        const n = await ipc.sftpDownloadDir(server, join(remotePath, f.name), join(localPath, f.name));
-        toast(`${t("Скачано:")} ${f.name} (${n})`);
+        const n = await ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, target));
+        toast(`${t("Скачано:")} ${target} (${n})`);
       } else {
-        await ipc.sftpDownload(server, join(remotePath, f.name), join(localPath, f.name));
-        toast(`${t("Скачано:")} ${f.name} → ${localPath}`);
+        await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
+        toast(`${t("Скачано:")} ${target} → ${dir}`);
       }
       setTransfers((n) => n + 1);
-      void loadLocal(localPath);
+      void local.go(dir);
     } catch (e) {
       toast(`${t("Ошибка:")} ${e}`, true);
     } finally {
@@ -156,26 +159,24 @@ export function FilesView({ server, toast }: Props) {
   const up = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
   const localRows = useMemo(() => {
     const q = localQ.trim().toLowerCase();
-    return [up, ...(q ? localFiles.filter((f) => f.name.toLowerCase().includes(q)) : localFiles)];
-  }, [localFiles, localQ]);
+    return [up, ...(q ? local.files.filter((f) => f.name.toLowerCase().includes(q)) : local.files)];
+  }, [local.files, localQ]);
   const remoteRows = useMemo(() => {
     const q = remoteQ.trim().toLowerCase();
-    return [up, ...(q ? remoteFiles.filter((f) => f.name.toLowerCase().includes(q)) : remoteFiles)];
-  }, [remoteFiles, remoteQ]);
+    return [up, ...(q ? remote.files.filter((f) => f.name.toLowerCase().includes(q)) : remote.files)];
+  }, [remote.files, remoteQ]);
 
   const openLocal = (f: FileEntry) => {
     if (f.ftype !== "dir") return;
-    const p = f.name === ".." ? parentOf(localPath) : join(localPath, f.name);
-    setLocalPath(p);
+    const p = f.name === ".." ? parentOf(local.path) : join(local.path, f.name);
     setLocalQ("");
-    void loadLocal(p);
+    void local.go(p);
   };
   const openRemote = (f: FileEntry) => {
     if (f.ftype !== "dir") return;
-    const p = f.name === ".." ? parentOf(remotePath) : join(remotePath, f.name);
-    setRemotePath(p);
+    const p = f.name === ".." ? parentOf(remote.path) : join(remote.path, f.name);
     setRemoteQ("");
-    void loadRemote(p);
+    void remote.go(p);
   };
 
   return (
@@ -206,7 +207,7 @@ export function FilesView({ server, toast }: Props) {
         <div className="pane">
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Локально")}</div>
-            <div className="pane-path">{localPath}</div>
+            <div className="pane-path">{local.path}</div>
             <div className="pane-filter">
               <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
               <input
@@ -221,9 +222,9 @@ export function FilesView({ server, toast }: Props) {
             {localRows.map((f) => (
               <div
                 key={f.name}
-                className={"frow" + (localSel === f.name ? " selected" : "")}
+                className={"frow" + (local.sel === f.name ? " selected" : "")}
                 style={{ gridTemplateColumns: "1fr 70px" }}
-                onClick={() => setLocalSel(f.name === ".." ? null : f.name)}
+                onClick={() => local.select(f.name === ".." ? null : f.name)}
                 onDoubleClick={() => openLocal(f)}
               >
                 <span className="fname" style={{ color: f.ftype === "dir" ? "#a3cdb4" : "var(--body)" }}>
@@ -239,7 +240,7 @@ export function FilesView({ server, toast }: Props) {
         <div className="pane">
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Удалённо")} · {server.name}</div>
-            <div className="pane-path">{remotePath}</div>
+            <div className="pane-path">{remote.path}</div>
             <div className="pane-filter">
               <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
               <input
@@ -260,9 +261,9 @@ export function FilesView({ server, toast }: Props) {
             {remoteRows.map((f) => (
               <div
                 key={f.name}
-                className={"frow" + (remoteSel === f.name ? " selected" : "")}
+                className={"frow" + (remote.sel === f.name ? " selected" : "")}
                 style={{ gridTemplateColumns: "1fr 70px 100px 110px" }}
-                onClick={() => setRemoteSel(f.name === ".." ? null : f.name)}
+                onClick={() => remote.select(f.name === ".." ? null : f.name)}
                 onDoubleClick={() => openRemote(f)}
               >
                 <span className="fname" style={{ color: f.ftype === "dir" ? "#a3cdb4" : "var(--body)" }}>
@@ -278,11 +279,12 @@ export function FilesView({ server, toast }: Props) {
         </div>
       </div>
 
+      {dialog}
       <div className={"dropzone" + (dragOver ? " over" : "")}>
         <span style={{ fontSize: 15 }}>↥</span>
         <span>
           {t("Перетащите файлы сюда для загрузки в")}{" "}
-          <span className="mono" style={{ color: "var(--muted)" }}>{remotePath}</span>
+          <span className="mono" style={{ color: "var(--muted)" }}>{remote.path}</span>
         </span>
       </div>
     </div>

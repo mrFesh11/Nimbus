@@ -325,3 +325,49 @@ it("confirming reopens the terminal under a new id on the new host", async () =>
   expect(calls[1][1]).not.toBe(calls[0][1]);
   expect(ipc.termClose).toHaveBeenCalledWith(calls[0][1]);
 });
+
+const conflictSetup = async () => {
+  await files();
+  ipc.localList = async () => [entry("report.txt")];
+  await step(() =>
+    by("pane")[0].findAllByProps({ className: "frow" })[0].props.onDoubleClick(),
+  );
+  await step(() => row("report.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+};
+const press = async (prefix) =>
+  step(() =>
+    ui.root
+      .findAll((n) => typeof n.props.onClick === "function" && n.children.join("").startsWith(prefix))[0]
+      .props.onClick(),
+  );
+
+it("replace sends the original name", async () => {
+  await conflictSetup();
+  await press("Заменить");
+  expect(ipc.sftpUpload).toHaveBeenCalledWith(a, "/report.txt", "/report.txt");
+});
+
+it("save as sends a free copy name", async () => {
+  await conflictSetup();
+  await press("Сохранить как");
+  expect(ipc.sftpUpload).toHaveBeenCalledWith(a, "/report.txt", "/report (1).txt");
+});
+
+it("cancel sends nothing", async () => {
+  await conflictSetup();
+  await press("Отмена");
+  expect(ipc.sftpUpload).not.toHaveBeenCalled();
+});
+
+it("transfers are blocked while a folder is loading", async () => {
+  await files();
+  let release;
+  ipc.sftpList = () => new Promise((r) => (release = r));
+  await step(() => row("locked").props.onDoubleClick());
+  await step(() => row("local.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  await step(() => drag.fn({ payload: { type: "drop", paths: ["/home/item.txt"] } }));
+  expect(ipc.sftpUpload).not.toHaveBeenCalled();
+  await step(() => release([]));
+});
