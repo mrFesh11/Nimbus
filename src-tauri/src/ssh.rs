@@ -273,12 +273,12 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
     sess.set_tcp_stream(tcp);
     sess.set_timeout(20000);
-    sess.set_keepalive(true, 1);
     conn_log(&format!("{} handshake start", p.label));
     sess.handshake().map_err(|e| {
         conn_log(&format!("{} handshake error: {e}", p.label));
         format!("handshake: {e}")
     })?;
+    sess.set_keepalive(true, 15);
     conn_log(&format!("{} handshake ok, hostkey check", p.label));
     check_host_key(&sess, p.label)?;
     conn_log(&format!("{} hostkey ok, auth={}", p.label, p.auth));
