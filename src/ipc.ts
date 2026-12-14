@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ConnLogExport, ConnLogInfo } from "./connLog";
 import type { ExecOut, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
 
 export interface AppConfig {
@@ -16,6 +17,10 @@ export interface ServiceUnit {
 }
 
 export const ipc = {
+  connLogSetEnabled: (on: boolean) => invoke<void>("conn_log_set_enabled", { on }),
+  connLogInfo: () => invoke<ConnLogInfo>("conn_log_info"),
+  connLogClear: () => invoke<void>("conn_log_clear"),
+  connLogExport: () => invoke<ConnLogExport>("conn_log_export"),
   loadConfig: () => invoke<AppConfig | null>("load_config"),
   saveConfig: (cfg: AppConfig) => invoke<void>("save_config", { cfg }),
   exec: (cfg: ServerCfg, cmd: string) => invoke<ExecOut>("ssh_exec", { cfg, cmd }),

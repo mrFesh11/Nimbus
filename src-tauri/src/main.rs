@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod conn_log;
 mod exec_core;
 mod ssh;
 mod term;
@@ -257,13 +258,41 @@ async fn import_ssh_config() -> Result<Vec<ssh::ParsedHost>, String> {
 }
 
 #[tauri::command]
+fn conn_log_set_enabled(on: bool) {
+    conn_log::set_enabled(on);
+}
+
+#[tauri::command]
+fn conn_log_info() -> conn_log::Info {
+    match conn_log::PATH.get() {
+        Some(p) => conn_log::info(p),
+        None => conn_log::Info { bytes: 0, files: 0 },
+    }
+}
+
+#[tauri::command]
+fn conn_log_clear() -> Result<(), String> {
+    match conn_log::PATH.get() {
+        Some(p) => conn_log::clear(p),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+fn conn_log_export() -> conn_log::ExportData {
+    match conn_log::PATH.get() {
+        Some(p) => conn_log::export(p),
+        None => conn_log::export(std::path::Path::new("")),
+    }
+}
+
+#[tauri::command]
 async fn test_connection(cfg: ServerCfg) -> Result<u64, String> {
     blocking(move || {
         let start = std::time::Instant::now();
-        ssh::conn_log(&format!("test {}:{} start", cfg.host, cfg.port));
         let sess = ssh::connect(&cfg)?;
         ssh::exec_checked(&sess, "true", ssh::WAIT_SHORT)?;
-        ssh::conn_log(&format!("test {}:{} ok", cfg.host, cfg.port));
+        conn_log::event(conn_log::Stage::Test, conn_log::Class::Ok, &cfg.id);
         Ok(start.elapsed().as_millis() as u64)
     })
     .await
@@ -795,7 +824,7 @@ fn main() {
             if let Ok(dir) = app.path().app_config_dir() {
                 std::fs::create_dir_all(&dir).ok();
                 let _ = ssh::KNOWN_HOSTS.set(dir.join("known_hosts"));
-                let _ = ssh::CONN_LOG.set(dir.join("connection.log"));
+                let _ = conn_log::PATH.set(dir.join("connection.log"));
                 let _ = vault::VAULT_PATH.set(dir.join("vault.bin"));
             }
             Ok(())
@@ -812,6 +841,10 @@ fn main() {
             terms: Arc::new(Mutex::new(HashMap::new())),
         })
         .invoke_handler(tauri::generate_handler![
+            conn_log_set_enabled,
+            conn_log_info,
+            conn_log_clear,
+            conn_log_export,
             ssh_exec,
             ssh_poll,
             ssh_exec_pty,

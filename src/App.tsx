@@ -175,6 +175,10 @@ function AppInner() {
   }, [servers, snippets, settings, loaded, toastThrottled, t]);
 
   useEffect(() => {
+    if (loaded) ipc.connLogSetEnabled(settings.connLog !== false).catch(() => {});
+  }, [loaded, settings.connLog]);
+
+  useEffect(() => {
     applyAccent(settings.accent);
   }, [settings.accent]);
 
@@ -497,7 +501,7 @@ function AppInner() {
       )}
 
       {settingsOpen && (
-        <SettingsModal settings={settings} setSettings={setSettings} onClose={() => setSettingsOpen(false)} toast={toast} />
+        <SettingsModal settings={settings} setSettings={setSettings} serverIds={servers.map((s) => s.id)} onClose={() => setSettingsOpen(false)} toast={toast} />
       )}
 
       {vaultLocked && (

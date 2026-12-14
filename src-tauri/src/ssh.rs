@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use ssh2::Session;
 use std::collections::HashMap;
 pub use crate::exec_core::{ExecOut, Outcome, Retry};
+use crate::conn_log::{self, Class, Stage};
 use crate::exec_core::{run_exec, run_exec_pty, run_with_retry, ExecChannel};
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -13,28 +14,6 @@ use std::time::{Duration, Instant};
 
 pub static KNOWN_HOSTS: OnceLock<PathBuf> = OnceLock::new();
 static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
-pub static CONN_LOG: OnceLock<PathBuf> = OnceLock::new();
-static CONN_LOG_LOCK: Mutex<()> = Mutex::new(());
-
-pub fn conn_log(msg: &str) {
-    use std::io::Write;
-    let Some(path) = CONN_LOG.get() else { return };
-    let _g = CONN_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if std::fs::metadata(path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
-        let _ = std::fs::rename(path, path.with_extension("log.1"));
-    }
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    if let Ok(mut f) = opts.open(path) {
-        let _ = writeln!(f, "{ts} {msg}");
-    }
-}
 
 /// In-memory only, never persisted. Keys: server/jump id for connection
 /// passphrase/password, "sudo:<id>" for sudo password.
@@ -217,17 +196,24 @@ pub fn expand_tilde(p: &str) -> String {
     }
 }
 
-fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
-    conn_log(&format!("tcp {host}:{port} resolve"));
+fn tcp_connect(sid: &str, host: &str, port: u16) -> Result<TcpStream, String> {
     let sock = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}: {e}"))?
+        .map_err(|e| {
+            conn_log::event(Stage::Resolve, Class::Dns, sid);
+            format!("resolve {host}: {e}")
+        })?
         .next()
-        .ok_or_else(|| format!("cannot resolve {host}"))?;
-    let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8))
-        .map_err(|e| format!("connect {host}:{port}: {e}"))?;
+        .ok_or_else(|| {
+            conn_log::event(Stage::Resolve, Class::Dns, sid);
+            format!("cannot resolve {host}")
+        })?;
+    let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8)).map_err(|e| {
+        conn_log::event_err(Stage::Tcp, &e.to_string(), sid);
+        format!("connect {host}:{port}: {e}")
+    })?;
     tcp.set_nodelay(true).ok();
-    conn_log(&format!("tcp {host}:{port} connected"));
+    conn_log::event(Stage::Tcp, Class::Ok, sid);
     Ok(tcp)
 }
 
@@ -261,6 +247,7 @@ fn key_to_pem(path: &str, passphrase: Option<&str>) -> Option<String> {
 }
 
 struct AuthParams<'a> {
+    sid: &'a str,
     user: &'a str,
     auth: &'a str,
     key_path: &'a str,
@@ -272,15 +259,17 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
     sess.set_tcp_stream(tcp);
     sess.set_timeout(20000);
-    conn_log(&format!("{} handshake start", p.label));
     sess.handshake().map_err(|e| {
-        conn_log(&format!("{} handshake error: {e}", p.label));
+        conn_log::event_err(Stage::Handshake, &e.to_string(), p.sid);
         format!("handshake: {e}")
     })?;
     sess.set_keepalive(true, 15);
-    conn_log(&format!("{} handshake ok, hostkey check", p.label));
-    check_host_key(&sess, p.label)?;
-    conn_log(&format!("{} hostkey ok, auth={}", p.label, p.auth));
+    conn_log::event(Stage::Handshake, Class::Ok, p.sid);
+    check_host_key(&sess, p.label).map_err(|e| {
+        conn_log::event_err(Stage::HostKey, &e, p.sid);
+        e
+    })?;
+    conn_log::event(Stage::HostKey, Class::Ok, p.sid);
 
     let secret = get_secret(p.secret_key);
     let mut last_err = String::new();
@@ -307,19 +296,15 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
                     return Err(format!("AUTH_PASSPHRASE_REQUIRED\t{}", p.secret_key));
                 }
                 let pem = key_to_pem(&key, secret.as_deref());
-                conn_log(&format!("{} key file exists={} encrypted={} converted={}", p.label, Path::new(&key).exists(), encrypted, pem.is_some()));
                 let res = match &pem {
                     Some(pem) => sess.userauth_pubkey_memory(p.user, None, pem, None),
                     None => sess.userauth_pubkey_file(p.user, None, Path::new(&key), secret.as_deref()),
                 };
                 if let Err(e) = res {
-                    conn_log(&format!("{} pubkey error: {e}", p.label));
                     last_err = e.to_string();
                 }
                 if !sess.authenticated() && !encrypted {
-                    conn_log(&format!("{} trying agent", p.label));
                     if let Err(e) = sess.userauth_agent(p.user) {
-                        conn_log(&format!("{} agent error: {e}", p.label));
                         if last_err.is_empty() {
                             last_err = e.to_string();
                         }
@@ -333,22 +318,23 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     }
 
     if !sess.authenticated() {
-        conn_log(&format!("{} auth failed: {last_err}", p.label));
+        conn_log::event(Stage::Auth, Class::Auth, p.sid);
         return Err(format!("auth failed: {last_err}"));
     }
-    conn_log(&format!("{} authenticated", p.label));
+    conn_log::event(Stage::Auth, Class::Ok, p.sid);
     Ok(sess)
 }
 
-fn tunnel_via_jump(jump: &JumpCfg, target_host: &str, target_port: u16) -> Result<TcpStream, String> {
+fn tunnel_via_jump(sid: &str, jump: &JumpCfg, target_host: &str, target_port: u16) -> Result<TcpStream, String> {
     use std::io::{ErrorKind, Write};
     use std::net::TcpListener;
 
-    let jtcp = tcp_connect(&jump.host, jump.port)?;
+    let jtcp = tcp_connect(sid, &jump.host, jump.port)?;
     let jlabel = format!("{}:{}", jump.host, jump.port);
     let jsess = session_over(
         jtcp,
         AuthParams {
+            sid,
             user: &jump.user,
             auth: &jump.auth,
             key_path: &jump.key_path,
@@ -445,12 +431,13 @@ fn tunnel_via_jump(jump: &JumpCfg, target_host: &str, target_port: u16) -> Resul
 
 pub fn connect(cfg: &ServerCfg) -> Result<Session, String> {
     let tcp = match &cfg.jump {
-        Some(jump) => tunnel_via_jump(jump, &cfg.host, cfg.port)?,
-        None => tcp_connect(&cfg.host, cfg.port)?,
+        Some(jump) => tunnel_via_jump(&cfg.id, jump, &cfg.host, cfg.port)?,
+        None => tcp_connect(&cfg.id, &cfg.host, cfg.port)?,
     };
     session_over(
         tcp,
         AuthParams {
+            sid: &cfg.id,
             user: &cfg.user,
             auth: &cfg.auth,
             key_path: &cfg.key_path,

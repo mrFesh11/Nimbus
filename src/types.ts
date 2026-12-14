@@ -29,6 +29,7 @@ export interface Settings {
   ramThreshold: number;
   diskThreshold: number;
   accent: string;
+  connLog: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -39,6 +40,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ramThreshold: 90,
   diskThreshold: 90,
   accent: "#46a86e",
+  connLog: true,
 };
 
 export function hexToRgba(hex: string, alpha: number): string {

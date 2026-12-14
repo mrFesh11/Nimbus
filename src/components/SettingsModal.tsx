@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { ipc } from "../ipc";
 import { updates } from "../updater";
 import { useUpdateState, type FailReason } from "../updateCheck";
+import { askClear, buildReport, cancelClear, confirmClear, fmtLogSize, type ClearState, type ConnLogInfo } from "../connLog";
 import { useT, useLang } from "../i18n";
 import type { Settings } from "../types";
 import type { ToastFn } from "./Toasts";
@@ -42,10 +43,12 @@ function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
 export function SettingsModal({
   settings,
   setSettings,
+  serverIds,
   onClose,
   toast,
 }: {
   settings: Settings;
+  serverIds: string[];
   setSettings: (fn: (s: Settings) => Settings) => void;
   onClose: () => void;
   toast: ToastFn;
@@ -56,12 +59,36 @@ export function SettingsModal({
   const [vaultPw, setVaultPw] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const upd = useUpdateState(updates);
+  const [logInfo, setLogInfo] = useState<ConnLogInfo | null>(null);
+  const [clearState, setClearState] = useState<ClearState>("idle");
+  const [report, setReport] = useState<string | null>(null);
 
   const refreshVault = () => ipc.vaultStatus().then(setVault).catch(() => {});
   useEffect(() => {
     refreshVault();
     getVersion().then(setVersion).catch(() => {});
   }, []);
+
+  const refreshLog = () => ipc.connLogInfo().then(setLogInfo).catch(() => {});
+  useEffect(() => {
+    void refreshLog();
+  }, []);
+
+  const doClear = async () => {
+    const r = await confirmClear(clearState, ipc.connLogClear);
+    setClearState(r.state);
+    if (r.error) toast(`${t("Ошибка:")} ${r.error}`, true);
+    else if (r.cleared) toast(t("Журнал очищен"));
+    void refreshLog();
+  };
+
+  const showReport = async () => {
+    try {
+      setReport(buildReport(await ipc.connLogExport(), serverIds));
+    } catch (e) {
+      toast(`${t("Ошибка:")} ${e}`, true);
+    }
+  };
 
   const num = (v: string, min: number, max: number, def: number) => {
     const n = parseInt(v);
@@ -103,6 +130,50 @@ export function SettingsModal({
           <Row label={t("Уведомлять о превышении порогов")}>
             <Toggle on={settings.notifyThresholds} onClick={() => setSettings((s) => ({ ...s, notifyThresholds: !s.notifyThresholds }))} />
           </Row>
+
+          <div className="sec-label" style={{ margin: "16px 0 2px" }}>{t("Журнал подключений")}</div>
+          <Row label={t("Вести журнал подключений")}>
+            <Toggle on={settings.connLog !== false} onClick={() => setSettings((s) => ({ ...s, connLog: s.connLog === false }))} />
+          </Row>
+          <Row label={`${t("Размер журнала")}: ${logInfo ? fmtLogSize(logInfo.bytes) : "—"}`}>
+            <div className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5 }} onClick={() => void showReport()}>
+              {t("Показать отчёт")}
+            </div>
+            {clearState === "confirm" ? (
+              <>
+                <div className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5, color: "var(--red)" }} onClick={() => void doClear()}>
+                  {t("Очистить")}?
+                </div>
+                <div className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5 }} onClick={() => setClearState(cancelClear(clearState))}>
+                  {t("Отмена")}
+                </div>
+              </>
+            ) : (
+              <div className="btn-ghost" style={{ padding: "5px 10px", fontSize: 11.5 }} onClick={() => setClearState(askClear(clearState))}>
+                {t("Очистить")}
+              </div>
+            )}
+          </Row>
+          {report !== null && (
+            <div style={{ padding: "8px 0" }}>
+              <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 6 }}>
+                {t("Предпросмотр: в отчёте нет адресов, логинов, путей и текстов ошибок")}
+              </div>
+              <textarea readOnly value={report} style={{ width: "100%", height: 140, fontSize: 11 }} className="mono" />
+              <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                <div
+                  className="btn-accent"
+                  style={{ padding: "5px 12px", fontSize: 12 }}
+                  onClick={() => navigator.clipboard.writeText(report).then(() => toast(t("Скопировано")), () => toast(t("Не удалось скопировать"), true))}
+                >
+                  {t("Скопировать")}
+                </div>
+                <div className="btn-ghost" style={{ padding: "5px 12px", fontSize: 12 }} onClick={() => setReport(null)}>
+                  {t("Закрыть")}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="sec-label" style={{ margin: "16px 0 2px" }}>{t("Пороги алертов, %")}</div>
           {(["cpuThreshold", "ramThreshold", "diskThreshold"] as const).map((k, i) => (
