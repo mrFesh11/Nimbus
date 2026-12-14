@@ -119,6 +119,9 @@ it("host edited with open terminal", async () => {
   await step(() =>
     ui.root.findAll((n) => n.children.includes("Сохранить"))[0].props.onClick(),
   );
+  await step(() =>
+    ui.root.findAll((n) => n.children.includes("Закрыть и сохранить"))[0].props.onClick(),
+  );
   console.log(
     "termOpen",
     ipc.termOpen.mock.calls.map((x) => x[0].host),
@@ -219,6 +222,9 @@ it("SFTP file drop after changing host", async () => {
     ui.root.findAll((n) => n.children.includes("Сохранить"))[0].props.onClick(),
   );
   await step(() =>
+    ui.root.findAll((n) => n.children.includes("Закрыть и сохранить"))[0].props.onClick(),
+  );
+  await step(() =>
     drag.fn({ payload: { type: "drop", paths: ["/home/item.txt"] } }),
   );
   console.log(
@@ -268,4 +274,54 @@ it("SFTP overwrite should prompt before invoking transport", async () => {
     ipc.sftpUpload.mock.calls.map((x) => x.slice(1)),
   );
   expect(ipc.sftpUpload).not.toHaveBeenCalled();
+});
+
+const openEditor = async () => {
+  await step(() => by("srv-edit")[0].props.onClick({ stopPropagation() {} }));
+};
+const save = async () =>
+  step(() => ui.root.findAll((n) => n.children.includes("Сохранить"))[0].props.onClick());
+
+it("renaming a server keeps open terminals without a dialog", async () => {
+  await start();
+  await step(() => by("srv-row")[0].props.onClick());
+  await openEditor();
+  await step(() =>
+    ui.root.findByProps({ placeholder: "10.0.1.14" }).props.onChange({ target: { value: a.host } }),
+  );
+  await save();
+  expect(ipc.termClose).not.toHaveBeenCalled();
+  expect(ipc.disconnect).not.toHaveBeenCalled();
+  expect(ui.root.findAll((n) => n.children.includes("Закрыть и сохранить"))).toHaveLength(0);
+});
+
+it("cancelling the dialog keeps the old host and sessions", async () => {
+  await start();
+  await step(() => by("srv-row")[0].props.onClick());
+  await openEditor();
+  await step(() =>
+    ui.root.findByProps({ placeholder: "10.0.1.14" }).props.onChange({ target: { value: "new.example" } }),
+  );
+  await save();
+  await step(() => ui.root.findAll((n) => n.children.includes("Отмена"))[0].props.onClick());
+  expect(ipc.termClose).not.toHaveBeenCalled();
+  expect(ipc.disconnect).not.toHaveBeenCalled();
+});
+
+it("confirming reopens the terminal under a new id on the new host", async () => {
+  await start();
+  await step(() => by("srv-row")[0].props.onClick());
+  await openEditor();
+  await step(() =>
+    ui.root.findByProps({ placeholder: "10.0.1.14" }).props.onChange({ target: { value: "new.example" } }),
+  );
+  await save();
+  await step(() =>
+    ui.root.findAll((n) => n.children.includes("Закрыть и сохранить"))[0].props.onClick(),
+  );
+  const calls = ipc.termOpen.mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[1][0].host).toBe("new.example");
+  expect(calls[1][1]).not.toBe(calls[0][1]);
+  expect(ipc.termClose).toHaveBeenCalledWith(calls[0][1]);
 });

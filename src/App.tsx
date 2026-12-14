@@ -3,7 +3,7 @@ import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
 import { removeServerTabs } from "./tabState";
-import { PollEngine, emptyRuntime, saveAction } from "./pollState";
+import { PollEngine, connKey, emptyRuntime, saveAction } from "./pollState";
 import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
 import { Sidebar, Rail } from "./components/Sidebar";
@@ -77,6 +77,7 @@ function AppInner() {
   const [collapsed, setCollapsed] = useState(false);
   const [palette, setPalette] = useState(false);
   const [serverModal, setServerModal] = useState<ServerCfg | "new" | null>(null);
+  const [pendingSave, setPendingSave] = useState<{ cfg: ServerCfg; count: number } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -285,7 +286,9 @@ function AppInner() {
     });
   }, []);
 
-  const saveServer = useCallback((cfg: ServerCfg) => {
+  const applySave = useCallback(async (cfg: ServerCfg, renew: boolean) => {
+    const termTabs = tabsRef.current.filter((x) => x.serverId === cfg.id && x.mode === "terminal");
+    if (renew) await Promise.all(termTabs.map((x) => ipc.termClose(x.id).catch(() => {})));
     setServers((ss) => {
       const i = ss.findIndex((s) => s.id === cfg.id);
       if (i >= 0) return ss.map((s) => (s.id === cfg.id ? cfg : s));
@@ -293,9 +296,29 @@ function AppInner() {
     });
     const act = saveAction(engine.save(cfg));
     setServerModal(null);
-    if (act.disconnect) void ipc.disconnect(cfg.id).catch(() => {}).then(() => pollServer(cfg));
-    else if (act.poll) void pollServer(cfg);
+    setPendingSave(null);
+    if (act.disconnect) await ipc.disconnect(cfg.id).catch(() => {});
+    if (renew && termTabs.length) {
+      const fresh = new Map(termTabs.map((x) => [x.id, "t" + uid()]));
+      setTabs((ts) => ts.map((x) => (fresh.has(x.id) ? { ...x, id: fresh.get(x.id)! } : x)));
+      setActiveTabId((cur) => (cur !== null && fresh.has(cur) ? fresh.get(cur)! : cur));
+    }
+    if (act.poll) void pollServer(cfg);
   }, [pollServer, engine]);
+
+  const saveServer = useCallback((cfg: ServerCfg) => {
+    const old = serversRef.current.find((s) => s.id === cfg.id);
+    if (old && connKey(old) !== connKey(cfg)) {
+      const count = tabsRef.current.filter(
+        (x) => x.serverId === cfg.id && (x.mode === "terminal" || x.mode === "files" || x.mode === "explorer")
+      ).length;
+      if (count > 0) {
+        setPendingSave({ cfg, count });
+        return;
+      }
+    }
+    void applySave(cfg, false);
+  }, [applySave]);
 
   const deleteServer = useCallback((id: string) => {
     setServers((ss) => ss.filter((s) => s.id !== id));
@@ -508,6 +531,22 @@ function AppInner() {
 
       {settingsOpen && (
         <SettingsModal settings={settings} setSettings={setSettings} serverIds={servers.map((s) => s.id)} onClose={() => setSettingsOpen(false)} toast={toast} />
+      )}
+
+      {pendingSave && (
+        <div className="overlay" style={{ zIndex: 130 }}>
+          <div className="modal" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">{t("Параметры подключения изменились")}</div>
+            <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
+              {t("Открытые сессии")} ({pendingSave.count}) {t("будут закрыты")}
+            </div>
+            <div className="modal-foot">
+              <span style={{ flex: 1 }} />
+              <div className="btn-text" onClick={() => setPendingSave(null)}>{t("Отмена")}</div>
+              <div className="btn-accent" onClick={() => void applySave(pendingSave.cfg, true)}>{t("Закрыть и сохранить")}</div>
+            </div>
+          </div>
+        </div>
       )}
 
       {vaultLocked && (
