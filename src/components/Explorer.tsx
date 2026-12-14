@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
+import { isIncomplete } from "../execNote";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
@@ -91,6 +92,7 @@ export function Explorer({ server, toast }: Props) {
   const [dragOver, setDragOver] = useState(false);
   const [query, setQuery] = useState("");
   const [deepResults, setDeepResults] = useState<{ type: string; size: number; path: string }[] | null>(null);
+  const [deepPartial, setDeepPartial] = useState(false);
   const [searching, setSearching] = useState(false);
   const [editor, setEditor] = useState<{ name: string; path: string; content: string; original: string; loading: boolean; saving: boolean } | null>(null);
   const [vScroll, setVScroll] = useState(0);
@@ -222,6 +224,7 @@ export function Explorer({ server, toast }: Props) {
     if (!q || searching) return;
     setSearching(true);
     setDeepResults(null);
+    setDeepPartial(false);
     try {
       const dir = `'${path.replace(/'/g, `'\\''`)}'`;
       const pat = `'*${q.replace(/'/g, `'\\''`)}*'`;
@@ -236,6 +239,7 @@ export function Explorer({ server, toast }: Props) {
           const [type, size, ...rest] = l.split("\t");
           return { type, size: parseInt(size) || 0, path: rest.join("\t") };
         });
+      setDeepPartial(isIncomplete(res));
       setDeepResults(rows);
     } catch (e) {
       toast(`${t("Ошибка:")} ${e}`, true);
@@ -535,6 +539,7 @@ export function Explorer({ server, toast }: Props) {
                       {t("Найдено:")} <b style={{ color: "var(--text)" }}>{deepResults!.length}</b>
                       <span className="mono" style={{ color: "var(--dim)", marginLeft: 8 }}>{query} · {path}</span>
                     </span>
+                    {deepPartial && <span style={{ color: "var(--yellow)", marginLeft: 10 }}>{t("Результат неполный")}</span>}
                     <span style={{ flex: 1 }} />
                     <span className="link" onClick={() => setDeepResults(null)}>{t("Закрыть результаты")}</span>
                   </>

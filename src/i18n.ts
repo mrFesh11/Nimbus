@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext } from "react";
 
 export type Lang = "ru" | "en";
 
-const RU_EN: Record<string, string> = {
+export const RU_EN: Record<string, string> = {
   "Почему панель не видит узел, если внешние пробы сейчас доступны?": "Why does the panel not see the node if the external probes are currently reachable?",
   "отчёт устарел": "report is stale",
   "образ не стандартного вида": "image name in a non-standard form",
@@ -373,6 +373,13 @@ const RU_EN: Record<string, string> = {
   "Доступно обновление": "Update available",
   "Обновить и перезапустить": "Update & restart",
   "Позже": "Later",
+  "код": "code",
+  "Результат неполный": "Result incomplete",
+  "код неизвестен": "code unknown",
+  "Nimbus перестал ждать. Команда продолжает работать на сервере, пока открыто подключение": "Nimbus stopped waiting. The command keeps running on the server while the connection stays open",
+  "Соединение прервано. Результат команды неизвестен": "Connection interrupted. The command result is unknown",
+  "sudo снова запросил пароль — вероятно, неверный пароль": "sudo asked for the password again — probably a wrong password",
+  "Команда ждёт ввода пароля (su/doas/sudo -p не поддерживаются)": "The command is waiting for a password (su/doas/sudo -p are not supported)",
   "Очистить": "Clear",
   "Скопировано": "Copied",
   "Журнал подключений": "Connection log",

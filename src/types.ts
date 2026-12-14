@@ -138,9 +138,12 @@ export interface FileEntry {
 
 export type ExecOutcome = "exited" | "timeout" | "lost" | "needs_input";
 
+export type ExecNote = "timeout" | "lost" | "wrong_sudo" | "needs_input";
+
 export interface ExecOut {
   code: number | null;
   outcome: ExecOutcome;
+  note?: ExecNote | null;
   ms: number;
   out: string;
 }
@@ -153,6 +156,7 @@ export interface SnippetResult {
   skipped?: boolean;
   code?: number | null;
   unknown?: boolean;
+  note?: ExecNote | null;
   ms?: number;
   lines?: string[];
   error?: string;

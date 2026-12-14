@@ -5,6 +5,7 @@ import type { Runtime, ServerCfg, Snippet, SnippetResult } from "../types";
 import type { ToastFn } from "./Toasts";
 import { uid } from "../App";
 import { runQueue, type QueueMode } from "../snippetQueue";
+import { NOTE_TEXT } from "../execNote";
 
 let runSeq = 0;
 
@@ -77,9 +78,9 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
           onStart: (id) => patch(id, { queued: false }),
           onResult: (id, r) => {
             if (r.status === "ok")
-              patch(id, { running: false, queued: false, code: r.out.code, ms: r.out.ms, lines: r.out.out.split("\n") });
+              patch(id, { running: false, queued: false, code: r.out.code, note: r.out.note, ms: r.out.ms, lines: r.out.out.split("\n") });
             else if (r.status === "unknown")
-              patch(id, { running: false, queued: false, unknown: true, code: null, ms: r.out.ms, lines: r.out.out.split("\n") });
+              patch(id, { running: false, queued: false, unknown: true, code: null, note: r.out.note, ms: r.out.ms, lines: r.out.out.split("\n") });
             else if (r.status === "error") patch(id, { running: false, queued: false, error: r.error });
             else patch(id, { running: false, queued: false, skipped: true });
           },
@@ -259,6 +260,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                     {r.skipped && <div>{t("пропущен")}</div>}
                     {r.error && <div style={{ color: "var(--red)" }}>{r.error}</div>}
                     {r.unknown && <div style={{ color: "var(--yellow)" }}>{t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}</div>}
+                    {r.note && <div style={{ color: "var(--yellow)" }}>{t(NOTE_TEXT[r.note])}</div>}
                     {r.lines?.map((l, i) => <div key={i}>{l || " "}</div>)}
                   </div>
                 </div>

@@ -4,6 +4,7 @@ import { fmtBytes, fmtNum, fmtPct, fmtUptime, sparkSegments } from "../metrics";
 import type { Runtime, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { ipc } from "../ipc";
+import { NOTE_TEXT, exitLabel, isIncomplete } from "../execNote";
 
 interface Props {
   server: ServerCfg;
@@ -132,9 +133,9 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     try {
       const res = await ipc.systemdAction(server, action, name);
       if (action === "status") setLogs({ name: `${name}.service`, text: res.out || "(пусто)" });
-      else if (res.outcome === "timeout" || res.outcome === "lost") toast(`systemctl ${action} · ${name}: ${t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
+      else if (res.outcome === "timeout" || res.outcome === "lost") toast(`systemctl ${action} · ${name}: ${res.note ? t(NOTE_TEXT[res.note]) : t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
       else if (res.code === 0) toast(`systemctl ${action}: ${name}`);
-      else toast(`systemctl ${action} · ${name}: ${res.out.trim() || "код " + res.code}`, true);
+      else toast(`systemctl ${action} · ${name}: ${res.out.trim() || exitLabel(t, res.code)}`, true);
       if (action !== "status") void loadServices();
     } catch (e) {
       toast(`${t("Ошибка:")} ${e}`, true);
@@ -148,9 +149,9 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     setActing(true);
     try {
       const res = await ipc.dockerAction(server, action, name);
-      if (res.outcome === "timeout" || res.outcome === "lost") toast(`docker ${action} · ${name}: ${t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
+      if (res.outcome === "timeout" || res.outcome === "lost") toast(`docker ${action} · ${name}: ${res.note ? t(NOTE_TEXT[res.note]) : t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
       else if (res.code === 0) toast(`docker ${action}: ${name}`);
-      else toast(`docker ${action} · ${name}: ${res.out.trim() || "код " + res.code}`, true);
+      else toast(`docker ${action} · ${name}: ${res.out.trim() || exitLabel(t, res.code)}`, true);
       onRefresh();
     } catch (e) {
       toast(`${t("Ошибка:")} ${e}`, true);
@@ -179,7 +180,8 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     setLogs({ name, text: t("загрузка…") });
     try {
       const res = await ipc.exec(server, `docker logs --tail 120 '${name.replace(/'/g, `'\\''`)}' 2>&1`);
-      setLogs({ name, text: res.out || t("(пусто)") });
+      const tail = isIncomplete(res) && res.note ? `\n\n⚠ ${t("Результат неполный")}: ${t(NOTE_TEXT[res.note])}` : "";
+      setLogs({ name, text: (res.out || t("(пусто)")) + tail });
     } catch (e) {
       setLogs({ name, text: String(e) });
     }
