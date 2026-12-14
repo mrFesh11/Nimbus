@@ -78,6 +78,8 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
           onResult: (id, r) => {
             if (r.status === "ok")
               patch(id, { running: false, queued: false, code: r.out.code, ms: r.out.ms, lines: r.out.out.split("\n") });
+            else if (r.status === "unknown")
+              patch(id, { running: false, queued: false, unknown: true, code: null, ms: r.out.ms, lines: r.out.out.split("\n") });
             else if (r.status === "error") patch(id, { running: false, queued: false, error: r.error });
             else patch(id, { running: false, queued: false, skipped: true });
           },
@@ -241,13 +243,13 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                     ) : r.skipped || r.queued ? (
                       <span style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--dim)" }} />
                     ) : (
-                      <span style={{ width: 7, height: 7, borderRadius: "50%", background: r.error || r.code !== 0 ? "var(--red)" : "var(--green)" }} />
+                      <span style={{ width: 7, height: 7, borderRadius: "50%", background: r.unknown ? "var(--yellow)" : r.error || r.code !== 0 ? "var(--red)" : "var(--green)" }} />
                     )}
                     <span className="mono" style={{ fontSize: 12 }}>{r.name}</span>
                     <span style={{ flex: 1 }} />
                     {!r.running && !r.error && !r.skipped && (
-                      <span className="mono" style={{ fontSize: 10.5, color: r.code === 0 ? "var(--green)" : "var(--red)" }}>
-                        exit {r.code} · {r.ms}ms
+                      <span className="mono" style={{ fontSize: 10.5, color: r.unknown ? "var(--yellow)" : r.code === 0 ? "var(--green)" : "var(--red)" }}>
+                        {r.unknown ? t("итог неизвестен") : `exit ${r.code ?? "—"}`} · {r.ms}ms
                       </span>
                     )}
                   </div>
@@ -256,6 +258,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                     {r.running && !r.queued && <div>{t("выполняется…")}</div>}
                     {r.skipped && <div>{t("пропущен")}</div>}
                     {r.error && <div style={{ color: "var(--red)" }}>{r.error}</div>}
+                    {r.unknown && <div style={{ color: "var(--yellow)" }}>{t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}</div>}
                     {r.lines?.map((l, i) => <div key={i}>{l || " "}</div>)}
                   </div>
                 </div>

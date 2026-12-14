@@ -3,7 +3,8 @@ import { runQueue, type QueueResult } from "./snippetQueue";
 import type { ExecOut } from "./types";
 
 const targets = [{ id: "a" }, { id: "b" }, { id: "c" }];
-const ok: ExecOut = { code: 0, ms: 1, out: "" };
+const ok: ExecOut = { code: 0, outcome: "exited", ms: 1, out: "" };
+const unknown: ExecOut = { code: null, outcome: "lost", ms: 1, out: "part" };
 
 function collect() {
   const results: Record<string, QueueResult> = {};
@@ -108,5 +109,53 @@ describe("runQueue", () => {
     expect(peak).toBe(3);
     expect(c.started).toHaveLength(3);
     expect(Object.values(c.results).every((r) => r.status === "ok")).toBe(true);
+  });
+
+  it("treats unknown as failure and skips the rest when stopOnError is on", async () => {
+    const c = collect();
+    await runQueue(targets, async (t) => (t.id === "b" ? unknown : ok), {
+      mode: "sequential",
+      stopOnError: true,
+      ...c,
+    });
+    expect(c.results.a.status).toBe("ok");
+    expect(c.results.b).toEqual({ status: "unknown", out: unknown });
+    expect(c.results.c).toEqual({ status: "skipped" });
+    expect(c.started).toEqual(["a", "b"]);
+  });
+
+  it("keeps going after unknown when stopOnError is off", async () => {
+    const c = collect();
+    await runQueue(targets, async (t) => (t.id === "b" ? { ...unknown, outcome: "timeout" } : ok), {
+      mode: "sequential",
+      stopOnError: false,
+      ...c,
+    });
+    expect(c.results.b.status).toBe("unknown");
+    expect(c.results.c.status).toBe("ok");
+    expect(c.started).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not treat needs_input as success", async () => {
+    const c = collect();
+    await runQueue(targets, async (t) => (t.id === "a" ? { ...unknown, outcome: "needs_input" } : ok), {
+      mode: "sequential",
+      stopOnError: true,
+      ...c,
+    });
+    expect(c.results.a.status).toBe("ok");
+    expect(c.results.b).toEqual({ status: "skipped" });
+  });
+
+  it("parallel mode marks unknown without affecting others", async () => {
+    const c = collect();
+    await runQueue(targets, async (t) => (t.id === "b" ? unknown : ok), {
+      mode: "parallel",
+      stopOnError: true,
+      ...c,
+    });
+    expect(c.results.b.status).toBe("unknown");
+    expect(c.results.a.status).toBe("ok");
+    expect(c.results.c.status).toBe("ok");
   });
 });

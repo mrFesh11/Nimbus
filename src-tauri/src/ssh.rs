@@ -3,6 +3,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
 use std::collections::HashMap;
+pub use crate::exec_core::{ExecOut, Outcome, Retry};
+use crate::exec_core::{run_exec, run_exec_pty, run_with_retry, ExecChannel};
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -203,13 +205,6 @@ pub struct ServerCfg {
     pub jump: Option<JumpCfg>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecOut {
-    pub code: i32,
-    pub ms: u64,
-    pub out: String,
-}
 
 pub fn expand_tilde(p: &str) -> String {
     if let Some(rest) = p.strip_prefix("~") {
@@ -468,144 +463,103 @@ pub fn connect(cfg: &ServerCfg) -> Result<Session, String> {
 pub const WAIT_SHORT: Duration = Duration::from_secs(25);
 pub const WAIT_LONG: Duration = Duration::from_secs(300);
 
-fn read_until_eof(r: &mut impl Read, buf: &mut Vec<u8>, start: Instant, max_wait: Duration) -> Result<(), String> {
-    let mut chunk = [0u8; 16384];
-    loop {
-        match r.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                if start.elapsed() >= max_wait {
-                    return Err(format!("команда не ответила за {} с — результат неизвестен", max_wait.as_secs()));
-                }
-            }
-            Err(e) => return Err(format!("соединение прервано — результат команды неизвестен: {e}")),
+struct SshChannel<'a> {
+    ch: ssh2::Channel,
+    sess: &'a Session,
+    start: Instant,
+}
+
+impl<'a> SshChannel<'a> {
+    fn open(sess: &'a Session, pty: bool, cmd: &str) -> Result<SshChannel<'a>, String> {
+        let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
+        if pty {
+            ch.request_pty("dumb", None, Some((200, 50, 0, 0)))
+                .map_err(|e| e.to_string())?;
         }
+        let start = Instant::now();
+        ch.exec(cmd).map_err(|e| e.to_string())?;
+        sess.set_blocking(false);
+        Ok(SshChannel { ch, sess, start })
+    }
+}
+
+impl Drop for SshChannel<'_> {
+    fn drop(&mut self) {
+        self.sess.set_blocking(true);
+    }
+}
+
+impl ExecChannel for SshChannel<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.ch.read(buf)
+    }
+
+    fn read_stderr(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.ch.stderr().read(buf)
+    }
+
+    fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
+        use std::io::{ErrorKind, Write};
+        let mut rest = data;
+        while !rest.is_empty() {
+            match self.ch.write(rest) {
+                Ok(n) => rest = &rest[n..],
+                Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(8)),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_close(&mut self) -> Result<(), String> {
+        self.sess.set_blocking(true);
+        self.ch.wait_close().map_err(|e| e.to_string())
+    }
+
+    fn exit_status(&mut self) -> Option<i32> {
+        if self.ch.exit_signal().map(|s| s.exit_signal.is_some()).unwrap_or(false) {
+            return None;
+        }
+        self.ch.exit_status().ok()
+    }
+
+    fn close(&mut self) {
+        self.sess.set_blocking(true);
+        self.ch.close().ok();
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn pause(&mut self) {
+        std::thread::sleep(Duration::from_millis(8));
     }
 }
 
 pub fn exec(sess: &Session, cmd: &str, max_wait: Duration) -> Result<ExecOut, String> {
-    let start = Instant::now();
-    let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
-    ch.exec(cmd).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    read_until_eof(&mut ch, &mut out, start, max_wait)?;
-    let mut err = Vec::new();
-    read_until_eof(&mut ch.stderr(), &mut err, start, max_wait)?;
-    ch.wait_close().ok();
-    let code = ch.exit_status().unwrap_or(-1);
-    let mut out = String::from_utf8_lossy(&out).into_owned();
-    if !err.is_empty() {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&String::from_utf8_lossy(&err));
-    }
-    Ok(ExecOut {
-        code,
-        ms: start.elapsed().as_millis() as u64,
-        out,
-    })
+    let mut ch = SshChannel::open(sess, false, cmd)?;
+    Ok(run_exec(&mut ch, max_wait))
 }
 
-/// Run a command over a PTY, feeding the cached sudo password only when sudo
-/// prints a per-call random prompt label. `sudo_pw` is looked up under "sudo:<id>".
-pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str) -> Result<ExecOut, String> {
-    let start = Instant::now();
-    let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
-    ch.request_pty("dumb", None, Some((200, 50, 0, 0)))
-        .map_err(|e| e.to_string())?;
+pub fn exec_checked(sess: &Session, cmd: &str, max_wait: Duration) -> Result<ExecOut, String> {
+    let res = exec(sess, cmd, max_wait)?;
+    if res.outcome != Outcome::Exited {
+        return Err(res.out);
+    }
+    Ok(res)
+}
+
+pub fn exec_pty(sess: &Session, cmd: &str, sudo_key: &str, max_wait: Duration) -> Result<ExecOut, String> {
     let mut rnd = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut rnd);
     let label = format!(
         "nimbus-sudo-{}",
         rnd.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
-    ch.exec(&format!("export SUDO_PROMPT='{label}: '; {cmd}"))
-        .map_err(|e| e.to_string())?;
-
+    let mut ch = SshChannel::open(sess, true, &format!("export SUDO_PROMPT='{label}: '; {cmd}"))?;
     let sudo_pw = get_secret(&format!("sudo:{sudo_key}"));
-    let mut sent_at: Option<usize> = None;
-    let mut out = String::new();
-    let mut buf = [0u8; 8192];
-    let mut note: Option<&str> = None;
-    loop {
-        match ch.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                out.push_str(&String::from_utf8_lossy(&buf[..n]));
-                match sent_at {
-                    None => {
-                        if has_sudo_prompt(&out, &label) {
-                            if let Some(pw) = &sudo_pw {
-                                use std::io::Write;
-                                ch.write_all(pw.as_bytes()).ok();
-                                ch.write_all(b"\n").ok();
-                                sent_at = Some(out.len());
-                            }
-                        }
-                    }
-                    Some(at) => {
-                        if has_sudo_prompt(&out[at..], &label) {
-                            ch.close().ok();
-                            note = Some("sudo снова запросил пароль — вероятно, неверный пароль");
-                            break;
-                        }
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(8));
-            }
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::TimedOut
-                    && is_password_prompt(&out[sent_at.unwrap_or(0)..], &label)
-                {
-                    ch.close().ok();
-                    note = Some("команда ждала ввода пароля (su/doas/sudo -p не поддерживаются)");
-                }
-                break;
-            }
-        }
-    }
-    if note.is_none() {
-        ch.wait_close().ok();
-    }
-    let code = if note.is_some() { -1 } else { ch.exit_status().unwrap_or(-1) };
-    let mut out = strip_sudo_label(&out.replace('\r', ""), &label);
-    if let Some(pw) = sudo_pw.as_deref().filter(|p| p.len() >= 4) {
-        out = out.replace(pw, "********");
-    }
-    if let Some(msg) = note {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(msg);
-    }
-    Ok(ExecOut {
-        code,
-        ms: start.elapsed().as_millis() as u64,
-        out,
-    })
-}
-
-fn has_sudo_prompt(out: &str, label: &str) -> bool {
-    out.trim_end().ends_with(&format!("{label}:"))
-}
-
-fn is_password_prompt(tail: &str, label: &str) -> bool {
-    let Some(line) = tail.trim_end().lines().last() else {
-        return false;
-    };
-    if !line.ends_with(':') {
-        return false;
-    }
-    let low = line.to_lowercase();
-    line.contains(label) || low.contains("password") || low.contains("пароль")
-}
-
-fn strip_sudo_label(out: &str, label: &str) -> String {
-    out.replace(&format!("{label}: "), "").replace(&format!("{label}:"), "")
+    Ok(run_exec_pty(&mut ch, &label, sudo_pw.as_deref(), max_wait))
 }
 
 #[derive(Serialize)]
@@ -676,12 +630,6 @@ pub fn parse_ssh_config() -> Vec<ParsedHost> {
     hosts
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Retry {
-    Safe,
-    Never,
-}
-
 fn session_alive(sess: &Session) -> bool {
     sess.authenticated() && sess.keepalive_send().is_ok()
 }
@@ -699,21 +647,7 @@ pub fn with_session<T>(
             .clone()
     };
     let mut guard = arc.lock().unwrap();
-    if !guard.as_ref().map_or(false, session_alive) {
-        *guard = None;
-        *guard = Some(connect(cfg)?);
-    }
-    match f(guard.as_ref().unwrap()) {
-        Ok(v) => Ok(v),
-        Err(e) => {
-            *guard = None;
-            if retry == Retry::Never {
-                return Err(e);
-            }
-            *guard = Some(connect(cfg)?);
-            f(guard.as_ref().unwrap())
-        }
-    }
+    run_with_retry(&mut guard, session_alive, || connect(cfg), f, retry)
 }
 
 pub fn owners_for(
@@ -728,7 +662,7 @@ pub fn owners_for(
         }
     }
     let mut map = HashMap::new();
-    if let Ok(res) = exec(sess, "getent passwd 2>/dev/null | cut -d: -f1,3", WAIT_SHORT) {
+    if let Ok(res) = exec_checked(sess, "getent passwd 2>/dev/null | cut -d: -f1,3", WAIT_SHORT) {
         for line in res.out.lines() {
             if let Some((name, uid)) = line.split_once(':') {
                 if let Ok(uid) = uid.trim().parse::<u32>() {
@@ -766,38 +700,6 @@ pub fn perms_string(mode: u32, is_dir: bool, is_link: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sudo_prompt_requires_label() {
-        let label = "nimbus-sudo-0123456789abcdef";
-        assert!(!has_sudo_prompt("[sudo] password for root: ", label));
-        assert!(!has_sudo_prompt("Password: ", label));
-        assert!(has_sudo_prompt(&format!("{label}: "), label));
-        assert!(has_sudo_prompt(&format!("out\n{label}: "), label));
-        assert!(!has_sudo_prompt(&format!("SUDO_PROMPT={label}: \nHOME=/root\n"), label));
-        assert!(!has_sudo_prompt(&format!("{label}: \nok\n"), label));
-    }
-
-    #[test]
-    fn password_prompt_detection() {
-        let label = "nimbus-sudo-0123456789abcdef";
-        assert!(is_password_prompt(&format!("x\n{label}: "), label));
-        assert!(is_password_prompt("Password: ", label));
-        assert!(is_password_prompt("[sudo] password for me:", label));
-        assert!(is_password_prompt("Пароль: ", label));
-        assert!(!is_password_prompt("done\n", label));
-        assert!(!is_password_prompt("password: ok\n", label));
-        assert!(!is_password_prompt("Continue? [Y/n]", label));
-        assert!(!is_password_prompt("password reset done\n", label));
-        assert!(!is_password_prompt("", label));
-    }
-
-    #[test]
-    fn sudo_label_is_stripped() {
-        let label = "nimbus-sudo-0123456789abcdef";
-        let out = format!("{label}: \nhello\n");
-        assert_eq!(strip_sudo_label(&out, label), "\nhello\n");
-    }
 
     #[test]
     fn write_private_replaces_atomically() {

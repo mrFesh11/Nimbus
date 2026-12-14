@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod exec_core;
 mod ssh;
 mod term;
 mod vault;
@@ -82,7 +83,7 @@ async fn ssh_poll(
     cmd: String,
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Safe, |s| ssh::exec(s, &cmd, ssh::WAIT_SHORT))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Safe, |s| ssh::exec_checked(s, &cmd, ssh::WAIT_SHORT))).await
 }
 
 #[tauri::command]
@@ -103,7 +104,7 @@ async fn ssh_exec_pty(
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
     let id = cfg.id.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec_pty(s, &cmd, &id))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec_pty(s, &cmd, &id, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -179,7 +180,7 @@ async fn list_services(
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |s| {
-            let res = ssh::exec(
+            let res = ssh::exec_checked(
                 s,
                 "systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null",
                 ssh::WAIT_SHORT,
@@ -261,7 +262,7 @@ async fn test_connection(cfg: ServerCfg) -> Result<u64, String> {
         let start = std::time::Instant::now();
         ssh::conn_log(&format!("test {}:{} start", cfg.host, cfg.port));
         let sess = ssh::connect(&cfg)?;
-        ssh::exec(&sess, "true", ssh::WAIT_SHORT)?;
+        ssh::exec_checked(&sess, "true", ssh::WAIT_SHORT)?;
         ssh::conn_log(&format!("test {}:{} ok", cfg.host, cfg.port));
         Ok(start.elapsed().as_millis() as u64)
     })
@@ -577,7 +578,7 @@ async fn sftp_delete(
             if is_dir {
                 let quoted = format!("'{}'", path.replace('\'', r"'\''"));
                 let res = ssh::exec(sess, &format!("rm -rf -- {quoted}"), ssh::WAIT_LONG)?;
-                if res.code != 0 {
+                if res.outcome != ssh::Outcome::Exited || res.code != Some(0) {
                     return Err(res.out);
                 }
                 Ok(())

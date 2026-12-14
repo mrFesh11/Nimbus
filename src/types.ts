@@ -133,8 +133,11 @@ export interface FileEntry {
   hidden: boolean;
 }
 
+export type ExecOutcome = "exited" | "timeout" | "lost" | "needs_input";
+
 export interface ExecOut {
-  code: number;
+  code: number | null;
+  outcome: ExecOutcome;
   ms: number;
   out: string;
 }
@@ -145,7 +148,8 @@ export interface SnippetResult {
   running: boolean;
   queued?: boolean;
   skipped?: boolean;
-  code?: number;
+  code?: number | null;
+  unknown?: boolean;
   ms?: number;
   lines?: string[];
   error?: string;

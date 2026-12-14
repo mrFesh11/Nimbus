@@ -4,6 +4,7 @@ export type QueueMode = "parallel" | "sequential";
 
 export type QueueResult =
   | { status: "ok"; out: ExecOut }
+  | { status: "unknown"; out: ExecOut }
   | { status: "error"; error: string }
   | { status: "skipped" };
 
@@ -28,8 +29,12 @@ export async function runQueue<T extends { id: string }>(
     opts.onStart(target.id);
     try {
       const out = await run(target);
+      if (out.outcome === "timeout" || out.outcome === "lost") {
+        opts.onResult(target.id, { status: "unknown", out });
+        return false;
+      }
       opts.onResult(target.id, { status: "ok", out });
-      return out.code === 0;
+      return out.outcome === "exited" && out.code === 0;
     } catch (e) {
       opts.onResult(target.id, { status: "error", error: String(e) });
       return false;

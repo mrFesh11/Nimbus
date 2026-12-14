@@ -409,6 +409,8 @@ const RU_EN: Record<string, string> = {
   "Запустить": "Run",
   "в очереди": "queued",
   "пропущен": "skipped",
+  "итог неизвестен": "result unknown",
+  "Результат неизвестен. Проверьте состояние сервера перед повтором.": "Result unknown. Check the server state before retrying.",
   "Остановить очередь": "Stop queue",
   "Текущая команда на сервере завершится, оставшиеся будут пропущены": "The current command will finish on the server, the remaining ones will be skipped",
   "нет метрик": "no metrics",

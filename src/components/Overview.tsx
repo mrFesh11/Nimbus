@@ -132,6 +132,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     try {
       const res = await ipc.systemdAction(server, action, name);
       if (action === "status") setLogs({ name: `${name}.service`, text: res.out || "(пусто)" });
+      else if (res.outcome === "timeout" || res.outcome === "lost") toast(`systemctl ${action} · ${name}: ${t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
       else if (res.code === 0) toast(`systemctl ${action}: ${name}`);
       else toast(`systemctl ${action} · ${name}: ${res.out.trim() || "код " + res.code}`, true);
       if (action !== "status") void loadServices();
@@ -147,7 +148,8 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     setActing(true);
     try {
       const res = await ipc.dockerAction(server, action, name);
-      if (res.code === 0) toast(`docker ${action}: ${name}`);
+      if (res.outcome === "timeout" || res.outcome === "lost") toast(`docker ${action} · ${name}: ${t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
+      else if (res.code === 0) toast(`docker ${action}: ${name}`);
       else toast(`docker ${action} · ${name}: ${res.out.trim() || "код " + res.code}`, true);
       onRefresh();
     } catch (e) {
