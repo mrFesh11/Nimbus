@@ -20,3 +20,15 @@ describe("execNote", () => {
     expect(RU_EN["Результат неполный"]).toBeTruthy();
   });
 });
+
+describe("errText and withNote", () => {
+  it("maps a NOTE error code to its text and leaves other errors alone", async () => {
+    const { errText, withNote } = await import("./execNote");
+    expect(errText("NOTE\ttimeout")).toBe(NOTE_TEXT.timeout);
+    expect(errText(new Error("NOTE\tlost"))).toBe(NOTE_TEXT.lost);
+    expect(errText("connect failed")).toBe("connect failed");
+    const t = (s: string) => s;
+    expect(withNote(t, { code: null, outcome: "timeout", note: "timeout", ms: 1, out: "x" }, "-")).toContain(NOTE_TEXT.timeout);
+    expect(withNote(t, { code: 0, outcome: "exited", ms: 1, out: "" }, "(empty)")).toBe("(empty)");
+  });
+});

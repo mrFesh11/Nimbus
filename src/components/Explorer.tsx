@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
-import { isIncomplete } from "../execNote";
+import { errText, isIncomplete } from "../execNote";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
@@ -362,7 +362,7 @@ export function Explorer({ server, toast }: Props) {
       setSelected({});
       void load(path);
     } catch (e) {
-      toast(`${t("Ошибка:")} ${e}`, true);
+      toast(`${t("Ошибка:")} ${t(errText(e))}`, true);
     } finally {
       setBusy(false);
     }

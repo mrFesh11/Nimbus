@@ -1,4 +1,5 @@
 import { metricsCmd, metricsQuality, parseMetrics } from "./metrics";
+import { errText } from "./execNote";
 import type { Runtime, ServerCfg, Settings, Status } from "./types";
 
 export const emptyRuntime = (): Runtime => ({
@@ -21,7 +22,15 @@ interface Ticket {
   id: string;
   gen: number;
   token: number;
+  sleep: number;
 }
+
+export type SaveKind = "new" | "changed" | "same";
+
+export const saveAction = (k: SaveKind): { disconnect: boolean; poll: boolean } => ({
+  disconnect: k === "changed",
+  poll: k !== "same",
+});
 
 interface AlertState {
   cpu: boolean;
@@ -37,6 +46,7 @@ export class PollEngine {
   private alerts = new Map<string, AlertState>();
   private wake = new Map<string, { online: boolean; fails: number }>();
   private counter = 0;
+  private sleepSeq = 0;
   private lastCycle = 0;
 
   constructor(private deps: PollDeps) {}
@@ -62,7 +72,7 @@ export class PollEngine {
     this.emit();
   }
 
-  register(s: ServerCfg): boolean {
+  register(s: ServerCfg): SaveKind {
     const key = connKey(s);
     const known = this.keys.has(s.id);
     const changed = known && this.keys.get(s.id) !== key;
@@ -72,10 +82,10 @@ export class PollEngine {
       this.reset(s.id);
       this.locks.delete(s.id);
     }
-    return changed;
+    return !known ? "new" : changed ? "changed" : "same";
   }
 
-  save(s: ServerCfg): boolean {
+  save(s: ServerCfg): SaveKind {
     const changed = this.register(s);
     this.emit();
     return changed;
@@ -101,9 +111,10 @@ export class PollEngine {
     const gap = this.lastCycle > 0 && now - this.lastCycle > 3 * Math.max(2, intervalSec) * 1000;
     this.lastCycle = now;
     if (!gap) return false;
+    this.sleepSeq++;
     for (const id of Object.keys(this.runtimes)) {
       const rt = this.runtimes[id];
-      this.wake.set(id, { online: rt.status === "online", fails: 0 });
+      if (!this.wake.has(id)) this.wake.set(id, { online: rt.status === "online", fails: 0 });
       this.runtimes[id] = {
         ...rt,
         stale: true,
@@ -119,7 +130,7 @@ export class PollEngine {
     if (gen === undefined) return null;
     const held = this.locks.get(id);
     if (held && held.gen === gen) return null;
-    const t = { id, gen, token: ++this.counter };
+    const t = { id, gen, token: ++this.counter, sleep: this.sleepSeq };
     this.locks.set(id, t);
     return t;
   }
@@ -181,7 +192,7 @@ export class PollEngine {
       };
       this.emit();
     } catch (e) {
-      if (!this.current(t)) return;
+      if (!this.current(t) || t.sleep !== this.sleepSeq) return;
       const friendly = this.deps.friendly(s, e);
       const w = this.wake.get(s.id);
       const down = () => this.deps.settings().notifyOffline && this.deps.notify(`🔴 ${s.name}`, friendly ?? "Сервер недоступен");
@@ -192,7 +203,7 @@ export class PollEngine {
           if (w.online) down();
         }
       } else if (prevStatus === "online") down();
-      this.setStatus(s.id, "offline", friendly ?? String(e));
+      this.setStatus(s.id, "offline", friendly ?? errText(e));
     } finally {
       this.end(t);
     }

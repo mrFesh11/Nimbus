@@ -259,8 +259,12 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                     {r.running && !r.queued && <div>{t("выполняется…")}</div>}
                     {r.skipped && <div>{t("пропущен")}</div>}
                     {r.error && <div style={{ color: "var(--red)" }}>{r.error}</div>}
-                    {r.unknown && <div style={{ color: "var(--yellow)" }}>{t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}</div>}
-                    {r.note && <div style={{ color: "var(--yellow)" }}>{t(NOTE_TEXT[r.note])}</div>}
+                    {(r.unknown || r.note) && (
+                      <div style={{ color: "var(--yellow)" }}>
+                        {r.note ? t(NOTE_TEXT[r.note]) : t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}
+                        {r.unknown && r.note && `. ${t("Проверьте состояние сервера перед повтором.")}`}
+                      </div>
+                    )}
                     {r.lines?.map((l, i) => <div key={i}>{l || " "}</div>)}
                   </div>
                 </div>

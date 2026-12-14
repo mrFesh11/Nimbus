@@ -59,7 +59,7 @@ export function Dashboard({
                 </>
               ) : (
                 <div style={{ fontSize: 11.5, color: st === "offline" ? "var(--red)" : "var(--dim)", padding: "8px 0" }}>
-                  {st === "offline" ? (rt?.error ?? t("недоступен")) : st === "connecting" ? t("подключение…") : "—"}
+                  {st === "offline" ? t(rt?.error ?? "недоступен") : st === "connecting" ? t("подключение…") : "—"}
                 </div>
               )}
             </div>

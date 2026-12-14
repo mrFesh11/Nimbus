@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
-import { PollEngine, emptyRuntime } from "./pollState";
+import { PollEngine, emptyRuntime, saveAction } from "./pollState";
 import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
 import { Sidebar, Rail } from "./components/Sidebar";
@@ -288,9 +288,10 @@ function AppInner() {
       if (i >= 0) return ss.map((s) => (s.id === cfg.id ? cfg : s));
       return [...ss, cfg];
     });
-    engine.save(cfg);
+    const act = saveAction(engine.save(cfg));
     setServerModal(null);
-    void ipc.disconnect(cfg.id).catch(() => {}).then(() => pollServer(cfg));
+    if (act.disconnect) void ipc.disconnect(cfg.id).catch(() => {}).then(() => pollServer(cfg));
+    else if (act.poll) void pollServer(cfg);
   }, [pollServer, engine]);
 
   const deleteServer = useCallback((id: string) => {

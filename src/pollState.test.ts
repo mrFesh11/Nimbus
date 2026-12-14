@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connKey, PollEngine, type PollDeps } from "./pollState";
+import { connKey, PollEngine, saveAction, type PollDeps } from "./pollState";
 import { DEFAULT_SETTINGS, type Runtime, type ServerCfg, type Settings } from "./types";
 
 const cfg = (over: Partial<ServerCfg> = {}): ServerCfg => ({
@@ -61,7 +61,7 @@ describe("PollEngine", () => {
     h.engine.init([a]);
     const pa = h.engine.poll(a, false);
     await tick();
-    expect(h.engine.save(b)).toBe(true);
+    expect(h.engine.save(b)).toBe("changed");
     const pb = h.engine.poll(b, false);
     await tick();
     expect(h.pending.map((p) => p.host)).toEqual(["192.0.2.1", "192.0.2.2"]);
@@ -138,7 +138,7 @@ describe("PollEngine", () => {
     await tick();
     h.pending[0].resolve(sample(1));
     await p;
-    expect(h.engine.save({ ...a, name: "renamed" })).toBe(false);
+    expect(h.engine.save({ ...a, name: "renamed" })).toBe("same");
     expect(h.published.s1.hist.load).toEqual([1]);
     expect(h.published.s1.status).toBe("online");
   });
@@ -260,5 +260,62 @@ describe("PollEngine", () => {
     await p;
     expect(h.notes).toEqual([]);
     expect(h.published.s1.status).toBe("online");
+  });
+
+  it("reports the kind of save so the UI disconnects only on a changed connection", () => {
+    const h = setup();
+    const a = cfg();
+    expect(h.engine.save(a)).toBe("new");
+    expect(h.engine.save({ ...a, name: "x" })).toBe("same");
+    expect(h.engine.save({ ...a, host: "192.0.2.9" })).toBe("changed");
+    expect(saveAction("same")).toEqual({ disconnect: false, poll: false });
+    expect(saveAction("new")).toEqual({ disconnect: false, poll: true });
+    expect(saveAction("changed")).toEqual({ disconnect: true, poll: true });
+  });
+
+  it("ignores the failure of a poll that started before the sleep", async () => {
+    const h = setup();
+    const a = cfg();
+    h.engine.init([a]);
+    let p = h.engine.poll(a, false);
+    await tick();
+    h.pending[0].resolve(sample(1));
+    await p;
+    h.engine.beginCycle(1_000, 7);
+    p = h.engine.poll(a, false);
+    await tick();
+    h.engine.beginCycle(1_000 + 3600_000, 7);
+    h.pending[1].reject("socket died in sleep");
+    await p;
+    expect(h.notes).toEqual([]);
+    expect(h.published.s1.status).not.toBe("offline");
+    for (let i = 2; i <= 3; i++) {
+      p = h.engine.poll(a, false);
+      await tick();
+      h.pending[i].reject("down");
+      await p;
+    }
+    expect(h.notes.filter((n) => n.startsWith("🔴"))).toHaveLength(1);
+  });
+
+  it("keeps the online flag from the first wake when a second gap follows", async () => {
+    const h = setup();
+    const a = cfg();
+    h.engine.init([a]);
+    let p = h.engine.poll(a, false);
+    await tick();
+    h.pending[0].resolve(sample(1));
+    await p;
+    h.engine.beginCycle(1_000, 7);
+    h.engine.beginCycle(1_000 + 3600_000, 7);
+    h.engine.setStatus("s1", "offline", "x");
+    h.engine.beginCycle(1_000 + 7200_000, 7);
+    for (let i = 1; i <= 2; i++) {
+      p = h.engine.poll(a, false);
+      await tick();
+      h.pending[i].reject("down");
+      await p;
+    }
+    expect(h.notes.filter((n) => n.startsWith("🔴"))).toHaveLength(1);
   });
 });

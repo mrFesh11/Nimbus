@@ -5,7 +5,7 @@ import type { Runtime, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { ipc } from "../ipc";
 import { StaleBadge } from "./StaleBadge";
-import { NOTE_TEXT, exitLabel, isIncomplete } from "../execNote";
+import { NOTE_TEXT, errText, exitLabel, withNote } from "../execNote";
 
 interface Props {
   server: ServerCfg;
@@ -125,7 +125,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
       setServices(await ipc.listServices(server));
     } catch (e) {
       setServices([]);
-      toast(`${t("Ошибка:")} ${e}`, true);
+      toast(`${t("Ошибка:")} ${t(errText(e))}`, true);
     }
   };
 
@@ -133,13 +133,13 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     setActing(true);
     try {
       const res = await ipc.systemdAction(server, action, name);
-      if (action === "status") setLogs({ name: `${name}.service`, text: res.out || "(пусто)" });
+      if (action === "status") setLogs({ name: `${name}.service`, text: withNote(t, res, t("(пусто)")) });
       else if (res.outcome === "timeout" || res.outcome === "lost") toast(`systemctl ${action} · ${name}: ${res.note ? t(NOTE_TEXT[res.note]) : t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
       else if (res.code === 0) toast(`systemctl ${action}: ${name}`);
       else toast(`systemctl ${action} · ${name}: ${res.out.trim() || exitLabel(t, res.code)}`, true);
       if (action !== "status") void loadServices();
     } catch (e) {
-      toast(`${t("Ошибка:")} ${e}`, true);
+      toast(`${t("Ошибка:")} ${t(errText(e))}`, true);
     } finally {
       setActing(false);
       setConfirm(null);
@@ -155,7 +155,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
       else toast(`docker ${action} · ${name}: ${res.out.trim() || exitLabel(t, res.code)}`, true);
       onRefresh();
     } catch (e) {
-      toast(`${t("Ошибка:")} ${e}`, true);
+      toast(`${t("Ошибка:")} ${t(errText(e))}`, true);
     } finally {
       setActing(false);
       setConfirm(null);
@@ -181,10 +181,9 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
     setLogs({ name, text: t("загрузка…") });
     try {
       const res = await ipc.exec(server, `docker logs --tail 120 '${name.replace(/'/g, `'\\''`)}' 2>&1`);
-      const tail = isIncomplete(res) && res.note ? `\n\n⚠ ${t("Результат неполный")}: ${t(NOTE_TEXT[res.note])}` : "";
-      setLogs({ name, text: (res.out || t("(пусто)")) + tail });
+      setLogs({ name, text: withNote(t, res, t("(пусто)")) });
     } catch (e) {
-      setLogs({ name, text: String(e) });
+      setLogs({ name, text: t(errText(e)) });
     }
   };
 
@@ -195,7 +194,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
           <>
             <div style={{ fontSize: 15, fontWeight: 600 }}>{t("Сервер недоступен")}</div>
             <div className="mono" style={{ fontSize: 11, color: "var(--red)", maxWidth: 480, textAlign: "center" }}>
-              {runtime.error ?? ""}
+              {t(runtime.error ?? "")}
             </div>
             <div className="btn-ghost" style={{ padding: "8px 16px" }} onClick={onRefresh}>{t("Повторить")}</div>
           </>
