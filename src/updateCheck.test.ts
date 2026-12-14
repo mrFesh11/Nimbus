@@ -100,4 +100,69 @@ describe("UpdateController", () => {
     expect(classifyUpdateError("error sending request for url (https://example.invalid/releases/latest.json)")).toBe("network");
     expect(classifyUpdateError("boom")).toBe("other");
   });
+
+  it("classifies a generic manifest error as no network when offline", async () => {
+    const c = new UpdateController({
+      check: async () => Promise.reject(new Error("Could not fetch a valid release JSON from the remote")),
+      relaunch: async () => {},
+      storage: mem(),
+      now: () => 1,
+      online: () => false,
+    });
+    await c.check();
+    expect(c.getState()).toMatchObject({ kind: "failed", reason: "network" });
+    expect(classifyUpdateError("Could not fetch a valid release JSON from the remote", true)).toBe("manifest");
+    expect(classifyUpdateError("signature invalid", false)).toBe("signature");
+  });
+
+  it("check during installing changes nothing and keeps the handle", async () => {
+    let finish: () => void = () => {};
+    const h = handle(() => new Promise<void>((r) => (finish = r)));
+    const check = vi.fn(async () => h);
+    const { c } = setup([check]);
+    await c.check();
+    const inst = c.install();
+    expect(c.getState().kind).toBe("installing");
+    await c.check();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(c.getState().kind).toBe("installing");
+    expect(c.hasPending()).toBe(true);
+    finish();
+    await inst;
+  });
+
+  it("install is blocked while a check is running", async () => {
+    const h = handle();
+    let release: (v: UpdateHandle | null) => void = () => {};
+    let n = 0;
+    const { c, relaunch } = setup([
+      async () => h,
+      () => new Promise<UpdateHandle | null>((r) => (release = r)),
+    ]);
+    await c.check();
+    n++;
+    const second = c.check();
+    await c.install();
+    expect(h.downloadAndInstall).not.toHaveBeenCalled();
+    expect(relaunch).not.toHaveBeenCalled();
+    release(h);
+    await second;
+    expect(n).toBe(1);
+    expect(c.getState().kind).toBe("available");
+  });
+
+  it("relaunch failure becomes a failed state", async () => {
+    const h = handle();
+    const c = new UpdateController({
+      check: async () => h,
+      relaunch: async () => {
+        throw new Error("relaunch refused");
+      },
+      storage: mem(),
+      now: () => 1,
+    });
+    await c.check();
+    await c.install();
+    expect(c.getState()).toMatchObject({ kind: "failed", detail: "Error: relaunch refused" });
+  });
 });

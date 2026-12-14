@@ -7,4 +7,5 @@ export const updates = new UpdateController({
   relaunch,
   storage: localStorage,
   now: Date.now,
+  online: () => navigator.onLine !== false,
 });

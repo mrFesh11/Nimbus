@@ -23,13 +23,15 @@ export interface UpdateDeps {
   relaunch: () => Promise<void>;
   storage: Pick<Storage, "getItem" | "setItem">;
   now: () => number;
+  online?: () => boolean;
 }
 
 const OK_KEY = "nimbus-update-ok";
 
-export function classifyUpdateError(e: unknown): FailReason {
+export function classifyUpdateError(e: unknown, online = true): FailReason {
   const s = String(e).toLowerCase();
   if (/signature|minisign|pubkey|public key/.test(s)) return "signature";
+  if (!online) return "network";
   if (/error sending request|network|connect|dns|resolve|timed out|timeout|offline|unreachable|failed to fetch/.test(s)) return "network";
   if (/json|manifest|deserial|pars|invalid|malformed|release/.test(s)) return "manifest";
   return "other";
@@ -80,7 +82,7 @@ export class UpdateController {
           this.set({ kind: "latest" });
         }
       } catch (e) {
-        this.set({ kind: "failed", reason: classifyUpdateError(e), detail: String(e) });
+        this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e) });
       } finally {
         this.inflight = null;
       }
@@ -90,7 +92,7 @@ export class UpdateController {
 
   async install(): Promise<void> {
     const h = this.handle;
-    if (!h || this.state.kind === "installing") return;
+    if (!h || this.state.kind === "installing" || this.state.kind === "checking") return;
     let total = 0;
     let got = 0;
     this.set({ kind: "installing", version: h.version, progress: 0 });
@@ -103,10 +105,14 @@ export class UpdateController {
         }
       });
     } catch (e) {
-      this.set({ kind: "failed", reason: classifyUpdateError(e), detail: String(e) });
+      this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e) });
       return;
     }
-    await this.deps.relaunch();
+    try {
+      await this.deps.relaunch();
+    } catch (e) {
+      this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e) });
+    }
   }
 }
 
