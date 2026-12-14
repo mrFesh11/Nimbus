@@ -253,6 +253,7 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
     sess.set_tcp_stream(tcp);
     sess.set_timeout(20000);
+    sess.set_keepalive(true, 1);
     sess.handshake().map_err(|e| format!("handshake: {e}"))?;
     check_host_key(&sess, p.label)?;
 
@@ -433,16 +434,24 @@ pub fn exec(sess: &Session, cmd: &str) -> Result<ExecOut, String> {
     let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
     ch.exec(cmd).map_err(|e| e.to_string())?;
     let mut out = String::new();
-    ch.read_to_string(&mut out).map_err(|e| e.to_string())?;
+    let read_ok = ch.read_to_string(&mut out).is_ok();
     let mut err = String::new();
-    ch.stderr().read_to_string(&mut err).ok();
-    ch.wait_close().ok();
-    let code = ch.exit_status().unwrap_or(-1);
+    if read_ok {
+        ch.stderr().read_to_string(&mut err).ok();
+        ch.wait_close().ok();
+    }
+    let code = if read_ok { ch.exit_status().unwrap_or(-1) } else { -1 };
     if !err.is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
         out.push_str(&err);
+    }
+    if !read_ok {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("соединение прервано — результат команды неизвестен");
     }
     Ok(ExecOut {
         code,
@@ -619,9 +628,20 @@ pub fn parse_ssh_config() -> Vec<ParsedHost> {
     hosts
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    Safe,
+    Never,
+}
+
+fn session_alive(sess: &Session) -> bool {
+    sess.authenticated() && sess.keepalive_send().is_ok()
+}
+
 pub fn with_session<T>(
     controls: &ControlMap,
     cfg: &ServerCfg,
+    retry: Retry,
     f: impl Fn(&Session) -> Result<T, String>,
 ) -> Result<T, String> {
     let arc = {
@@ -631,13 +651,17 @@ pub fn with_session<T>(
             .clone()
     };
     let mut guard = arc.lock().unwrap();
-    if guard.is_none() {
+    if !guard.as_ref().map_or(false, session_alive) {
+        *guard = None;
         *guard = Some(connect(cfg)?);
     }
     match f(guard.as_ref().unwrap()) {
         Ok(v) => Ok(v),
-        Err(_) => {
+        Err(e) => {
             *guard = None;
+            if retry == Retry::Never {
+                return Err(e);
+            }
             *guard = Some(connect(cfg)?);
             f(guard.as_ref().unwrap())
         }

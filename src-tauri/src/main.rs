@@ -6,7 +6,7 @@ mod vault;
 
 use base64::Engine;
 use serde::Serialize;
-use ssh::{ControlMap, ExecOut, OwnersMap, ServerCfg};
+use ssh::{ControlMap, ExecOut, OwnersMap, Retry, ServerCfg};
 use ssh2::FileStat;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -82,7 +82,7 @@ async fn ssh_exec(
     cmd: String,
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, |s| ssh::exec(s, &cmd))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd))).await
 }
 
 #[tauri::command]
@@ -93,7 +93,7 @@ async fn ssh_exec_pty(
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
     let id = cfg.id.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, |s| ssh::exec_pty(s, &cmd, &id))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec_pty(s, &cmd, &id))).await
 }
 
 #[tauri::command]
@@ -168,7 +168,7 @@ async fn list_services(
 ) -> Result<Vec<ServiceUnit>, String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |s| {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |s| {
             let res = ssh::exec(
                 s,
                 "systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null",
@@ -210,7 +210,7 @@ async fn systemd_action(
     let flags = if action == "status" { " --no-pager -l" } else { "" };
     let cmd = format!("systemctl {action} {quoted}{flags} 2>&1");
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, |s| ssh::exec(s, &cmd))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd))).await
 }
 
 #[tauri::command]
@@ -231,7 +231,7 @@ async fn docker_action(
         format!("docker {action} {quoted} 2>&1")
     };
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, |s| ssh::exec(s, &cmd))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd))).await
 }
 
 #[tauri::command]
@@ -264,7 +264,7 @@ async fn sftp_list(
     let controls = state.controls.clone();
     let owners = state.owners.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let names = ssh::owners_for(&owners, sess, &cfg.id);
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let list = sftp.readdir(Path::new(&path)).map_err(|e| e.to_string())?;
@@ -293,7 +293,7 @@ async fn sftp_preview(
 ) -> Result<PreviewOut, String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
             let size = f.stat().map(|s| s.size.unwrap_or(0)).unwrap_or(0);
@@ -326,7 +326,7 @@ async fn sftp_read_text(
 ) -> Result<String, String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
             let size = f.stat().map(|s| s.size.unwrap_or(0)).unwrap_or(0);
@@ -353,7 +353,7 @@ async fn sftp_write_text(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut f = sftp.create(Path::new(&path)).map_err(|e| e.to_string())?;
             f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
@@ -373,7 +373,7 @@ async fn sftp_download(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = sftp.open(Path::new(&remote)).map_err(|e| e.to_string())?;
             let mut dst = std::fs::File::create(&local).map_err(|e| e.to_string())?;
@@ -393,7 +393,7 @@ async fn sftp_upload(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = std::fs::File::open(&local).map_err(|e| e.to_string())?;
             let mut dst = sftp.create(Path::new(&remote)).map_err(|e| e.to_string())?;
@@ -501,7 +501,7 @@ async fn sftp_upload_dir(
 ) -> Result<usize, String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_local_files(Path::new(&local));
             let mut done = 0;
@@ -522,7 +522,7 @@ async fn sftp_download_dir(
 ) -> Result<usize, String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_remote_files(&sftp, &remote);
             let mut done = 0;
@@ -542,7 +542,7 @@ async fn sftp_rename(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             sftp.rename(Path::new(&from), Path::new(&to), None)
                 .map_err(|e| e.to_string())
@@ -560,7 +560,7 @@ async fn sftp_delete(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             if is_dir {
                 let quoted = format!("'{}'", path.replace('\'', r"'\''"));
                 let res = ssh::exec(sess, &format!("rm -rf -- {quoted}"))?;
@@ -586,7 +586,7 @@ async fn sftp_chmod(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             sftp.setstat(
                 Path::new(&path),
@@ -613,7 +613,7 @@ async fn sftp_mkdir(
 ) -> Result<(), String> {
     let controls = state.controls.clone();
     blocking(move || {
-        ssh::with_session(&controls, &cfg, |sess| {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             sftp.mkdir(Path::new(&path), 0o755).map_err(|e| e.to_string())
         })
