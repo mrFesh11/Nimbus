@@ -317,7 +317,7 @@ pub enum Retry {
 
 pub fn is_logical(e: &str) -> bool {
     let l = e.to_lowercase();
-    ["DIR_EXISTS", "CONFLICT", "NEED_DIRECT", "INPLACE_OPEN", "INPLACE_PARTIAL", "DIRECT_PARTIAL", "CONN_CHANGED"].iter().any(|c| e.starts_with(c))
+    ["DIR_EXISTS", "CONFLICT", "NEED_DIRECT", "INPLACE_OPEN", "INPLACE_PARTIAL", "DIRECT_PARTIAL", "PUBLISH_FAILED", "CONN_CHANGED"].iter().any(|c| e.starts_with(c))
         || l.contains("no such file")
         || l.contains("no such path")
         || l.contains("not found")

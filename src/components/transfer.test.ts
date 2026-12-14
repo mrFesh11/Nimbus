@@ -12,8 +12,9 @@ describe("transfer codes", () => {
   });
 
   it("renders them with folder context", () => {
-    expect(errText("CONFLICT\t(уже записано файлов: 2)")).toBe("Файл изменился: имя уже занято");
-    expect(errText("DIR_EXISTS\t(уже записано файлов: 1)")).toBe("В папке уже есть каталог с таким именем");
+    expect(errText("CONFLICT\t(уже записано файлов: 2, из них без временного файла: 1)")).toBe("Файл изменился: имя уже занято (уже записано файлов: 2, из них без временного файла: 1)");
+    expect(errText("DIR_EXISTS\t(уже записано файлов: 1, из них без временного файла: 0)")).toContain("файлов: 1");
+    expect(errText("PUBLISH_FAILED\t/d/.a.part\tno space\t(уже записано файлов: 3, из них без временного файла: 0)")).toMatch(/Не удалось сохранить файл: no space\. Полная копия сохранена: \/d\/.a.part .*файлов: 3/);
     expect(errText("NEED_DIRECT")).toBe("Нельзя создать временный файл");
   });
 

@@ -196,7 +196,7 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
                 (ops.unlink)(&tmp).ok();
                 Err(e)
             }
-            Err(Publish::FailedKeep(e)) => Err(format!("{e} ({})", tmp.display())),
+            Err(Publish::FailedKeep(e)) => Err(format!("PUBLISH_FAILED\t{}\t{e}", tmp.display())),
         };
     }
     let rewound = src.rewind().unwrap_or(false);
@@ -271,6 +271,20 @@ fn publish_local(tmp: &Path, target: &Path) -> Result<Option<String>, Publish> {
     publish_local_with(tmp, target, &|a, b| std::fs::hard_link(a, b), &|from, to| io::copy(from, to).map(|_| ()))
 }
 
+#[cfg(unix)]
+fn same_file(f: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (f.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::File, _: &Path) -> bool {
+    true
+}
+
 fn publish_local_with(
     tmp: &Path,
     target: &Path,
@@ -291,13 +305,15 @@ fn publish_local_with(
                 copy(&mut from, &mut to)?;
                 to.sync_all()
             });
+            let ours = same_file(&to, target);
             drop(to);
             match copied {
                 Ok(()) => Ok(removed()),
-                Err(e) => {
+                Err(e) if ours => {
                     std::fs::remove_file(target).ok();
                     Err(Publish::FailedKeep(e.to_string()))
                 }
+                Err(e) => Err(Publish::FailedKeep(format!("{e}; цель изменена другой программой, не удалена"))),
             }
         }
     }
@@ -911,6 +927,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "full");
         std::fs::write(&target, "theirs").unwrap();
         assert!(matches!(publish_local_with(&tmp, &target, &nolink, &nospace), Err(Publish::Exists)));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_publish_failure_does_not_delete_a_target_replaced_by_someone_else() {
+        let d = tmpdir("swapped");
+        let tmp = d.join(".a.part");
+        let target = d.join("a.txt");
+        std::fs::write(&tmp, "full").unwrap();
+        let nolink = |_: &Path, _: &Path| -> io::Result<()> { Err(io::Error::from(io::ErrorKind::Unsupported)) };
+        let t2 = target.clone();
+        let swap = move |_: &mut std::fs::File, _: &mut std::fs::File| -> io::Result<()> {
+            std::fs::remove_file(&t2).unwrap();
+            std::fs::write(&t2, "theirs").unwrap();
+            Err(io::Error::new(io::ErrorKind::Other, "no space"))
+        };
+        match publish_local_with(&tmp, &target, &nolink, &swap) {
+            Err(Publish::FailedKeep(e)) => assert!(e.contains("другой программой")),
+            _ => panic!("expected FailedKeep"),
+        }
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
         std::fs::remove_dir_all(&d).ok();
     }

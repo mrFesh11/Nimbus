@@ -24,16 +24,26 @@ function codeText(code: string, a: string, b: string, tr: (s: string) => string)
   if (code === "INPLACE_OPEN") return `${tr("Не удалось открыть файл для записи")}: ${a}; ${tr("файл не изменён")}`;
   if (code === "INPLACE_PARTIAL") return `${tr("Файл записан частично. Полная новая версия сохранена")}: ${a}${b ? ` (${b})` : ""}`;
   if (code === "INPLACE_UNKNOWN") return `${tr("Связь прервалась; файл мог быть изменён. Полная новая версия")}: ${a}`;
+  if (code === "PUBLISH_FAILED") return `${tr("Не удалось сохранить файл")}: ${b}. ${tr("Полная копия сохранена")}: ${a}`;
   if (code === "DIRECT_PARTIAL") return tr("Файл записан частично, временной копии нет");
   return tr(CODE_TEXT[code]);
 }
 
+function folderCtx(ctx: string, tr: (s: string) => string): string {
+  const m = /\((уже записано файлов): (\d+), (из них без временного файла): (\d+)\)/.exec(ctx);
+  return m ? `(${tr(m[1])}: ${m[2]}, ${tr(m[3])}: ${m[4]})` : ctx;
+}
+
 export function errText(e: unknown, tr: (s: string) => string = (s) => s): string {
   const s = String(e);
-  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|CONN_CHANGED|CONFLICT|NEED_DIRECT)(?:[\t ](.*))?$/s.exec(s);
+  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|PUBLISH_FAILED|CONN_CHANGED|CONFLICT|NEED_DIRECT)(?:[\t ](.*))?$/s.exec(s);
   if (known) {
-    const [a = "", ...rest] = (known[2] ?? "").split("\t");
-    return codeText(known[1], a, rest.join(" "), tr);
+    const fields = (known[2] ?? "").split("\t");
+    const last = fields[fields.length - 1];
+    const ctx = last.startsWith("(уже записано") ? fields.pop()! : "";
+    const [a = "", ...rest] = fields;
+    const text = codeText(known[1], a, rest.join(" "), tr);
+    return ctx ? `${text} ${folderCtx(ctx, tr)}` : text;
   }
   const m = /NOTE\t([a-z_]+)/.exec(s);
   const code = m?.[1] as ExecNote | undefined;
