@@ -384,6 +384,7 @@ export const RU_EN: Record<string, string> = {
   "Временный файл не удалён": "Temporary file not removed",
   "Не удалось сохранить файл": "Could not save the file",
   "Полная копия сохранена": "A full copy is saved at",
+  "цель изменена другой программой, не удалена": "the target was changed by another program and was not removed",
   "уже записано файлов": "files already written",
   "из них без временного файла": "of them without a temporary file",
   "Нельзя создать временный файл": "Cannot create a temporary file",

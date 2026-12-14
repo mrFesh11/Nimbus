@@ -18,6 +18,11 @@ describe("transfer codes", () => {
     expect(errText("NEED_DIRECT")).toBe("Нельзя создать временный файл");
   });
 
+  it("translates the changed-target marker", () => {
+    const en = (s: string) => (s === "цель изменена другой программой, не удалена" ? "TARGET-EN" : s);
+    expect(errText("PUBLISH_FAILED\t/d/.a.part\tno space\tTARGET_CHANGED", en)).toBe("Не удалось сохранить файл: no space; TARGET-EN. Полная копия сохранена: /d/.a.part");
+  });
+
   it("gives up after repeated conflicts with a readable text", async () => {
     let err: unknown = null;
     try {

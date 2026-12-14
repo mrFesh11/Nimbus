@@ -313,7 +313,7 @@ fn publish_local_with(
                     std::fs::remove_file(target).ok();
                     Err(Publish::FailedKeep(e.to_string()))
                 }
-                Err(e) => Err(Publish::FailedKeep(format!("{e}; цель изменена другой программой, не удалена"))),
+                Err(e) => Err(Publish::FailedKeep(format!("{e}\tTARGET_CHANGED"))),
             }
         }
     }
@@ -946,7 +946,7 @@ mod tests {
             Err(io::Error::new(io::ErrorKind::Other, "no space"))
         };
         match publish_local_with(&tmp, &target, &nolink, &swap) {
-            Err(Publish::FailedKeep(e)) => assert!(e.contains("другой программой")),
+            Err(Publish::FailedKeep(e)) => assert!(e.ends_with("\tTARGET_CHANGED")),
             _ => panic!("expected FailedKeep"),
         }
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
