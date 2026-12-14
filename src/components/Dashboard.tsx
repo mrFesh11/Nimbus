@@ -1,6 +1,7 @@
 import { useT } from "../i18n";
 import { fmtBytes, fmtPct, fmtUptime } from "../metrics";
 import type { Runtime, ServerCfg } from "../types";
+import { StaleBadge } from "./StaleBadge";
 import { statusColor, barColor } from "./Sidebar";
 
 export function Dashboard({
@@ -40,6 +41,7 @@ export function Dashboard({
                 )}
               </div>
               <div className="mono" style={{ fontSize: 10.5, color: "var(--dim)" }}>{s.user}@{s.host}</div>
+              <StaleBadge runtime={rt} />
               {st === "online" && m ? (
                 <>
                   {([["CPU", m.cpu], ["RAM", m.ramPct], [t("Диск"), m.diskPct]] as [string, number | null][]).map(([lbl, v]) => (

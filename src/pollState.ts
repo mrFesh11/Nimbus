@@ -35,6 +35,7 @@ export class PollEngine {
   private gens = new Map<string, number>();
   private locks = new Map<string, Ticket>();
   private alerts = new Map<string, AlertState>();
+  private wake = new Map<string, { online: boolean; fails: number }>();
   private counter = 0;
   private lastCycle = 0;
 
@@ -47,6 +48,7 @@ export class PollEngine {
   private reset(id: string): void {
     this.runtimes[id] = emptyRuntime();
     this.alerts.delete(id);
+    this.wake.delete(id);
   }
 
   init(servers: readonly ServerCfg[]): void {
@@ -55,6 +57,7 @@ export class PollEngine {
     this.gens.clear();
     this.locks.clear();
     this.alerts.clear();
+    this.wake.clear();
     servers.forEach((s) => this.register(s));
     this.emit();
   }
@@ -83,6 +86,7 @@ export class PollEngine {
     this.gens.delete(id);
     this.locks.delete(id);
     this.alerts.delete(id);
+    this.wake.delete(id);
     delete this.runtimes[id];
     this.emit();
   }
@@ -99,6 +103,7 @@ export class PollEngine {
     if (!gap) return false;
     for (const id of Object.keys(this.runtimes)) {
       const rt = this.runtimes[id];
+      this.wake.set(id, { online: rt.status === "online", fails: 0 });
       this.runtimes[id] = {
         ...rt,
         stale: true,
@@ -133,14 +138,14 @@ export class PollEngine {
     if (!t) return;
     const rt = this.runtimes[s.id] ?? emptyRuntime();
     const prevStatus = rt.status;
-    const wasStale = rt.stale === true;
+    const woke = this.wake.has(s.id);
     try {
       if (rt.status !== "online") this.setStatus(s.id, "connecting");
       const res = await this.deps.fetch(s, metricsCmd(!rt.metrics?.cpuSample, docker));
       if (!this.current(t)) return;
       const m = parseMetrics(res.out, rt.metrics);
       const cfg = this.deps.settings();
-      if (prevStatus === "offline" && !wasStale && cfg.notifyOffline)
+      if (prevStatus === "offline" && !woke && cfg.notifyOffline)
         this.deps.notify(`🟢 ${s.name}`, "Сервер снова онлайн");
       if (cfg.notifyThresholds) {
         const al = this.alerts.get(s.id) ?? { cpu: false, ram: false, disk: false };
@@ -154,6 +159,7 @@ export class PollEngine {
         check("disk", m.diskPct, cfg.diskThreshold, "Диск");
         this.alerts.set(s.id, al);
       }
+      this.wake.delete(s.id);
       const cur = this.runtimes[s.id] ?? emptyRuntime();
       const push = <T,>(arr: T[], v: T) => [...arr.slice(-59), v];
       this.runtimes[s.id] = {
@@ -177,8 +183,15 @@ export class PollEngine {
     } catch (e) {
       if (!this.current(t)) return;
       const friendly = this.deps.friendly(s, e);
-      if (prevStatus === "online" && this.deps.settings().notifyOffline)
-        this.deps.notify(`🔴 ${s.name}`, friendly ?? "Сервер недоступен");
+      const w = this.wake.get(s.id);
+      const down = () => this.deps.settings().notifyOffline && this.deps.notify(`🔴 ${s.name}`, friendly ?? "Сервер недоступен");
+      if (w) {
+        w.fails++;
+        if (w.fails >= 2) {
+          this.wake.delete(s.id);
+          if (w.online) down();
+        }
+      } else if (prevStatus === "online") down();
       this.setStatus(s.id, "offline", friendly ?? String(e));
     } finally {
       this.end(t);

@@ -4,6 +4,7 @@ import { fmtBytes, fmtNum, fmtPct, fmtUptime, sparkSegments } from "../metrics";
 import type { Runtime, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { ipc } from "../ipc";
+import { StaleBadge } from "./StaleBadge";
 import { NOTE_TEXT, exitLabel, isIncomplete } from "../execNote";
 
 interface Props {
@@ -234,6 +235,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
             {runtime.quality === "none" ? t("нет метрик") : t("метрики неполные")}
           </span>
         )}
+        <StaleBadge runtime={runtime} />
         <span className="mono" style={{ fontSize: 11, color: "var(--green)" }}>
           ● online · {t("обновлено")} {ago}{t("с назад")}
         </span>

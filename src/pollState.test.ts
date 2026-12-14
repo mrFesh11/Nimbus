@@ -220,4 +220,45 @@ describe("PollEngine", () => {
     expect(h.engine.beginCycle(8_000 + 20_000, 7)).toBe(false);
     expect(h.engine.beginCycle(8_000 + 20_000 + 22_000, 7)).toBe(true);
   });
+
+  it("sends the offline notice only after a second failure following a sleep", async () => {
+    const h = setup();
+    const a = cfg();
+    h.engine.init([a]);
+    let p = h.engine.poll(a, false);
+    await tick();
+    h.pending[0].resolve(sample(1));
+    await p;
+    h.engine.beginCycle(1_000, 7);
+    h.engine.beginCycle(1_000 + 3600_000, 7);
+    for (let i = 1; i <= 3; i++) {
+      p = h.engine.poll(a, false);
+      await tick();
+      h.pending[i].reject("down");
+      await p;
+      expect(h.notes.filter((n) => n.startsWith("🔴"))).toHaveLength(i >= 2 ? 1 : 0);
+    }
+  });
+
+  it("sends nothing when the first failure after a sleep is followed by success", async () => {
+    const h = setup();
+    const a = cfg();
+    h.engine.init([a]);
+    let p = h.engine.poll(a, false);
+    await tick();
+    h.pending[0].resolve(sample(1));
+    await p;
+    h.engine.beginCycle(1_000, 7);
+    h.engine.beginCycle(1_000 + 3600_000, 7);
+    p = h.engine.poll(a, false);
+    await tick();
+    h.pending[1].reject("blip");
+    await p;
+    p = h.engine.poll(a, false);
+    await tick();
+    h.pending[2].resolve(sample(1));
+    await p;
+    expect(h.notes).toEqual([]);
+    expect(h.published.s1.status).toBe("online");
+  });
 });
