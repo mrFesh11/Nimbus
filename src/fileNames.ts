@@ -33,3 +33,13 @@ export interface TargetPick {
 export function replaceAllowed(hit: FileEntry, srcIsDir: boolean | null): boolean {
   return hit.ftype === "dir" ? srcIsDir === true : srcIsDir !== true;
 }
+
+export function splitDest(dest: string): { dir: string; name: string } {
+  const i = Math.max(dest.lastIndexOf("/"), dest.lastIndexOf("\\"));
+  return { dir: i <= 0 ? dest.slice(0, i + 1) || "/" : dest.slice(0, i), name: dest.slice(i + 1) };
+}
+
+export function downloadMode(entries: readonly FileEntry[], name: string, ci: boolean): "create" | "replace" {
+  const hit = findEntry(entries, name, ci);
+  return hit && hit.ftype !== "dir" ? "replace" : "create";
+}

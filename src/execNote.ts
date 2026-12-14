@@ -25,8 +25,10 @@ function codeText(code: string, a: string, b: string, tr: (s: string) => string)
   if (code === "INPLACE_PARTIAL") return `${tr("Файл записан частично. Полная новая версия сохранена")}: ${a}${b ? ` (${b})` : ""}`;
   if (code === "INPLACE_UNKNOWN") return `${tr("Связь прервалась; файл мог быть изменён. Полная новая версия")}: ${a}`;
   if (code === "PUBLISH_FAILED") {
-    const changed = b.endsWith(" TARGET_CHANGED");
-    const reason = changed ? `${b.slice(0, -" TARGET_CHANGED".length)}; ${tr("цель изменена другой программой, не удалена")}` : b;
+    const mark = [" TARGET_CHANGED", " TARGET_PARTIAL"].find((m) => b.endsWith(m));
+    const reason = mark
+      ? `${b.slice(0, -mark.length)}; ${tr(mark === " TARGET_CHANGED" ? "цель изменена другой программой, не удалена" : "частично записанный файл остался под целевым именем")}`
+      : b;
     return `${tr("Не удалось сохранить файл")}: ${reason}. ${tr("Полная копия сохранена")}: ${a}`;
   }
   if (code === "DIRECT_PARTIAL") return tr("Файл записан частично, временной копии нет");

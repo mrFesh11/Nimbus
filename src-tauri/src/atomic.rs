@@ -268,7 +268,7 @@ fn open_tmp_local(p: &Path, mode: u32) -> io::Result<std::fs::File> {
 }
 
 fn publish_local(tmp: &Path, target: &Path) -> Result<Option<String>, Publish> {
-    publish_local_with(tmp, target, &|a, b| std::fs::hard_link(a, b), &|from, to| io::copy(from, to).map(|_| ()))
+    publish_local_with(tmp, target, &|a, b| std::fs::hard_link(a, b), &|from, to| io::copy(from, to).map(|_| ()), cfg!(unix))
 }
 
 #[cfg(unix)]
@@ -282,7 +282,7 @@ fn same_file(f: &std::fs::File, path: &Path) -> bool {
 
 #[cfg(not(unix))]
 fn same_file(_: &std::fs::File, _: &Path) -> bool {
-    true
+    false
 }
 
 fn publish_local_with(
@@ -290,6 +290,7 @@ fn publish_local_with(
     target: &Path,
     link: &dyn Fn(&Path, &Path) -> io::Result<()>,
     copy: &dyn Fn(&mut std::fs::File, &mut std::fs::File) -> io::Result<()>,
+    can_verify_identity: bool,
 ) -> Result<Option<String>, Publish> {
     let removed = || std::fs::remove_file(tmp).err().map(|e| format!("{}: {e}", tmp.display()));
     match link(tmp, target) {
@@ -305,7 +306,7 @@ fn publish_local_with(
                 copy(&mut from, &mut to)?;
                 to.sync_all()
             });
-            let ours = same_file(&to, target);
+            let ours = can_verify_identity && same_file(&to, target);
             drop(to);
             match copied {
                 Ok(()) => Ok(removed()),
@@ -313,6 +314,7 @@ fn publish_local_with(
                     std::fs::remove_file(target).ok();
                     Err(Publish::FailedKeep(e.to_string()))
                 }
+                Err(e) if !can_verify_identity => Err(Publish::FailedKeep(format!("{e}\tTARGET_PARTIAL"))),
                 Err(e) => Err(Publish::FailedKeep(format!("{e}\tTARGET_CHANGED"))),
             }
         }
@@ -919,15 +921,35 @@ mod tests {
         std::fs::write(&tmp, "full").unwrap();
         let nolink = |_: &Path, _: &Path| -> io::Result<()> { Err(io::Error::from(io::ErrorKind::Unsupported)) };
         let nospace = |_: &mut std::fs::File, _: &mut std::fs::File| -> io::Result<()> { Err(io::Error::new(io::ErrorKind::Other, "no space left on device")) };
-        match publish_local_with(&tmp, &target, &nolink, &nospace) {
+        match publish_local_with(&tmp, &target, &nolink, &nospace, true) {
             Err(Publish::FailedKeep(e)) => assert!(e.contains("no space")),
             _ => panic!("expected FailedKeep"),
         }
         assert!(!target.exists());
         assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "full");
         std::fs::write(&target, "theirs").unwrap();
-        assert!(matches!(publish_local_with(&tmp, &target, &nolink, &nospace), Err(Publish::Exists)));
+        assert!(matches!(publish_local_with(&tmp, &target, &nolink, &nospace, true), Err(Publish::Exists)));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn local_publish_without_identity_check_keeps_partial_target_and_marks_it() {
+        let d = tmpdir("noverify");
+        let tmp = d.join(".a.part");
+        let target = d.join("a.txt");
+        std::fs::write(&tmp, "full").unwrap();
+        let nolink = |_: &Path, _: &Path| -> io::Result<()> { Err(io::Error::from(io::ErrorKind::Unsupported)) };
+        let half = |_: &mut std::fs::File, to: &mut std::fs::File| -> io::Result<()> {
+            to.write_all(b"fu")?;
+            Err(io::Error::new(io::ErrorKind::Other, "no space"))
+        };
+        match publish_local_with(&tmp, &target, &nolink, &half, false) {
+            Err(Publish::FailedKeep(e)) => assert!(e.ends_with("\tTARGET_PARTIAL")),
+            _ => panic!("expected FailedKeep"),
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "fu");
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "full");
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -945,7 +967,7 @@ mod tests {
             std::fs::write(&t2, "theirs").unwrap();
             Err(io::Error::new(io::ErrorKind::Other, "no space"))
         };
-        match publish_local_with(&tmp, &target, &nolink, &swap) {
+        match publish_local_with(&tmp, &target, &nolink, &swap, true) {
             Err(Publish::FailedKeep(e)) => assert!(e.ends_with("\tTARGET_CHANGED")),
             _ => panic!("expected FailedKeep"),
         }

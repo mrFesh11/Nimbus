@@ -23,6 +23,11 @@ describe("transfer codes", () => {
     expect(errText("PUBLISH_FAILED\t/d/.a.part\tno space\tTARGET_CHANGED", en)).toBe("Не удалось сохранить файл: no space; TARGET-EN. Полная копия сохранена: /d/.a.part");
   });
 
+  it("translates the partial-target marker", () => {
+    const en = (s: string) => (s === "частично записанный файл остался под целевым именем" ? "PARTIAL-EN" : s);
+    expect(errText("PUBLISH_FAILED\t/d/.a.part\tno space\tTARGET_PARTIAL", en)).toBe("Не удалось сохранить файл: no space; PARTIAL-EN. Полная копия сохранена: /d/.a.part");
+  });
+
   it("gives up after repeated conflicts with a readable text", async () => {
     let err: unknown = null;
     try {

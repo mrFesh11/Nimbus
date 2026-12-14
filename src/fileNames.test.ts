@@ -38,3 +38,21 @@ describe("case folding and replace rules", () => {
     expect(replaceAllowed(fe("x", "file"), false)).toBe(true);
   });
 });
+
+import { downloadMode, splitDest } from "./fileNames";
+
+describe("single download mode", () => {
+  it("is create for a name that is not in the fresh listing and replace for an existing file", () => {
+    const list = [fe("report.txt", "file"), fe("sub", "dir")];
+    expect(downloadMode(list, "report (1).txt", false)).toBe("create");
+    expect(downloadMode(list, "report.txt", false)).toBe("replace");
+    expect(downloadMode(list, "REPORT.TXT", true)).toBe("replace");
+    expect(downloadMode(list, "REPORT.TXT", false)).toBe("create");
+    expect(downloadMode(list, "sub", false)).toBe("create");
+  });
+  it("splits a destination path", () => {
+    expect(splitDest("/home/u/a.txt")).toEqual({ dir: "/home/u", name: "a.txt" });
+    expect(splitDest("C:\\Users\\u\\a.txt")).toEqual({ dir: "C:\\Users\\u", name: "a.txt" });
+    expect(splitDest("/a.txt")).toEqual({ dir: "/", name: "a.txt" });
+  });
+});

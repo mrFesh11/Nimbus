@@ -5,7 +5,7 @@ import { ipc } from "../ipc";
 import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
 import { useConflict } from "./Conflict";
 import { errCode, writeLoop } from "./transfer";
-import { localCaseInsensitive } from "../fileNames";
+import { downloadMode, localCaseInsensitive, splitDest } from "../fileNames";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
@@ -366,11 +366,13 @@ export function Explorer({ server, toast }: Props) {
         const dest = await saveDialog({ defaultPath: files[0].name });
         if (!dest) return;
         setBusy(true);
+        const { dir: destDir, name: destName } = splitDest(dest);
+        const mode = downloadMode(await ipc.localList(destDir), destName, ci);
         try {
-          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, "replace");
+          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, mode);
         } catch (e) {
           if (errCode(e) !== "NEED_DIRECT" || !(await confirmDirect())) throw e;
-          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, "replace", true);
+          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, mode, true);
         }
         toast(`${t("Скачано:")} ${files[0].name}`);
       } else {

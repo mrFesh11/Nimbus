@@ -385,6 +385,7 @@ export const RU_EN: Record<string, string> = {
   "Не удалось сохранить файл": "Could not save the file",
   "Полная копия сохранена": "A full copy is saved at",
   "цель изменена другой программой, не удалена": "the target was changed by another program and was not removed",
+  "частично записанный файл остался под целевым именем": "a partly written file was left under the target name",
   "уже записано файлов": "files already written",
   "из них без временного файла": "of them without a temporary file",
   "Нельзя создать временный файл": "Cannot create a temporary file",
