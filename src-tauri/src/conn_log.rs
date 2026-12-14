@@ -17,6 +17,7 @@ pub enum Stage {
     Tcp,
     Handshake,
     HostKey,
+    Jump,
     Auth,
     Test,
 }
@@ -304,6 +305,12 @@ mod tests {
         assert_eq!(data.records[0].server, "s1");
         assert_eq!(data.records[1].server, "?");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn jump_stage_serializes_separately() {
+        assert_eq!(serde_json::to_string(&Stage::Jump).unwrap(), "\"jump\"");
+        assert_eq!(serde_json::to_string(&Stage::HostKey).unwrap(), "\"host_key\"");
     }
 
     #[test]

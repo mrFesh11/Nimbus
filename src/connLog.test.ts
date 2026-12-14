@@ -78,3 +78,13 @@ describe("clear flow", () => {
     expect(r).toMatchObject({ cleared: false, error: "denied" });
   });
 });
+
+describe("jump stage", () => {
+  it("keeps the jump stage in the report", () => {
+    const text = buildReport(
+      { version: "0.3.1", os: "linux", now: 1, records: [{ ts: 1, stage: "jump", class: "timeout", server: "a" }] },
+      ["a"]
+    );
+    expect(text).toContain("jump timeout server-1");
+  });
+});

@@ -198,24 +198,32 @@ pub fn expand_tilde(p: &str) -> String {
     }
 }
 
-fn tcp_connect(sid: &str, host: &str, port: u16) -> Result<TcpStream, String> {
+fn stage_of(jump: bool, s: Stage) -> Stage {
+    if jump {
+        Stage::Jump
+    } else {
+        s
+    }
+}
+
+fn tcp_connect(sid: &str, jump: bool, host: &str, port: u16) -> Result<TcpStream, String> {
     let sock = (host, port)
         .to_socket_addrs()
         .map_err(|e| {
-            conn_log::event(Stage::Resolve, Class::Dns, sid);
+            conn_log::event(stage_of(jump, Stage::Resolve), Class::Dns, sid);
             format!("resolve {host}: {e}")
         })?
         .next()
         .ok_or_else(|| {
-            conn_log::event(Stage::Resolve, Class::Dns, sid);
+            conn_log::event(stage_of(jump, Stage::Resolve), Class::Dns, sid);
             format!("cannot resolve {host}")
         })?;
     let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8)).map_err(|e| {
-        conn_log::event_err(Stage::Tcp, &e.to_string(), sid);
+        conn_log::event_err(stage_of(jump, Stage::Tcp), &e.to_string(), sid);
         format!("connect {host}:{port}: {e}")
     })?;
     tcp.set_nodelay(true).ok();
-    conn_log::event(Stage::Tcp, Class::Ok, sid);
+    conn_log::event(stage_of(jump, Stage::Tcp), Class::Ok, sid);
     Ok(tcp)
 }
 
@@ -250,6 +258,7 @@ fn key_to_pem(path: &str, passphrase: Option<&str>) -> Option<String> {
 
 struct AuthParams<'a> {
     sid: &'a str,
+    jump: bool,
     user: &'a str,
     auth: &'a str,
     key_path: &'a str,
@@ -262,16 +271,16 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     sess.set_tcp_stream(tcp);
     sess.set_timeout(SESSION_TIMEOUT_MS);
     sess.handshake().map_err(|e| {
-        conn_log::event_err(Stage::Handshake, &e.to_string(), p.sid);
+        conn_log::event_err(stage_of(p.jump, Stage::Handshake), &e.to_string(), p.sid);
         format!("handshake: {e}")
     })?;
     sess.set_keepalive(true, 15);
-    conn_log::event(Stage::Handshake, Class::Ok, p.sid);
+    conn_log::event(stage_of(p.jump, Stage::Handshake), Class::Ok, p.sid);
     check_host_key(&sess, p.label).map_err(|e| {
-        conn_log::event_err(Stage::HostKey, &e, p.sid);
+        conn_log::event_err(stage_of(p.jump, Stage::HostKey), &e, p.sid);
         e
     })?;
-    conn_log::event(Stage::HostKey, Class::Ok, p.sid);
+    conn_log::event(stage_of(p.jump, Stage::HostKey), Class::Ok, p.sid);
 
     let secret = get_secret(p.secret_key);
     let mut last_err = String::new();
@@ -320,10 +329,10 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     }
 
     if !sess.authenticated() {
-        conn_log::event(Stage::Auth, Class::Auth, p.sid);
+        conn_log::event(stage_of(p.jump, Stage::Auth), Class::Auth, p.sid);
         return Err(format!("auth failed: {last_err}"));
     }
-    conn_log::event(Stage::Auth, Class::Ok, p.sid);
+    conn_log::event(stage_of(p.jump, Stage::Auth), Class::Ok, p.sid);
     Ok(sess)
 }
 
@@ -331,12 +340,13 @@ fn tunnel_via_jump(sid: &str, jump: &JumpCfg, target_host: &str, target_port: u1
     use std::io::{ErrorKind, Write};
     use std::net::TcpListener;
 
-    let jtcp = tcp_connect(sid, &jump.host, jump.port)?;
+    let jtcp = tcp_connect(sid, true, &jump.host, jump.port)?;
     let jlabel = format!("{}:{}", jump.host, jump.port);
     let jsess = session_over(
         jtcp,
         AuthParams {
             sid,
+            jump: true,
             user: &jump.user,
             auth: &jump.auth,
             key_path: &jump.key_path,
@@ -434,12 +444,13 @@ fn tunnel_via_jump(sid: &str, jump: &JumpCfg, target_host: &str, target_port: u1
 pub fn connect(cfg: &ServerCfg) -> Result<Session, String> {
     let tcp = match &cfg.jump {
         Some(jump) => tunnel_via_jump(&cfg.id, jump, &cfg.host, cfg.port)?,
-        None => tcp_connect(&cfg.id, &cfg.host, cfg.port)?,
+        None => tcp_connect(&cfg.id, false, &cfg.host, cfg.port)?,
     };
     session_over(
         tcp,
         AuthParams {
             sid: &cfg.id,
+            jump: false,
             user: &cfg.user,
             auth: &cfg.auth,
             key_path: &cfg.key_path,

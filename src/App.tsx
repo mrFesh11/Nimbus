@@ -163,7 +163,7 @@ function AppInner() {
           );
         }
       } catch {}
-      setLoaded(true);
+      void ipc.connLogSetEnabled(st.connLog !== false).catch(() => {}).then(() => setLoaded(true));
     });
   }, []);
 

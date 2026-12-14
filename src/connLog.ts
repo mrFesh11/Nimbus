@@ -17,7 +17,7 @@ export interface ConnLogInfo {
   files: number;
 }
 
-const STAGES = new Set(["resolve", "tcp", "handshake", "host_key", "auth", "test"]);
+const STAGES = new Set(["resolve", "tcp", "handshake", "host_key", "auth", "jump", "test"]);
 const CLASSES = new Set(["ok", "timeout", "refused", "dns", "auth", "host_key", "protocol", "other"]);
 
 const safeToken = (v: unknown, allowed: Set<string>): string =>
