@@ -211,7 +211,10 @@ function AppInner() {
     return ev.kind === "password" ? "нужен пароль" : "нужна passphrase";
   }, []);
 
+  const pollInflight = useRef(new Set<string>());
   const pollServer = useCallback(async (s: ServerCfg, withDocker?: boolean) => {
+    if (pollInflight.current.has(s.id)) return;
+    pollInflight.current.add(s.id);
     const rt = runtimesRef.current[s.id] ?? emptyRuntime();
     const prevStatus = rt.status;
     const docker =
@@ -262,6 +265,8 @@ function AppInner() {
       if (prevStatus === "online" && settingsRef.current.notifyOffline)
         void notify(`🔴 ${s.name}`, friendly ?? "Сервер недоступен");
       setStatus(s.id, "offline", friendly ?? String(e));
+    } finally {
+      pollInflight.current.delete(s.id);
     }
   }, [setStatus, handleAuthError, notify]);
 
