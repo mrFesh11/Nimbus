@@ -2380,6 +2380,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "ed25519-dalek",
+ "libssh2-sys",
  "pkcs8",
  "rand 0.8.6",
  "rsa",

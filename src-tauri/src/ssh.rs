@@ -11,6 +11,24 @@ use std::time::{Duration, Instant};
 
 pub static KNOWN_HOSTS: OnceLock<PathBuf> = OnceLock::new();
 static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
+pub static CONN_LOG: OnceLock<PathBuf> = OnceLock::new();
+static CONN_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn conn_log(msg: &str) {
+    use std::io::Write;
+    let Some(path) = CONN_LOG.get() else { return };
+    let _g = CONN_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if std::fs::metadata(path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(path);
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{ts} {msg}");
+    }
+}
 
 /// In-memory only, never persisted. Keys: server/jump id for connection
 /// passphrase/password, "sudo:<id>" for sudo password.
@@ -201,6 +219,7 @@ pub fn expand_tilde(p: &str) -> String {
 }
 
 fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
+    conn_log(&format!("tcp {host}:{port} resolve"));
     let sock = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve {host}: {e}"))?
@@ -209,6 +228,7 @@ fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
     let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(8))
         .map_err(|e| format!("connect {host}:{port}: {e}"))?;
     tcp.set_nodelay(true).ok();
+    conn_log(&format!("tcp {host}:{port} connected"));
     Ok(tcp)
 }
 
@@ -254,8 +274,14 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     sess.set_tcp_stream(tcp);
     sess.set_timeout(20000);
     sess.set_keepalive(true, 1);
-    sess.handshake().map_err(|e| format!("handshake: {e}"))?;
+    conn_log(&format!("{} handshake start", p.label));
+    sess.handshake().map_err(|e| {
+        conn_log(&format!("{} handshake error: {e}", p.label));
+        format!("handshake: {e}")
+    })?;
+    conn_log(&format!("{} handshake ok, hostkey check", p.label));
     check_host_key(&sess, p.label)?;
+    conn_log(&format!("{} hostkey ok, auth={}", p.label, p.auth));
 
     let secret = get_secret(p.secret_key);
     let mut last_err = String::new();
@@ -282,15 +308,19 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
                     return Err(format!("AUTH_PASSPHRASE_REQUIRED\t{}", p.secret_key));
                 }
                 let pem = key_to_pem(&key, secret.as_deref());
+                conn_log(&format!("{} key file exists={} encrypted={} converted={}", p.label, Path::new(&key).exists(), encrypted, pem.is_some()));
                 let res = match &pem {
                     Some(pem) => sess.userauth_pubkey_memory(p.user, None, pem, None),
                     None => sess.userauth_pubkey_file(p.user, None, Path::new(&key), secret.as_deref()),
                 };
                 if let Err(e) = res {
+                    conn_log(&format!("{} pubkey error: {e}", p.label));
                     last_err = e.to_string();
                 }
                 if !sess.authenticated() && !encrypted {
+                    conn_log(&format!("{} trying agent", p.label));
                     if let Err(e) = sess.userauth_agent(p.user) {
+                        conn_log(&format!("{} agent error: {e}", p.label));
                         if last_err.is_empty() {
                             last_err = e.to_string();
                         }
@@ -304,8 +334,10 @@ fn session_over(tcp: TcpStream, p: AuthParams) -> Result<Session, String> {
     }
 
     if !sess.authenticated() {
+        conn_log(&format!("{} auth failed: {last_err}", p.label));
         return Err(format!("auth failed: {last_err}"));
     }
+    conn_log(&format!("{} authenticated", p.label));
     Ok(sess)
 }
 

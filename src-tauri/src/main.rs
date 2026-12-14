@@ -248,8 +248,10 @@ async fn import_ssh_config() -> Result<Vec<ssh::ParsedHost>, String> {
 async fn test_connection(cfg: ServerCfg) -> Result<u64, String> {
     blocking(move || {
         let start = std::time::Instant::now();
+        ssh::conn_log(&format!("test {}:{} start", cfg.host, cfg.port));
         let sess = ssh::connect(&cfg)?;
         ssh::exec(&sess, "true")?;
+        ssh::conn_log(&format!("test {}:{} ok", cfg.host, cfg.port));
         Ok(start.elapsed().as_millis() as u64)
     })
     .await
@@ -781,6 +783,7 @@ fn main() {
             if let Ok(dir) = app.path().app_config_dir() {
                 std::fs::create_dir_all(&dir).ok();
                 let _ = ssh::KNOWN_HOSTS.set(dir.join("known_hosts"));
+                let _ = ssh::CONN_LOG.set(dir.join("connection.log"));
                 let _ = vault::VAULT_PATH.set(dir.join("vault.bin"));
             }
             Ok(())
