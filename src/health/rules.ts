@@ -80,7 +80,7 @@ export function errorPhrase(raw: string | undefined, tr: Tr = fill): string {
 
 
 function safeImage(v: unknown, tr: Tr): string | undefined {
-  return typeof v === "string" ? (IMAGE_RE.test(v) ? v : tr("образ не стандартного вида")) : undefined;
+  return typeof v === "string" && IMAGE_RE.test(v) ? v : undefined;
 }
 
 const byTimeDesc = (a: Observation, b: Observation) => ms(b.measuredAt) - ms(a.measuredAt);

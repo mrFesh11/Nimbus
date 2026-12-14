@@ -3,7 +3,7 @@ import type { DemoData, NodeInfo, ObsStatus, ObsValue, Observation, ProbeStats, 
 export type HealthInput = DemoData;
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/;
-export const IMAGE_RE = /^[a-z0-9]+([._-][a-z0-9]+)*(\/[a-z0-9]+([._-][a-z0-9]+)*)+:\d+(\.\d+){0,3}$/;
+export const IMAGE_RE = /^[a-z0-9]+([._-][a-z0-9]+)*(\/[a-z0-9]+([._-][a-z0-9]+)*)*:(latest|\d+(\.\d+){0,3}(-[a-z0-9]+)?)$/;
 const CHECK_RE = /^[a-z0-9_]{1,40}$/;
 const SOURCES: SourceKind[] = ["ssh", "panel", "probe", "ops"];
 const STATUSES: ObsStatus[] = ["ok", "fail", "partial", "unknown"];
@@ -18,7 +18,7 @@ const str = (x: unknown, max = MAX_STR): string | undefined => (typeof x === "st
 const fin = (x: unknown): number | undefined => (typeof x === "number" && Number.isFinite(x) ? x : undefined);
 const count = (x: unknown): number | undefined => {
   const n = fin(x);
-  return n !== undefined && n >= 0 && Number.isInteger(n) ? n : undefined;
+  return n !== undefined && n >= 0 && n <= 1_000_000 && Number.isInteger(n) ? n : undefined;
 };
 
 export function isIso(x: unknown): x is string {
@@ -95,7 +95,7 @@ function normObs(x: unknown, nodeIds: Set<string>, setIds: Set<string>): Observa
   if (note !== undefined) o.note = note;
   if (probeSet) o.probeSet = probeSet;
   if (isIso(x.since)) o.since = x.since;
-  const total = fin(x.total);
+  const total = count(x.total);
   if (total !== undefined) o.total = total;
   const baseline = fin(x.baseline);
   if (baseline !== undefined) o.baseline = baseline;

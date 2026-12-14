@@ -4,10 +4,12 @@ import demo from "../health/demo.json";
 import { normalizeInput } from "../health/normalize";
 import { buildReport } from "../health/report";
 import { buildTimeline, cyclesOf, evaluate, fmtAge, fmtUtc, isFresh, latest, makeTr, sourceViews, worstSource } from "../health/rules";
-import type { DemoData, Incident, NodeInfo, Observation, ProbeStats, SourceKind, SourceState, SourceView } from "../health/types";
+import type { DemoData, Incident, NodeInfo, Observation, ProbeStats, Snapshot, SourceKind, SourceState, SourceView } from "../health/types";
 import type { ToastFn } from "./Toasts";
 
 const DATA: DemoData = normalizeInput(demo);
+const EMPTY_SNAPSHOT: Snapshot = { id: "empty", label: "", now: "1970-01-01T00:00:00Z", observations: [], probeStats: [] };
+const EMPTY_NODE: NodeInfo = DATA.nodes[0] ?? { id: "", name: "—", role: "", site: "", address: "", ids: {} };
 const DEFAULT_NODE = "node-d";
 
 const STATE_COLOR: Record<SourceState, string> = {
@@ -250,7 +252,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
   const [snapIdx, setSnapIdx] = useState(0);
   const [selected, setSelected] = useState(DEFAULT_NODE);
   const [reportOpen, setReportOpen] = useState(false);
-  const snap = DATA.snapshots[snapIdx];
+  const snap = DATA.snapshots[snapIdx] ?? EMPTY_SNAPSHOT;
 
   const incidents = useMemo(
     () => evaluate({ nodes: DATA.nodes, observations: snap.observations, probeStats: snap.probeStats, now: snap.now }, trl),
@@ -261,7 +263,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
     [snap]
   );
   const attention = new Set(incidents.filter((i) => i.kind === "incident" && i.state !== "resolved").map((i) => i.nodeId));
-  const node: NodeInfo = DATA.nodes.find((n) => n.id === selected) ?? DATA.nodes[0];
+  const node: NodeInfo = DATA.nodes.find((n) => n.id === selected) ?? EMPTY_NODE;
   const nodeIncidents = incidents.filter((i) => i.nodeId === node.id);
   const timeline = buildTimeline(node.id, incidents, trl);
   const report = useMemo(
@@ -272,6 +274,10 @@ export function HealthView({ toast }: { toast: ToastFn }) {
   const panelAddr = latest(snap.observations, node.id, "panel", "connected_address");
   const opsAddr = latest(snap.observations, node.id, "ops", "inventory_address");
   const mismatch = !!panelAddr && !!opsAddr && panelAddr.value !== opsAddr.value;
+
+  if (!DATA.nodes.length || !DATA.snapshots.length) {
+    return <div className="overview"><div style={{ padding: 40, color: "var(--dim)" }}>{t("Нет данных для демо")}</div></div>;
+  }
 
   return (
     <div className="overview">

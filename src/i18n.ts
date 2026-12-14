@@ -190,6 +190,7 @@ const RU_EN: Record<string, string> = {
   "Серверы": "Servers",
   "Сниппеты": "Snippets",
   "Все серверы": "All servers",
+  "Нет данных для демо": "No demo data",
   "Открыть →": "Open →",
   "Нет серверов. Добавьте первый.": "No servers yet. Add one.",
   "Свернуть": "Collapse",
