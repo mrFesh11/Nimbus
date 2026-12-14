@@ -704,6 +704,33 @@ fn session_alive(sess: &Session) -> bool {
     sess.authenticated() && sess.keepalive_send().is_ok()
 }
 
+pub fn conn_key(cfg: &ServerCfg) -> String {
+    let jump = cfg
+        .jump
+        .as_ref()
+        .map(|j| format!("{}:{}:{}:{}:{}", j.host, j.port, j.user, j.auth, j.key_path))
+        .unwrap_or_default();
+    format!("{}|{}|{}|{}|{}|{}", cfg.host, cfg.port, cfg.user, cfg.auth, cfg.key_path, jump)
+}
+
+fn pool_prefix(id: &str) -> String {
+    format!("{id}\u{1}")
+}
+
+pub fn pool_key(cfg: &ServerCfg) -> String {
+    format!("{}{}", pool_prefix(&cfg.id), conn_key(cfg))
+}
+
+pub fn purge_stale<V>(map: &mut HashMap<String, V>, id: &str, key: &str) {
+    let prefix = pool_prefix(id);
+    map.retain(|k, _| !k.starts_with(&prefix) || k == key);
+}
+
+pub fn purge_server<V>(map: &mut HashMap<String, V>, id: &str) {
+    let prefix = pool_prefix(id);
+    map.retain(|k, _| !k.starts_with(&prefix));
+}
+
 pub fn with_session<T>(
     controls: &ControlMap,
     cfg: &ServerCfg,
@@ -711,8 +738,10 @@ pub fn with_session<T>(
     f: impl Fn(&Session) -> Result<T, String>,
 ) -> Result<T, String> {
     let arc = {
+        let key = pool_key(cfg);
         let mut map = controls.lock().unwrap();
-        map.entry(cfg.id.clone())
+        purge_stale(&mut map, &cfg.id, &key);
+        map.entry(key)
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone()
     };
@@ -770,6 +799,33 @@ pub fn perms_string(mode: u32, is_dir: bool, is_link: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_is_keyed_by_connection_and_stale_generations_are_purged() {
+        let a = ServerCfg {
+            id: "s1".into(),
+            name: "n".into(),
+            host: "a.example".into(),
+            port: 22,
+            user: "u".into(),
+            key_path: String::new(),
+            auth: "key".into(),
+            jump: None,
+        };
+        let b = ServerCfg { host: "b.example".into(), ..a.clone() };
+        let renamed = ServerCfg { name: "other".into(), ..a.clone() };
+        assert_ne!(pool_key(&a), pool_key(&b));
+        assert_eq!(pool_key(&a), pool_key(&renamed));
+        let mut map: HashMap<String, u8> = HashMap::new();
+        map.insert(pool_key(&a), 1);
+        map.insert("s2\u{1}x".into(), 2);
+        purge_stale(&mut map, "s1", &pool_key(&b));
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key("s2\u{1}x"));
+        map.insert(pool_key(&b), 3);
+        purge_server(&mut map, "s1");
+        assert_eq!(map.len(), 1);
+    }
 
     #[test]
     fn write_private_replaces_atomically() {

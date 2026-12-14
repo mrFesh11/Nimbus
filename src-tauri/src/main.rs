@@ -781,7 +781,7 @@ fn term_close(state: State<'_, AppState>, termId: String) {
 
 #[tauri::command]
 fn disconnect_server(state: State<'_, AppState>, serverId: String) {
-    state.controls.lock().unwrap().remove(&serverId);
+    ssh::purge_server(&mut state.controls.lock().unwrap(), &serverId);
     state.owners.lock().unwrap().remove(&serverId);
     ssh::drop_detached(&serverId);
     ssh::clear_secret(&serverId);
