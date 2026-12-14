@@ -615,6 +615,34 @@ pub fn exec(sess: &Session, sid: &str, cmd: &str, wait: Wait) -> Result<ExecOut,
     Ok(run_exec(&mut ch, wait))
 }
 
+pub struct SftpFs<'a>(pub &'a ssh2::Sftp);
+
+impl crate::atomic::RemoteFs for SftpFs<'_> {
+    fn create(&self, p: &Path) -> Result<Box<dyn std::io::Write>, String> {
+        self.0.create(p).map(|f| Box::new(f) as Box<dyn std::io::Write>).map_err(|e| e.to_string())
+    }
+
+    fn rename(&self, from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
+        let flags = overwrite.then(|| {
+            ssh2::RenameFlags::OVERWRITE | ssh2::RenameFlags::ATOMIC | ssh2::RenameFlags::NATIVE
+        });
+        self.0.rename(from, to, flags).map_err(|e| e.to_string())
+    }
+
+    fn unlink(&self, p: &Path) -> Result<(), String> {
+        self.0.unlink(p).map_err(|e| e.to_string())
+    }
+
+    fn mode(&self, p: &Path) -> Option<u32> {
+        self.0.stat(p).ok().map(|s| s.perm.unwrap_or(0o644) & 0o7777)
+    }
+
+    fn set_mode(&self, p: &Path, mode: u32) {
+        let stat = ssh2::FileStat { size: None, uid: None, gid: None, perm: Some(mode), atime: None, mtime: None };
+        self.0.setstat(p, stat).ok();
+    }
+}
+
 pub fn exec_checked(sess: &Session, cmd: &str, wait: Wait) -> Result<ExecOut, String> {
     let mut ch = SshChannel::open(sess, None, false, cmd)?;
     run_exec(&mut ch, wait).into_checked()

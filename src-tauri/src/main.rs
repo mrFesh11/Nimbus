@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod atomic;
 mod conn_log;
 mod exec_core;
 mod ssh;
@@ -11,7 +12,7 @@ use serde::Serialize;
 use ssh::{ControlMap, ExecOut, OwnersMap, Retry, ServerCfg};
 use ssh2::FileStat;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -398,10 +399,7 @@ async fn sftp_write_text(
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let mut f = sftp.create(Path::new(&path)).map_err(|e| e.to_string())?;
-            f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
-            f.flush().ok();
-            Ok(())
+            atomic::write_remote(&ssh::SftpFs(&sftp), Path::new(&path), &mut content.as_bytes())
         })
     })
     .await
@@ -419,9 +417,7 @@ async fn sftp_download(
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = sftp.open(Path::new(&remote)).map_err(|e| e.to_string())?;
-            let mut dst = std::fs::File::create(&local).map_err(|e| e.to_string())?;
-            std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
-            Ok(())
+            atomic::write_local(Path::new(&local), &mut src)
         })
     })
     .await
@@ -439,10 +435,7 @@ async fn sftp_upload(
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = std::fs::File::open(&local).map_err(|e| e.to_string())?;
-            let mut dst = sftp.create(Path::new(&remote)).map_err(|e| e.to_string())?;
-            std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
-            dst.flush().ok();
-            Ok(())
+            atomic::write_remote(&ssh::SftpFs(&sftp), Path::new(&remote), &mut src)
         })
     })
     .await
@@ -480,8 +473,7 @@ fn upload_dir_rec(
             upload_dir_rec(app, sftp, &entry.path(), &child_remote, total, done)?;
         } else {
             let mut src = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
-            let mut dst = sftp.create(Path::new(&child_remote)).map_err(|e| e.to_string())?;
-            std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+            atomic::write_remote(&ssh::SftpFs(sftp), Path::new(&child_remote), &mut src)?;
             *done += 1;
             let _ = app.emit("transfer-progress", (done.clone(), total, name));
         }
@@ -510,8 +502,7 @@ fn download_dir_rec(
             download_dir_rec(app, sftp, &child_remote, &child_local, total, done)?;
         } else {
             let mut src = sftp.open(Path::new(&child_remote)).map_err(|e| e.to_string())?;
-            let mut dst = std::fs::File::create(&child_local).map_err(|e| e.to_string())?;
-            std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+            atomic::write_local(&child_local, &mut src)?;
             *done += 1;
             let _ = app.emit("transfer-progress", (done.clone(), total, name));
         }
