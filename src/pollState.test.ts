@@ -318,4 +318,30 @@ describe("PollEngine", () => {
     }
     expect(h.notes.filter((n) => n.startsWith("🔴"))).toHaveLength(1);
   });
+
+  it("discards a success that started before the sleep and polls again once", async () => {
+    const h = setup();
+    const a = cfg();
+    h.engine.init([a]);
+    let p = h.engine.poll(a, false);
+    await tick();
+    h.pending[0].resolve(sample(1));
+    await p;
+    h.engine.beginCycle(1_000, 7);
+    p = h.engine.poll(a, false);
+    await tick();
+    h.engine.beginCycle(1_000 + 3600_000, 7);
+    expect(h.published.s1.stale).toBe(true);
+    h.pending[1].resolve(sample(9));
+    await p;
+    expect(h.published.s1.stale).toBe(true);
+    expect(h.published.s1.hist.load).toEqual([1]);
+    await tick();
+    expect(h.pending).toHaveLength(3);
+    h.pending[2].resolve(sample(2));
+    await tick();
+    expect(h.published.s1.stale).toBe(false);
+    expect(h.published.s1.hist.load).toEqual([1, 2]);
+    expect(h.pending).toHaveLength(3);
+  });
 });

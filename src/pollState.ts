@@ -150,10 +150,15 @@ export class PollEngine {
     const rt = this.runtimes[s.id] ?? emptyRuntime();
     const prevStatus = rt.status;
     const woke = this.wake.has(s.id);
+    let refresh = false;
     try {
       if (rt.status !== "online") this.setStatus(s.id, "connecting");
       const res = await this.deps.fetch(s, metricsCmd(!rt.metrics?.cpuSample, docker));
       if (!this.current(t)) return;
+      if (t.sleep !== this.sleepSeq) {
+        refresh = true;
+        return;
+      }
       const m = parseMetrics(res.out, rt.metrics);
       const cfg = this.deps.settings();
       if (prevStatus === "offline" && !woke && cfg.notifyOffline)
@@ -192,7 +197,11 @@ export class PollEngine {
       };
       this.emit();
     } catch (e) {
-      if (!this.current(t) || t.sleep !== this.sleepSeq) return;
+      if (!this.current(t)) return;
+      if (t.sleep !== this.sleepSeq) {
+        refresh = true;
+        return;
+      }
       const friendly = this.deps.friendly(s, e);
       const w = this.wake.get(s.id);
       const down = () => this.deps.settings().notifyOffline && this.deps.notify(`🔴 ${s.name}`, friendly ?? "Сервер недоступен");
@@ -206,6 +215,7 @@ export class PollEngine {
       this.setStatus(s.id, "offline", friendly ?? errText(e));
     } finally {
       this.end(t);
+      if (refresh) void this.poll(s, docker);
     }
   }
 }

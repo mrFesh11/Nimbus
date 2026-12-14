@@ -1,0 +1,271 @@
+import { it, expect, vi, afterEach } from "vitest";
+import { act, create } from "react-test-renderer";
+import { PollEngine } from "./pollState";
+import { DEFAULT_SETTINGS } from "./types";
+import React from "react";
+const { ipc, drag } = vi.hoisted(() => ({ ipc: {}, drag: {} }));
+vi.mock("./ipc", () => ({ ipc, b64decode: (x) => x, b64encode: (x) => x }));
+vi.mock("./components/UpdateBanner", () => ({ UpdateBanner: () => null }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    listen: async () => () => {},
+    onDragDropEvent: async (fn) => {
+      drag.fn = fn;
+      return () => {};
+    },
+  }),
+}));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    open() {}
+    loadAddon() {}
+    focus() {}
+    attachCustomKeyEventHandler() {}
+    onData() {
+      return this;
+    }
+    onResize() {
+      return this;
+    }
+    dispose() {}
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+const doc = {
+  addEventListener() {},
+  removeEventListener() {},
+  documentElement: { style: { setProperty() {} } },
+};
+Object.assign(globalThis, {
+  localStorage: { getItem: () => null, setItem() {} },
+  window: doc,
+  document: doc,
+  ResizeObserver: class {
+    observe() {}
+    disconnect() {}
+  },
+  requestAnimationFrame: (fn) => fn(),
+});
+const a = {
+  id: "a",
+  host: "a.example",
+  name: "A",
+  user: "ops",
+  auth: "key",
+  port: 22,
+  keyPath: "",
+};
+const b = { ...a, id: "b", name: "B", host: "b.example" };
+const noop = async () => {};
+const entry = (name, ftype = "file") => ({
+  name,
+  ftype,
+  size: 10,
+  mtime: 100,
+  owner: "user",
+  perms: "rw",
+});
+const sample =
+  "@MEM@\nMem: 1000 100 0\n@DISK@\n/dev/x 1000 100 900 10% /\n@LOAD@\n9 0.5 0.5\n@UP@\n100 1\n@OS@\nX\n2\n@NET@\n1000";
+let ui;
+const by = (className) => ui.root.findAllByProps({ className });
+const step = async (fn) =>
+  act(async () => {
+    await fn();
+  });
+async function start() {
+  Object.assign(ipc, {
+    loadConfig: async () => ({ servers: [a, b] }),
+    saveConfig: noop,
+    connLogSetEnabled: noop,
+    vaultStatus: async () => ({ exists: false, unlocked: false }),
+    poll: async () => ({ out: sample, ms: 8 }),
+    disconnect: vi.fn(noop),
+    termOpen: vi.fn(noop),
+    termClose: vi.fn(noop),
+    homeDir: async () => "/home",
+    localList: async () => [entry("local.txt")],
+    sftpList: async (s, p) => {
+      if (p !== "/") throw Error("denied");
+      return [entry("locked", "dir"), entry("report.txt")];
+    },
+    sftpUpload: vi.fn(noop),
+    sftpDownload: vi.fn(noop),
+  });
+  const { default: App } = await import("./App");
+  await step(() => {
+    ui = create(<App />);
+  });
+}
+afterEach(async () => {
+  if (ui) await step(() => ui.unmount());
+  ui = null;
+});
+it("host edited with open terminal", async () => {
+  await start();
+  await step(() => by("srv-row")[0].props.onClick());
+  await step(() => by("srv-edit")[0].props.onClick({ stopPropagation() {} }));
+  await step(() =>
+    ui.root
+      .findByProps({ placeholder: "10.0.1.14" })
+      .props.onChange({ target: { value: "new.example" } }),
+  );
+  await step(() =>
+    ui.root.findAll((n) => n.children.includes("Сохранить"))[0].props.onClick(),
+  );
+  console.log(
+    "termOpen",
+    ipc.termOpen.mock.calls.map((x) => x[0].host),
+    "termClose",
+    ipc.termClose.mock.calls,
+    "label",
+    by("statusbar")[0]?.findAllByType("span")[3]?.children.join(""),
+  );
+  expect(ipc.termClose).toHaveBeenCalledWith(ipc.termOpen.mock.calls[0][1]);
+});
+it("delete active server with other tab", async () => {
+  await start();
+  await step(() => by("srv-row")[0].props.onClick());
+  await step(() => by("srv-row")[0].props.onClick());
+  await step(() => by("srv-edit")[1].props.onClick({ stopPropagation() {} }));
+  for (const label of ["Удалить", "Точно удалить?"])
+    await step(() =>
+      ui.root.findAll((n) => n.children.includes(label))[0].props.onClick(),
+    );
+  console.log("remaining", by("tab").length, "active", by("tab active").length);
+  expect(by("tab active")).toHaveLength(1);
+});
+it("delayed success after sleep", async () => {
+  let resolve;
+  const engine = new PollEngine({
+    fetch: () => new Promise((r) => (resolve = r)),
+    settings: () => DEFAULT_SETTINGS,
+    publish() {},
+    notify() {},
+    friendly: () => null,
+  });
+  engine.init([a]);
+  engine.beginCycle(1000, 5);
+  const before = engine.poll(a, false);
+  engine.beginCycle(51000, 5);
+  resolve({ out: sample, ms: 10 });
+  await before;
+  console.log(
+    "after wake",
+    engine.runtimes.a.stale,
+    engine.runtimes.a.hist.load,
+  );
+  expect(engine.runtimes.a.stale).toBe(true);
+});
+const files = async () => {
+  await start();
+  const { FilesView } = await import("./components/FilesView");
+  await step(() => ui.update(<FilesView server={a} toast={() => {}} />));
+};
+const row = (name) =>
+  ui.root.findAll(
+    (n) =>
+      n.props.className === "frow" &&
+      JSON.stringify(
+        n.findByProps({ className: "fname" }).findAllByType("span").at(-1)
+          .children,
+      ).includes(name),
+  )[0];
+it("failed remote path should keep original folder", async () => {
+  await files();
+  await step(() => row("locked").props.onDoubleClick());
+  console.log(
+    "after denied",
+    by("pane-path")[1].children,
+    "prior row visible",
+    !!row("report.txt"),
+  );
+  expect(by("pane-path")[1].children).toEqual(["/"]);
+});
+it("upload and download paths", async () => {
+  await files();
+  await step(() => row("local.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  await step(() => row("report.txt").props.onClick());
+  await step(() => by("btn-ghost")[1].props.onClick());
+  expect(ipc.sftpUpload).toHaveBeenCalledWith(
+    a,
+    "/home/local.txt",
+    "/local.txt",
+  );
+  expect(ipc.sftpDownload).toHaveBeenCalledWith(
+    a,
+    "/report.txt",
+    "/home/report.txt",
+  );
+});
+it("SFTP file drop after changing host", async () => {
+  await start();
+  const { Sidebar } = await import("./components/Sidebar");
+  await step(() => ui.root.findByType(Sidebar).props.onOpenTab(a.id, "files"));
+  await step(() => by("srv-edit")[0].props.onClick({ stopPropagation() {} }));
+  await step(() =>
+    ui.root
+      .findByProps({ placeholder: "10.0.1.14" })
+      .props.onChange({ target: { value: "new.example" } }),
+  );
+  await step(() =>
+    ui.root.findAll((n) => n.children.includes("Сохранить"))[0].props.onClick(),
+  );
+  await step(() =>
+    drag.fn({ payload: { type: "drop", paths: ["/home/item.txt"] } }),
+  );
+  console.log(
+    "SFTP drop after host change",
+    ipc.sftpUpload.mock.calls.map((x) => x[0].host),
+  );
+  expect(ipc.sftpUpload.mock.calls.at(-1)?.[0].host).not.toBe(a.host);
+});
+it("SFTP late first response after faster second response", async () => {
+  await files();
+  let resolveA;
+  ipc.sftpList = async (s, p) =>
+    p === "/locked" ? new Promise((r) => (resolveA = r)) : [entry("right.txt")];
+  await step(() => row("locked").props.onDoubleClick());
+  await step(() =>
+    by("pane")[1]
+      .findAllByProps({ className: "frow" })[0]
+      .props.onDoubleClick(),
+  );
+  await step(() => resolveA([entry("wrong.txt")]));
+  console.log("late result", by("pane-path")[1].children, !!row("wrong.txt"));
+  expect(!!row("wrong.txt")).toBe(false);
+});
+it("SFTP overwrite should prompt before invoking transport", async () => {
+  await files();
+  ipc.localList = async () => [entry("report.txt")];
+  await step(() =>
+    by("pane")[0]
+      .findAllByProps({ className: "frow" })[0]
+      .props.onDoubleClick(),
+  );
+  expect(
+    ui.root.findAll(
+      (n) =>
+        n.props.className === "frow" &&
+        n
+          .findByProps({ className: "fname" })
+          .findAllByType("span")
+          .at(-1)
+          .children.includes("report.txt"),
+    ),
+  ).toHaveLength(2);
+  await step(() => row("report.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  console.log(
+    "same-name upload dispatched",
+    ipc.sftpUpload.mock.calls.map((x) => x.slice(1)),
+  );
+  expect(ipc.sftpUpload).not.toHaveBeenCalled();
+});
