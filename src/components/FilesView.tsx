@@ -6,7 +6,7 @@ import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { useConflict } from "./Conflict";
-import { errText } from "../execNote";
+import { errText, writeSuffix, writeWarning } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
 import { useDirPane } from "./useDirPane";
 
@@ -120,7 +120,7 @@ export function FilesView({ server, toast }: Props) {
               setTransfers((n) => n + 1);
               toastRef.current(`${t("Загружено:")} ${target}`);
             } catch (e) {
-              if (alive) toastRef.current(`${t("Ошибка:")} ${errText(e)}`, true);
+              if (alive) toastRef.current(`${t("Ошибка:")} ${errText(e, t)}`, true);
             } finally {
               release(key);
               if (alive) setBusy(null);
@@ -151,13 +151,15 @@ export function FilesView({ server, toast }: Props) {
         const n = await ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, target));
         toast(`${t("Загружено:")} ${target} (${n})`);
       } else {
-        const direct = await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
-        toast(`${t("Загружено:")} ${target}${direct ? ` (${t("записано без временного файла")})` : ""}`);
+        const info = await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
+        toast(`${t("Загружено:")} ${target}${writeSuffix(info, t)}`);
+        const warn = writeWarning(info, t);
+        if (warn) toast(warn);
       }
       setTransfers((n) => n + 1);
       if (aliveRef.current && remote.stateRef.current.path === dir) void remote.go(dir);
     } catch (e) {
-      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e)}`, true);
+      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
     } finally {
       release(key);
       if (aliveRef.current) {
@@ -183,13 +185,15 @@ export function FilesView({ server, toast }: Props) {
         const n = await ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, target));
         toast(`${t("Скачано:")} ${target} (${n})`);
       } else {
-        const direct = await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
-        toast(`${t("Скачано:")} ${target} → ${dir}${direct ? ` (${t("записано без временного файла")})` : ""}`);
+        const info = await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
+        toast(`${t("Скачано:")} ${target} → ${dir}${writeSuffix(info, t)}`);
+        const warn = writeWarning(info, t);
+        if (warn) toast(warn);
       }
       setTransfers((n) => n + 1);
       if (aliveRef.current && local.stateRef.current.path === dir) void local.go(dir);
     } catch (e) {
-      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e)}`, true);
+      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
     } finally {
       release(key);
       if (aliveRef.current) {

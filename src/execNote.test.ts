@@ -37,7 +37,15 @@ describe("errText and withNote", () => {
 describe("transfer error codes", () => {
   it("renders known codes as text", () => {
     expect(errText("DIR_EXISTS")).toBe("В папке уже есть каталог с таким именем");
-    expect(errText("Error: CONN_CHANGED")).toBe("Параметры подключения изменились");
-    expect(errText("INPLACE_PARTIAL\texit 1")).toContain("частично");
+    expect(errText("CONN_CHANGED")).toBe("Параметры подключения изменились");
+    expect(errText("INPLACE_PARTIAL\t/r/.a.part\tboom")).toContain("/r/.a.part");
+  });
+});
+
+describe("errText anchoring", () => {
+  it("recognises codes only at the start", () => {
+    expect(errText("failed: DIR_EXISTS in message")).toBe("failed: DIR_EXISTS in message");
+    expect(errText("INPLACE_OPEN\tdenied")).toContain("denied");
+    expect(errText("INPLACE_OPEN\tdenied")).toContain("файл не изменён");
   });
 });

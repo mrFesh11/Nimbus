@@ -16,22 +16,34 @@ export function useConflict() {
   const [pending, setPending] = useState<Pending | null>(null);
   const resolver = useRef<((c: ConflictChoice) => void) | null>(null);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
       resolver.current?.({ kind: "cancel" });
       resolver.current = null;
-    },
-    []
-  );
+    };
+  }, []);
 
-  const ask = useCallback(
-    (name: string, taken: Iterable<string>, canReplace: boolean, ci: boolean) =>
-      new Promise<ConflictChoice>((resolve) => {
-        resolver.current = resolve;
-        setPending({ name, copy: copyName(name, taken, ci), canReplace });
-      }),
-    []
-  );
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const aliveRef = useRef(true);
+
+  const askNow = (name: string, taken: string[], canReplace: boolean, ci: boolean) =>
+    new Promise<ConflictChoice>((resolve) => {
+      if (!aliveRef.current) {
+        resolve({ kind: "cancel" });
+        return;
+      }
+      resolver.current = resolve;
+      setPending({ name, copy: copyName(name, taken, ci), canReplace });
+    });
+
+  const ask = useCallback((name: string, taken: Iterable<string>, canReplace: boolean, ci: boolean) => {
+    const list = [...taken];
+    const run = queue.current.then(() => askNow(name, list, canReplace, ci));
+    queue.current = run.catch(() => undefined);
+    return run;
+  }, []);
 
   const finish = (c: ConflictChoice) => {
     resolver.current?.(c);

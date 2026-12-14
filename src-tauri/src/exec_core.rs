@@ -315,6 +315,14 @@ pub enum Retry {
     Never,
 }
 
+pub fn is_logical(e: &str) -> bool {
+    let l = e.to_lowercase();
+    ["DIR_EXISTS", "INPLACE_", "CONN_CHANGED"].iter().any(|c| e.starts_with(c))
+        || l.contains("no such file")
+        || l.contains("not found")
+        || l.contains("permission denied")
+}
+
 pub fn run_with_retry<S, T>(
     slot: &mut Option<S>,
     alive: impl Fn(&S) -> bool,
@@ -329,6 +337,9 @@ pub fn run_with_retry<S, T>(
     match f(slot.as_ref().unwrap()) {
         Ok(v) => Ok(v),
         Err(e) => {
+            if is_logical(&e) {
+                return Err(e);
+            }
             *slot = None;
             if retry == Retry::Never {
                 return Err(e);
@@ -465,6 +476,30 @@ mod tests {
     const LONG: Wait = Wait { idle: Duration::from_secs(300), total: Duration::from_secs(3600) };
     const SHORT: Wait = Wait { idle: Duration::from_secs(25), total: Duration::from_secs(25) };
     const LABEL: &str = "nimbus-sudo-0123456789abcdef";
+
+    #[test]
+    fn logical_errors_neither_reset_the_session_nor_retry() {
+        for msg in ["DIR_EXISTS", "INPLACE_PARTIAL\tx", "CONN_CHANGED", "[SFTP(2)] no such file"] {
+            let mut slot = Some(1u8);
+            let mut calls = 0;
+            let mut connects = 0;
+            let r: Result<(), String> = run_with_retry(
+                &mut slot,
+                |_| true,
+                || {
+                    connects += 1;
+                    Ok(2u8)
+                },
+                |_| {
+                    calls += 1;
+                    Err(msg.into())
+                },
+                Retry::Safe,
+            );
+            assert!(r.is_err());
+            assert_eq!((calls, connects, slot), (1, 0, Some(1)));
+        }
+    }
 
     #[test]
     fn exit_zero_and_one() {

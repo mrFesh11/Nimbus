@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
-import { errText, isIncomplete } from "../execNote";
+import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
 import { useConflict } from "./Conflict";
 import { localCaseInsensitive } from "../fileNames";
 import { useT } from "../i18n";
@@ -149,7 +149,7 @@ export function Explorer({ server, toast }: Props) {
       void load(pathRef.current);
     } catch (e) {
       setEditor((ed) => (ed ? { ...ed, saving: false } : ed));
-      toast(`${t("Ошибка:")} ${e}`, true);
+      toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
     }
   };
 
@@ -245,10 +245,14 @@ export function Explorer({ server, toast }: Props) {
       busyRef.current.add(key);
       entries.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
       try {
-        const direct = await ipc.sftpUpload(server, local, key);
-        if (aliveRef.current) toast(`${t("Загружено:")} ${target}${direct ? ` (${t("записано без временного файла")})` : ""}`);
+        const info = await ipc.sftpUpload(server, local, key);
+        if (aliveRef.current) {
+          toast(`${t("Загружено:")} ${target}${writeSuffix(info, t)}`);
+          const warn = writeWarning(info, t);
+          if (warn) toast(warn);
+        }
       } catch (e) {
-        if (aliveRef.current) toast(`${t("Ошибка загрузки")} ${name}: ${errText(e)}`, true);
+        if (aliveRef.current) toast(`${t("Ошибка загрузки")} ${name}: ${errText(e, t)}`, true);
       } finally {
         busyRef.current.delete(key);
       }
@@ -403,7 +407,7 @@ export function Explorer({ server, toast }: Props) {
       setSelected({});
       void load(path);
     } catch (e) {
-      toast(`${t("Ошибка:")} ${t(errText(e))}`, true);
+      toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
     } finally {
       setBusy(false);
     }

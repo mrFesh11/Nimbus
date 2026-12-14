@@ -615,51 +615,44 @@ pub fn exec(sess: &Session, sid: &str, cmd: &str, wait: Wait) -> Result<ExecOut,
     Ok(run_exec(&mut ch, wait))
 }
 
-pub struct SftpFs<'a> {
-    pub sftp: &'a ssh2::Sftp,
-    pub sess: &'a Session,
-    pub sid: &'a str,
+pub struct SftpFs<'a>(pub &'a ssh2::Sftp);
+
+fn fs_err(e: ssh2::Error) -> crate::atomic::FsErr {
+    let denied = matches!(e.code(), ssh2::ErrorCode::SFTP(3));
+    crate::atomic::FsErr { denied, msg: e.to_string() }
 }
 
 impl crate::atomic::RemoteFs for SftpFs<'_> {
-    fn create_tmp(&self, p: &Path) -> Result<Box<dyn std::io::Write>, String> {
+    fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn std::io::Write>, crate::atomic::FsErr> {
         let flags = ssh2::OpenFlags::WRITE | ssh2::OpenFlags::CREATE | ssh2::OpenFlags::EXCLUSIVE;
-        self.sftp
-            .open_mode(p, flags, 0o600, ssh2::OpenType::File)
+        self.0
+            .open_mode(p, flags, mode as i32, ssh2::OpenType::File)
             .map(|f| Box::new(f) as Box<dyn std::io::Write>)
-            .map_err(|e| e.to_string())
+            .map_err(fs_err)
     }
 
-    fn create_plain(&self, p: &Path) -> Result<Box<dyn std::io::Write>, String> {
-        self.sftp.create(p).map(|f| Box::new(f) as Box<dyn std::io::Write>).map_err(|e| e.to_string())
+    fn open_trunc(&self, p: &Path) -> Result<Box<dyn std::io::Write>, crate::atomic::FsErr> {
+        self.0.create(p).map(|f| Box::new(f) as Box<dyn std::io::Write>).map_err(fs_err)
+    }
+
+    fn open_read(&self, p: &Path) -> Result<Box<dyn std::io::Read>, crate::atomic::FsErr> {
+        self.0.open(p).map(|f| Box::new(f) as Box<dyn std::io::Read>).map_err(fs_err)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
-        self.sftp.rename(from, to, None).map_err(|e| e.to_string())
+        self.0.rename(from, to, None).map_err(|e| e.to_string())
     }
 
     fn unlink(&self, p: &Path) -> Result<(), String> {
-        self.sftp.unlink(p).map_err(|e| e.to_string())
+        self.0.unlink(p).map_err(|e| e.to_string())
     }
 
     fn kind(&self, p: &Path) -> crate::atomic::Kind {
-        match self.sftp.stat(p) {
+        match self.0.stat(p) {
             Ok(s) if s.is_dir() => crate::atomic::Kind::Dir,
             Ok(_) => crate::atomic::Kind::File,
+            Err(_) if self.0.lstat(p).is_ok() => crate::atomic::Kind::File,
             Err(_) => crate::atomic::Kind::Missing,
-        }
-    }
-
-    fn set_mode(&self, p: &Path, mode: u32) {
-        let stat = ssh2::FileStat { size: None, uid: None, gid: None, perm: Some(mode), atime: None, mtime: None };
-        self.sftp.setstat(p, stat).ok();
-    }
-
-    fn exec(&self, cmd: &str) -> Result<i32, String> {
-        let res = exec(self.sess, self.sid, cmd, WAIT_LONG)?;
-        match (res.outcome, res.code) {
-            (Outcome::Exited, Some(c)) => Ok(c),
-            _ => Err(res.failure_text()),
         }
     }
 }
@@ -776,6 +769,7 @@ pub fn purge_server<V>(map: &mut HashMap<String, V>, id: &str) {
 }
 
 static CURRENT: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+const DELETED: &str = "\u{0}deleted";
 
 pub fn check_key(map: &mut HashMap<String, String>, id: &str, key: &str) -> Result<(), String> {
     match map.get(id) {
@@ -793,8 +787,13 @@ pub fn set_current_key(id: &str, key: Option<String>) {
     let map = g.get_or_insert_with(HashMap::new);
     match key {
         Some(k) => map.insert(id.to_string(), k),
-        None => map.remove(id),
+        None => map.insert(id.to_string(), DELETED.to_string()),
     };
+}
+
+pub fn ensure_current(cfg: &ServerCfg) -> Result<(), String> {
+    let mut g = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    check_key(g.get_or_insert_with(HashMap::new), &cfg.id, &conn_key(cfg))
 }
 
 pub fn with_session<T>(
@@ -803,19 +802,19 @@ pub fn with_session<T>(
     retry: Retry,
     f: impl Fn(&Session) -> Result<T, String>,
 ) -> Result<T, String> {
-    {
-        let mut g = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-        check_key(g.get_or_insert_with(HashMap::new), &cfg.id, &conn_key(cfg))?;
-    }
     let arc = {
         let key = pool_key(cfg);
         let mut map = controls.lock().unwrap();
+        ensure_current(cfg)?;
         map.entry(key)
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone()
     };
     let mut guard = arc.lock().unwrap();
-    run_with_retry(&mut guard, session_alive, || connect(cfg), f, retry)
+    run_with_retry(&mut guard, session_alive, || {
+        ensure_current(cfg)?;
+        connect(cfg)
+    }, f, retry)
 }
 
 pub fn owners_for(
@@ -899,6 +898,12 @@ mod tests {
         keys.insert("s1".into(), conn_key(&b));
         assert!(check_key(&mut keys, "s1", &conn_key(&b)).is_ok());
         assert!(check_key(&mut keys, "s1", &conn_key(&a)).is_err());
+        set_current_key("s1", Some(conn_key(&a)));
+        assert!(ensure_current(&a).is_ok());
+        assert_eq!(ensure_current(&b).unwrap_err(), "CONN_CHANGED");
+        set_current_key("s1", None);
+        assert_eq!(ensure_current(&a).unwrap_err(), "CONN_CHANGED");
+        assert_eq!(ensure_current(&b).unwrap_err(), "CONN_CHANGED");
     }
 
     #[test]

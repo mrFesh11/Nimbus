@@ -1,17 +1,36 @@
 use rand::RngCore;
+use serde::Serialize;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const ERR_DIR: &str = "DIR_EXISTS";
-pub const ERR_NO_EXEC: &str = "INPLACE_UNAVAILABLE";
+pub const ERR_OPEN: &str = "INPLACE_OPEN";
 pub const ERR_PARTIAL: &str = "INPLACE_PARTIAL";
 const NAME_MAX: usize = 255;
 const TMP_FIXED: usize = 1 + 8 + 8 + 5;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Written {
-    Normal,
-    Direct,
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize)]
+pub struct Written {
+    pub direct: bool,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FsErr {
+    pub denied: bool,
+    pub msg: String,
+}
+
+impl FsErr {
+    pub fn other(msg: impl Into<String>) -> Self {
+        FsErr { denied: false, msg: msg.into() }
+    }
+}
+
+impl From<io::Error> for FsErr {
+    fn from(e: io::Error) -> Self {
+        FsErr { denied: e.kind() == io::ErrorKind::PermissionDenied, msg: e.to_string() }
+    }
 }
 
 pub fn tmp_name(target: &Path) -> PathBuf {
@@ -26,15 +45,111 @@ pub fn tmp_name(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{}.nimbus-{}.part", &base[..cut], hex))
 }
 
-pub fn shell_quote(p: &Path) -> String {
-    format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Missing,
+    File,
+    Dir,
 }
 
-fn open_tmp_local(p: &Path) -> io::Result<std::fs::File> {
+pub trait RemoteFs {
+    fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Write>, FsErr>;
+    fn open_trunc(&self, p: &Path) -> Result<Box<dyn Write>, FsErr>;
+    fn open_read(&self, p: &Path) -> Result<Box<dyn Read>, FsErr>;
+    fn rename(&self, from: &Path, to: &Path) -> Result<(), String>;
+    fn unlink(&self, p: &Path) -> Result<(), String>;
+    fn kind(&self, p: &Path) -> Kind;
+}
+
+struct Ops<'a> {
+    create_tmp: &'a dyn Fn(&Path, u32) -> Result<Box<dyn Write>, FsErr>,
+    open_trunc: &'a dyn Fn(&Path) -> Result<Box<dyn Write>, FsErr>,
+    open_read: &'a dyn Fn(&Path) -> Result<Box<dyn Read>, FsErr>,
+    rename: &'a dyn Fn(&Path, &Path) -> Result<(), String>,
+    unlink: &'a dyn Fn(&Path) -> Result<(), String>,
+}
+
+fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Read) -> Result<Written, String> {
+    if kind == Kind::Dir {
+        return Err(ERR_DIR.into());
+    }
+    let exists = kind == Kind::File;
+    let tmp = tmp_name(target);
+    let mut dst = match (ops.create_tmp)(&tmp, if exists { 0o600 } else { 0o644 }) {
+        Ok(d) => d,
+        Err(e) if e.denied => {
+            let mut d = (ops.open_trunc)(target).map_err(|e| e.msg)?;
+            io::copy(src, &mut d).and_then(|_| d.flush()).map_err(|e| e.to_string())?;
+            return Ok(Written { direct: true, warning: None });
+        }
+        Err(e) => return Err(e.msg),
+    };
+    let copied = io::copy(src, &mut dst).and_then(|_| dst.flush());
+    drop(dst);
+    if let Err(e) = copied {
+        (ops.unlink)(&tmp).ok();
+        return Err(e.to_string());
+    }
+    if !exists {
+        if let Err(e) = (ops.rename)(&tmp, target) {
+            (ops.unlink)(&tmp).ok();
+            return Err(e);
+        }
+        return Ok(Written::default());
+    }
+    let mut from = match (ops.open_read)(&tmp) {
+        Ok(f) => f,
+        Err(e) => {
+            (ops.unlink)(&tmp).ok();
+            return Err(e.msg);
+        }
+    };
+    let mut to = match (ops.open_trunc)(target) {
+        Ok(f) => f,
+        Err(e) => {
+            drop(from);
+            (ops.unlink)(&tmp).ok();
+            return Err(format!("{ERR_OPEN}\t{}", e.msg));
+        }
+    };
+    let res = io::copy(&mut from, &mut to).and_then(|_| to.flush());
+    drop(to);
+    drop(from);
+    if let Err(e) = res {
+        return Err(format!("{ERR_PARTIAL}\t{}\t{e}", tmp.display()));
+    }
+    let warning = (ops.unlink)(&tmp).err().map(|e| format!("{}: {e}", tmp.display()));
+    Ok(Written { direct: false, warning })
+}
+
+pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Read) -> Result<Written, String> {
+    let ops = Ops {
+        create_tmp: &|p, m| fs.create_tmp(p, m),
+        open_trunc: &|p| fs.open_trunc(p),
+        open_read: &|p| fs.open_read(p),
+        rename: &|a, b| fs.rename(a, b),
+        unlink: &|p| fs.unlink(p),
+    };
+    write_with(&ops, fs.kind(target), target, src)
+}
+
+fn local_kind(target: &Path) -> Kind {
+    if std::fs::symlink_metadata(target).is_err() {
+        return Kind::Missing;
+    }
+    match std::fs::metadata(target) {
+        Ok(m) if m.is_dir() => Kind::Dir,
+        _ => Kind::File,
+    }
+}
+
+fn open_tmp_local(p: &Path, mode: u32) -> io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, if mode == 0o644 { 0o666 } else { mode });
+    #[cfg(not(unix))]
+    let _ = mode;
     o.open(p)
 }
 
@@ -45,123 +160,24 @@ pub fn write_local(target: &Path, src: &mut dyn Read) -> Result<Written, String>
 pub fn write_local_with(
     target: &Path,
     src: &mut dyn Read,
-    make_tmp: &dyn Fn(&Path) -> io::Result<std::fs::File>,
+    make_tmp: &dyn Fn(&Path, u32) -> io::Result<std::fs::File>,
 ) -> Result<Written, String> {
-    let exists = std::fs::symlink_metadata(target).is_ok();
-    let meta = std::fs::metadata(target);
-    if let Ok(m) = &meta {
-        if m.is_dir() {
-            return Err(ERR_DIR.into());
-        }
-    }
-    if exists && meta.is_err() {
-        return direct_local(target, src);
-    }
-    let tmp = tmp_name(target);
-    let mut tf = match make_tmp(&tmp) {
-        Ok(f) => f,
-        Err(e) => {
-            if exists {
-                return direct_local(target, src);
-            }
-            return Err(e.to_string());
-        }
+    let ops = Ops {
+        create_tmp: &|p, m| make_tmp(p, m).map(|f| Box::new(f) as Box<dyn Write>).map_err(FsErr::from),
+        open_trunc: &|p| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(p)
+                .map(|f| Box::new(f) as Box<dyn Write>)
+                .map_err(FsErr::from)
+        },
+        open_read: &|p| std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>).map_err(FsErr::from),
+        rename: &|a, b| std::fs::rename(a, b).map_err(|e| e.to_string()),
+        unlink: &|p| std::fs::remove_file(p).map_err(|e| e.to_string()),
     };
-    let copied = io::copy(src, &mut tf).and_then(|_| tf.sync_all());
-    drop(tf);
-    if let Err(e) = copied {
-        std::fs::remove_file(&tmp).ok();
-        return Err(e.to_string());
-    }
-    if !exists {
-        if let Err(e) = std::fs::rename(&tmp, target) {
-            std::fs::remove_file(&tmp).ok();
-            return Err(e.to_string());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o644)).ok();
-        }
-        return Ok(Written::Normal);
-    }
-    let res = (|| -> io::Result<()> {
-        let mut from = std::fs::File::open(&tmp)?;
-        let mut to = std::fs::OpenOptions::new().write(true).truncate(true).open(target)?;
-        io::copy(&mut from, &mut to)?;
-        to.sync_all()
-    })();
-    std::fs::remove_file(&tmp).ok();
-    res.map(|_| Written::Normal).map_err(|e| format!("{ERR_PARTIAL}\t{e}"))
-}
-
-fn direct_local(target: &Path, src: &mut dyn Read) -> Result<Written, String> {
-    let mut f = std::fs::File::create(target).map_err(|e| e.to_string())?;
-    io::copy(src, &mut f).map_err(|e| format!("{ERR_PARTIAL}\t{e}"))?;
-    Ok(Written::Direct)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    Missing,
-    File,
-    Dir,
-}
-
-pub trait RemoteFs {
-    fn create_tmp(&self, p: &Path) -> Result<Box<dyn Write>, String>;
-    fn create_plain(&self, p: &Path) -> Result<Box<dyn Write>, String>;
-    fn rename(&self, from: &Path, to: &Path) -> Result<(), String>;
-    fn unlink(&self, p: &Path) -> Result<(), String>;
-    fn kind(&self, p: &Path) -> Kind;
-    fn set_mode(&self, p: &Path, mode: u32);
-    fn exec(&self, cmd: &str) -> Result<i32, String>;
-}
-
-pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Read) -> Result<Written, String> {
-    let kind = fs.kind(target);
-    if kind == Kind::Dir {
-        return Err(ERR_DIR.into());
-    }
-    let tmp = tmp_name(target);
-    let mut dst = match fs.create_tmp(&tmp) {
-        Ok(d) => d,
-        Err(e) => {
-            if kind == Kind::File {
-                let mut d = fs.create_plain(target)?;
-                io::copy(src, &mut d).map_err(|e| format!("{ERR_PARTIAL}\t{e}"))?;
-                d.flush().map_err(|e| e.to_string())?;
-                return Ok(Written::Direct);
-            }
-            return Err(e);
-        }
-    };
-    let copied = io::copy(src, &mut dst).and_then(|_| dst.flush());
-    drop(dst);
-    if let Err(e) = copied {
-        fs.unlink(&tmp).ok();
-        return Err(e.to_string());
-    }
-    if kind == Kind::Missing {
-        if let Err(e) = fs.rename(&tmp, target) {
-            fs.unlink(&tmp).ok();
-            return Err(e);
-        }
-        fs.set_mode(target, 0o644);
-        return Ok(Written::Normal);
-    }
-    let cmd = format!("cat -- {} > {} && rm -f -- {}", shell_quote(&tmp), shell_quote(target), shell_quote(&tmp));
-    match fs.exec(&cmd) {
-        Ok(0) => Ok(Written::Normal),
-        Ok(code) => {
-            fs.unlink(&tmp).ok();
-            Err(format!("{ERR_PARTIAL}\texit {code}"))
-        }
-        Err(e) => {
-            fs.unlink(&tmp).ok();
-            Err(format!("{ERR_NO_EXEC}\t{e}"))
-        }
-    }
+    write_with(&ops, local_kind(target), target, src)
 }
 
 #[cfg(test)]
@@ -195,7 +211,7 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains(".nimbus-") && n.ends_with(".part") && n.starts_with('.'))
+            .filter(|n| n.starts_with('.') && n.contains(".nimbus-") && n.ends_with(".part"))
             .collect()
     }
 
@@ -206,42 +222,44 @@ mod tests {
         assert!(s.starts_with(".report.txt.nimbus-") && s.ends_with(".part"));
         assert_ne!(n, tmp_name(Path::new("/d/report.txt")));
         let long = "я".repeat(200);
-        let n = tmp_name(&Path::new("/d").join(&long));
-        assert!(n.file_name().unwrap().len() <= 255);
+        assert!(tmp_name(&Path::new("/d").join(&long)).file_name().unwrap().len() <= 255);
         let ascii = "a".repeat(255);
         assert!(tmp_name(&Path::new("/d").join(&ascii)).file_name().unwrap().len() <= 255);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn quoting_escapes_single_quotes() {
-        assert_eq!(shell_quote(Path::new("/a b/it's")), r#"'/a b/it'\''s'"#);
-    }
-
-    #[test]
-    fn local_new_file_gets_default_mode_and_no_temp() {
+    fn local_new_file_follows_umask_like_file_create() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tmpdir("new");
+        let probe = d.join("probe");
+        std::fs::File::create(&probe).unwrap();
+        let expected = std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777;
         let t = d.join("fresh.txt");
-        assert_eq!(write_local(&t, &mut &b"abc"[..]).unwrap(), Written::Normal);
+        assert_eq!(write_local(&t, &mut &b"abc"[..]).unwrap(), Written::default());
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "abc");
+        assert_eq!(std::fs::metadata(&t).unwrap().permissions().mode() & 0o777, expected);
         assert!(leftovers(&d).is_empty());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&t).unwrap().permissions().mode() & 0o777, 0o644);
-        }
         std::fs::remove_dir_all(&d).ok();
     }
 
     #[cfg(unix)]
     #[test]
-    fn local_existing_file_is_rewritten_in_place() {
+    fn local_existing_file_keeps_inode_mode_owner() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let d = tmpdir("inplace");
         let t = d.join("run.sh");
         std::fs::write(&t, "old content").unwrap();
         std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o750)).unwrap();
         let before = std::fs::metadata(&t).unwrap();
-        write_local(&t, &mut &b"new"[..]).unwrap();
+        let seen_mode = RefCell::new(0u32);
+        let make = |p: &Path, m: u32| {
+            *seen_mode.borrow_mut() = m;
+            open_tmp_local(p, m)
+        };
+        let w = write_local_with(&t, &mut &b"new"[..], &make).unwrap();
+        assert_eq!(w, Written::default());
+        assert_eq!(*seen_mode.borrow(), 0o600);
         let after = std::fs::metadata(&t).unwrap();
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "new");
         assert_eq!((before.ino(), before.mode(), before.uid(), before.gid()), (after.ino(), after.mode(), after.uid(), after.gid()));
@@ -260,6 +278,20 @@ mod tests {
         write_local(&link, &mut &b"new"[..]).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_dangling_symlink_is_treated_as_existing() {
+        let d = tmpdir("dangling");
+        let real = d.join("later.txt");
+        let link = d.join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_local(&link, &mut &b"new"[..]).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        assert!(leftovers(&d).is_empty());
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -299,34 +331,71 @@ mod tests {
     }
 
     #[test]
-    fn local_without_temp_permission_falls_back_to_direct_write() {
+    fn local_denied_temp_falls_back_to_direct_write_but_other_errors_do_not() {
         let d = tmpdir("deny");
         let t = d.join("report.txt");
         std::fs::write(&t, "old").unwrap();
-        let deny = |_: &Path| -> io::Result<std::fs::File> { Err(io::Error::from(io::ErrorKind::PermissionDenied)) };
-        assert_eq!(write_local_with(&t, &mut &b"new"[..], &deny).unwrap(), Written::Direct);
+        let deny = |_: &Path, _: u32| -> io::Result<std::fs::File> { Err(io::Error::from(io::ErrorKind::PermissionDenied)) };
+        let w = write_local_with(&t, &mut &b"new"[..], &deny).unwrap();
+        assert!(w.direct);
+        assert_eq!(std::fs::read_to_string(&t).unwrap(), "new");
+        let quota = |_: &Path, _: u32| -> io::Result<std::fs::File> { Err(io::Error::new(io::ErrorKind::Other, "quota exceeded")) };
+        assert!(write_local_with(&t, &mut &b"third"[..], &quota).is_err());
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "new");
         let missing = d.join("none.txt");
-        assert!(write_local_with(&missing, &mut &b"x"[..], &deny).is_err());
+        assert!(write_local_with(&missing, &mut &b"x"[..], &quota).is_err());
         assert!(!missing.exists());
         std::fs::remove_dir_all(&d).ok();
     }
 
-    #[derive(Default)]
-    struct Mem {
-        files: Rc<RefCell<HashMap<PathBuf, Vec<u8>>>>,
-        dirs: HashSet<PathBuf>,
-        modes: RefCell<HashMap<PathBuf, u32>>,
-        deny_tmp: bool,
-        exec_result: Option<Result<i32, String>>,
-        cmds: RefCell<Vec<String>>,
+    #[cfg(unix)]
+    #[test]
+    fn local_unopenable_target_leaves_it_and_removes_temp() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("noopen");
+        let t = d.join("ro.txt");
+        std::fs::write(&t, "old").unwrap();
+        std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let is_root = std::fs::OpenOptions::new().write(true).open(&t).is_ok();
+        if !is_root {
+            let e = write_local(&t, &mut &b"new"[..]).unwrap_err();
+            assert!(e.starts_with(ERR_OPEN));
+            assert_eq!(std::fs::read_to_string(&t).unwrap(), "old");
+            assert!(leftovers(&d).is_empty());
+        }
+        std::fs::remove_dir_all(&d).ok();
     }
 
-    struct MemFile(Rc<RefCell<HashMap<PathBuf, Vec<u8>>>>, PathBuf);
+    type Files = Rc<RefCell<HashMap<PathBuf, Vec<u8>>>>;
+
+    #[derive(Default)]
+    struct Mem {
+        files: Files,
+        dirs: HashSet<PathBuf>,
+        tmp_modes: RefCell<Vec<u32>>,
+        tmp_err: Option<FsErr>,
+        open_target_err: Option<FsErr>,
+        write_target_fail_after: Option<usize>,
+        unlink_tmp_fails: bool,
+    }
+
+    struct MemFile {
+        files: Files,
+        path: PathBuf,
+        budget: Option<usize>,
+    }
     impl Write for MemFile {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            self.0.borrow_mut().get_mut(&self.1).unwrap().extend_from_slice(b);
-            Ok(b.len())
+            let n = match self.budget {
+                Some(0) => return Err(io::Error::new(io::ErrorKind::BrokenPipe, "dropped")),
+                Some(k) => b.len().min(k),
+                None => b.len(),
+            };
+            if let Some(k) = self.budget.as_mut() {
+                *k -= n;
+            }
+            self.files.borrow_mut().get_mut(&self.path).unwrap().extend_from_slice(&b[..n]);
+            Ok(n)
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
@@ -334,20 +403,27 @@ mod tests {
     }
 
     impl RemoteFs for Mem {
-        fn create_tmp(&self, p: &Path) -> Result<Box<dyn Write>, String> {
-            if self.deny_tmp {
-                return Err("denied".into());
+        fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Write>, FsErr> {
+            if let Some(e) = &self.tmp_err {
+                return Err(e.clone());
             }
             if self.files.borrow().contains_key(p) {
-                return Err("exists".into());
+                return Err(FsErr::other("exists"));
+            }
+            self.tmp_modes.borrow_mut().push(mode);
+            self.files.borrow_mut().insert(p.to_path_buf(), Vec::new());
+            Ok(Box::new(MemFile { files: self.files.clone(), path: p.to_path_buf(), budget: None }))
+        }
+        fn open_trunc(&self, p: &Path) -> Result<Box<dyn Write>, FsErr> {
+            if let Some(e) = &self.open_target_err {
+                return Err(e.clone());
             }
             self.files.borrow_mut().insert(p.to_path_buf(), Vec::new());
-            self.modes.borrow_mut().insert(p.to_path_buf(), 0o600);
-            Ok(Box::new(MemFile(self.files.clone(), p.to_path_buf())))
+            Ok(Box::new(MemFile { files: self.files.clone(), path: p.to_path_buf(), budget: self.write_target_fail_after }))
         }
-        fn create_plain(&self, p: &Path) -> Result<Box<dyn Write>, String> {
-            self.files.borrow_mut().insert(p.to_path_buf(), Vec::new());
-            Ok(Box::new(MemFile(self.files.clone(), p.to_path_buf())))
+        fn open_read(&self, p: &Path) -> Result<Box<dyn Read>, FsErr> {
+            let v = self.files.borrow().get(p).cloned().ok_or_else(|| FsErr::other("missing"))?;
+            Ok(Box::new(io::Cursor::new(v)))
         }
         fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
             let mut f = self.files.borrow_mut();
@@ -356,13 +432,12 @@ mod tests {
             }
             let v = f.remove(from).ok_or("missing")?;
             f.insert(to.to_path_buf(), v);
-            let moved = self.modes.borrow_mut().remove(from);
-            if let Some(m) = moved {
-                self.modes.borrow_mut().insert(to.to_path_buf(), m);
-            }
             Ok(())
         }
         fn unlink(&self, p: &Path) -> Result<(), String> {
+            if self.unlink_tmp_fails && p.to_string_lossy().ends_with(".part") {
+                return Err("busy".into());
+            }
             self.files.borrow_mut().remove(p).map(|_| ()).ok_or_else(|| "missing".to_string())
         }
         fn kind(&self, p: &Path) -> Kind {
@@ -374,72 +449,65 @@ mod tests {
                 Kind::Missing
             }
         }
-        fn set_mode(&self, p: &Path, m: u32) {
-            self.modes.borrow_mut().insert(p.to_path_buf(), m);
-        }
-        fn exec(&self, cmd: &str) -> Result<i32, String> {
-            self.cmds.borrow_mut().push(cmd.to_string());
-            let r = self.exec_result.clone().unwrap_or(Ok(0));
-            if r == Ok(0) {
-                let parts: Vec<&str> = cmd.split('\'').collect();
-                let (tmp, target) = (PathBuf::from(parts[1]), PathBuf::from(parts[3]));
-                let mut f = self.files.borrow_mut();
-                let v = f.remove(&tmp).unwrap();
-                f.insert(target, v);
-            }
-            r
-        }
     }
 
     fn with_file(target: &str, content: &str) -> Mem {
         let m = Mem::default();
         m.files.borrow_mut().insert(PathBuf::from(target), content.as_bytes().to_vec());
-        m.modes.borrow_mut().insert(PathBuf::from(target), 0o755);
         m
     }
 
+    fn parts(m: &Mem) -> Vec<PathBuf> {
+        m.files.borrow().keys().filter(|k| k.to_string_lossy().ends_with(".part")).cloned().collect()
+    }
+
     #[test]
-    fn remote_new_file_is_renamed_and_gets_default_mode() {
+    fn remote_new_file_is_created_with_0644_and_renamed_without_chmod() {
         let m = Mem::default();
-        assert_eq!(write_remote(&m, Path::new("/r/fresh.txt"), &mut &b"x"[..]).unwrap(), Written::Normal);
+        assert_eq!(write_remote(&m, Path::new("/r/fresh.txt"), &mut &b"x"[..]).unwrap(), Written::default());
         assert_eq!(m.files.borrow()[Path::new("/r/fresh.txt")], b"x");
         assert_eq!(m.files.borrow().len(), 1);
-        assert_eq!(m.modes.borrow()[Path::new("/r/fresh.txt")], 0o644);
-        assert!(m.cmds.borrow().is_empty());
+        assert_eq!(*m.tmp_modes.borrow(), vec![0o644]);
     }
 
     #[test]
-    fn remote_existing_file_is_rewritten_in_place_through_exec() {
+    fn remote_existing_file_is_streamed_in_place_and_temp_removed() {
         let m = with_file("/r/a b.txt", "old");
-        let mut src = &b"new"[..];
-        assert_eq!(write_remote(&m, Path::new("/r/a b.txt"), &mut src).unwrap(), Written::Normal);
-        let cmds = m.cmds.borrow();
-        assert_eq!(cmds.len(), 1);
-        assert!(cmds[0].starts_with("cat -- '/r/.a b.txt.nimbus-"));
-        assert!(cmds[0].contains("' > '/r/a b.txt' && rm -f -- '"));
+        assert_eq!(write_remote(&m, Path::new("/r/a b.txt"), &mut &b"new"[..]).unwrap(), Written::default());
         assert_eq!(m.files.borrow()[Path::new("/r/a b.txt")], b"new");
         assert_eq!(m.files.borrow().len(), 1);
-        assert_eq!(m.modes.borrow()[Path::new("/r/a b.txt")], 0o755);
+        assert_eq!(*m.tmp_modes.borrow(), vec![0o600]);
     }
 
     #[test]
-    fn remote_exec_failure_reports_partial_and_removes_temp() {
+    fn remote_unopenable_target_reports_open_error_and_removes_temp() {
         let mut m = with_file("/r/a.txt", "old");
-        m.exec_result = Some(Ok(1));
+        m.open_target_err = Some(FsErr::other("permission denied"));
         let e = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap_err();
-        assert!(e.starts_with(ERR_PARTIAL));
+        assert!(e.starts_with("INPLACE_OPEN\t"));
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
-        assert_eq!(m.files.borrow().len(), 1);
+        assert!(parts(&m).is_empty());
     }
 
     #[test]
-    fn remote_missing_exec_keeps_original_and_removes_temp() {
+    fn remote_failure_after_truncate_keeps_full_temp_copy() {
         let mut m = with_file("/r/a.txt", "old");
-        m.exec_result = Some(Err("no channel".into()));
-        let e = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap_err();
-        assert!(e.starts_with(ERR_NO_EXEC));
-        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
-        assert_eq!(m.files.borrow().len(), 1);
+        m.write_target_fail_after = Some(2);
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new data"[..]).unwrap_err();
+        let kept = parts(&m);
+        assert_eq!(kept.len(), 1);
+        assert!(e.starts_with("INPLACE_PARTIAL\t"));
+        assert!(e.contains(&kept[0].display().to_string()));
+        assert_eq!(m.files.borrow()[&kept[0]], b"new data");
+    }
+
+    #[test]
+    fn remote_temp_removal_failure_is_only_a_warning() {
+        let mut m = with_file("/r/a.txt", "old");
+        m.unlink_tmp_fails = true;
+        let w = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap();
+        assert!(w.warning.is_some());
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
     }
 
     #[test]
@@ -461,13 +529,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_unwritable_directory_falls_back_to_direct_write() {
+    fn remote_denied_temp_writes_directly_but_quota_is_an_error() {
         let mut m = with_file("/r/a.txt", "old");
-        m.deny_tmp = true;
-        assert_eq!(write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap(), Written::Direct);
+        m.tmp_err = Some(FsErr { denied: true, msg: "permission denied".into() });
+        assert!(write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap().direct);
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
-        let mut m = Mem::default();
-        m.deny_tmp = true;
-        assert!(write_remote(&m, Path::new("/r/b.txt"), &mut &b"x"[..]).is_err());
+        let mut m = with_file("/r/a.txt", "old");
+        m.tmp_err = Some(FsErr::other("quota exceeded"));
+        assert!(write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).is_err());
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
     }
 }

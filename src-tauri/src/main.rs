@@ -399,8 +399,7 @@ async fn sftp_write_text(
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let sid = ssh::pool_key(&cfg);
-            let fs = ssh::SftpFs { sftp: &sftp, sess, sid: &sid };
+            let fs = ssh::SftpFs(&sftp);
             atomic::write_remote(&fs, Path::new(&path), &mut content.as_bytes()).map(|_| ())
         })
     })
@@ -413,13 +412,13 @@ async fn sftp_download(
     cfg: ServerCfg,
     remote: String,
     local: String,
-) -> Result<bool, String> {
+) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = sftp.open(Path::new(&remote)).map_err(|e| e.to_string())?;
-            atomic::write_local(Path::new(&local), &mut src).map(|w| w == atomic::Written::Direct)
+            atomic::write_local(Path::new(&local), &mut src)
         })
     })
     .await
@@ -431,15 +430,14 @@ async fn sftp_upload(
     cfg: ServerCfg,
     local: String,
     remote: String,
-) -> Result<bool, String> {
+) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = std::fs::File::open(&local).map_err(|e| e.to_string())?;
-            let sid = ssh::pool_key(&cfg);
-            let fs = ssh::SftpFs { sftp: &sftp, sess, sid: &sid };
-            atomic::write_remote(&fs, Path::new(&remote), &mut src).map(|w| w == atomic::Written::Direct)
+            let fs = ssh::SftpFs(&sftp);
+            atomic::write_remote(&fs, Path::new(&remote), &mut src)
         })
     })
     .await
@@ -468,7 +466,7 @@ fn upload_dir_rec(
     total: usize,
     done: &mut usize,
 ) -> Result<(), String> {
-    fs.sftp.mkdir(Path::new(remote), 0o755).ok();
+    fs.0.mkdir(Path::new(remote), 0o755).ok();
     for entry in std::fs::read_dir(local).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -543,8 +541,7 @@ async fn sftp_upload_dir(
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_local_files(Path::new(&local));
             let mut done = 0;
-            let sid = ssh::pool_key(&cfg);
-            let fs = ssh::SftpFs { sftp: &sftp, sess, sid: &sid };
+            let fs = ssh::SftpFs(&sftp);
             upload_dir_rec(&app, &fs, Path::new(&local), &remote, total, &mut done)?;
             Ok(done)
         })
@@ -778,11 +775,11 @@ fn term_close(state: State<'_, AppState>, termId: String) {
 
 #[tauri::command]
 fn disconnect_server(state: State<'_, AppState>, serverId: String, cfg: Option<ServerCfg>) {
+    ssh::set_current_key(&serverId, cfg.as_ref().map(ssh::conn_key));
     ssh::purge_server(&mut state.controls.lock().unwrap(), &serverId);
     ssh::purge_server(&mut state.owners.lock().unwrap(), &serverId);
     ssh::drop_detached(&serverId);
     ssh::clear_secret(&serverId);
-    ssh::set_current_key(&serverId, cfg.as_ref().map(ssh::conn_key));
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {

@@ -29,6 +29,7 @@ pub fn open(
     thread::spawn(move || {
         let b64 = base64::engine::general_purpose::STANDARD;
         let result: Result<(), String> = (|| {
+            ssh::ensure_current(&cfg)?;
             let sess = ssh::connect(&cfg)?;
             let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
             ch.request_pty("xterm-256color", None, Some((cols, rows, 0, 0)))

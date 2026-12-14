@@ -190,3 +190,8 @@ export const C = {
   yellow: "#d1a24d",
   red: "#c85c58",
 };
+
+export interface WriteInfo {
+  direct: boolean;
+  warning: string | null;
+}

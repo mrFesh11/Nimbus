@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { ExecOut, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
+import type { ExecOut, WriteInfo, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -54,9 +54,9 @@ export const ipc = {
   sftpWriteText: (cfg: ServerCfg, path: string, content: string) =>
     invoke<void>("sftp_write_text", { cfg, path, content }),
   sftpDownload: (cfg: ServerCfg, remote: string, local: string) =>
-    invoke<boolean>("sftp_download", { cfg, remote, local }),
+    invoke<WriteInfo>("sftp_download", { cfg, remote, local }),
   sftpUpload: (cfg: ServerCfg, local: string, remote: string) =>
-    invoke<boolean>("sftp_upload", { cfg, local, remote }),
+    invoke<WriteInfo>("sftp_upload", { cfg, local, remote }),
   sftpRename: (cfg: ServerCfg, from: string, to: string) =>
     invoke<void>("sftp_rename", { cfg, from, to }),
   sftpDelete: (cfg: ServerCfg, path: string, isDir: boolean) =>
