@@ -104,6 +104,7 @@ export interface Runtime {
     load: (number | null)[];
     ts: number[];
   };
+  stale?: boolean;
   latency?: number;
   error?: string;
 }

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
-import { metricsCmd, metricsQuality, parseMetrics } from "./metrics";
-import type { Runtime, ServerCfg, Settings, Snippet, Status, Tab, TabMode } from "./types";
+import { PollEngine, emptyRuntime } from "./pollState";
+import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
 import { Sidebar, Rail } from "./components/Sidebar";
 import { TabBar } from "./components/TabBar";
@@ -53,11 +53,6 @@ const DEFAULT_SNIPPETS: Snippet[] = [
   { id: "sn24", title: "Активные соединения (сводка)", cmd: "ss -s", tags: ["network", "monitoring"] },
 ];
 
-const emptyRuntime = (): Runtime => ({
-  status: "unknown",
-  hist: { cpu: [], ram: [], disk: [], net: [], load: [], ts: [] },
-});
-
 export default function App() {
   const [lang, setLangState] = useState<Lang>(loadLang);
   const setLang = useCallback((l: Lang) => {
@@ -91,7 +86,6 @@ function AppInner() {
   const [loaded, setLoaded] = useState(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const alertStateRef = useRef<Record<string, { cpu: boolean; ram: boolean; disk: boolean }>>({});
   const [secretPrompt, setSecretPrompt] = useState<(SecretReq & { serverId: string }) | null>(null);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<(HostKeyReq & { serverId: string }) | null>(null);
   const { toasts, toast } = useToasts();
@@ -156,7 +150,7 @@ function AppInner() {
       const st = { ...DEFAULT_SETTINGS, ...(cfg?.settings ?? {}) };
       setSettings(st);
       applyAccent(st.accent);
-      setRuntimes(Object.fromEntries(srv.map((s) => [s.id, emptyRuntime()])));
+      engine.init(srv);
       try {
         const st = JSON.parse(localStorage.getItem("sd-tabs") || "null");
         if (st?.tabs?.length) {
@@ -188,10 +182,6 @@ function AppInner() {
     if (loaded) localStorage.setItem("sd-tabs", JSON.stringify({ tabs, activeTabId }));
   }, [tabs, activeTabId, loaded]);
 
-  const setStatus = useCallback((id: string, status: Status, error?: string) => {
-    setRuntimes((r) => ({ ...r, [id]: { ...(r[id] ?? emptyRuntime()), status, error } }));
-  }, []);
-
   const handleAuthError = useCallback((server: ServerCfg, err: unknown): string | null => {
     const ev = parseAuthError(err);
     if (!ev) return null;
@@ -211,64 +201,24 @@ function AppInner() {
     return ev.kind === "password" ? "нужен пароль" : "нужна passphrase";
   }, []);
 
-  const pollInflight = useRef(new Set<string>());
+  const handleAuthRef = useRef(handleAuthError);
+  handleAuthRef.current = handleAuthError;
+  const engine = useMemo(
+    () =>
+      new PollEngine({
+        fetch: (s, cmd) => ipc.poll(s, cmd),
+        publish: setRuntimes,
+        settings: () => settingsRef.current,
+        notify: (title, body) => void notify(title, body),
+        friendly: (s, e) => handleAuthRef.current(s, e),
+      }),
+    [notify]
+  );
+
   const pollServer = useCallback(async (s: ServerCfg, withDocker?: boolean) => {
-    if (pollInflight.current.has(s.id)) return;
-    pollInflight.current.add(s.id);
-    const rt = runtimesRef.current[s.id] ?? emptyRuntime();
-    const prevStatus = rt.status;
-    const docker =
-      withDocker ?? tabsRef.current.some((t) => t.serverId === s.id && t.mode === "overview");
-    try {
-      if (rt.status !== "online") setStatus(s.id, "connecting");
-      const res = await ipc.poll(s, metricsCmd(!rt.metrics?.cpuSample, docker));
-      const m = parseMetrics(res.out, rt.metrics);
-      const cfgS = settingsRef.current;
-      if (prevStatus === "offline" && cfgS.notifyOffline) void notify(`🟢 ${s.name}`, "Сервер снова онлайн");
-      if (cfgS.notifyThresholds) {
-        const al = alertStateRef.current[s.id] ?? { cpu: false, ram: false, disk: false };
-        const check = (key: "cpu" | "ram" | "disk", val: number | null, thr: number, label: string) => {
-          if (val === null) return;
-          if (val >= thr && !al[key]) void notify(`⚠ ${s.name}`, `${label} ${Math.round(val)}% (порог ${thr}%)`);
-          al[key] = val >= thr;
-        };
-        check("cpu", m.cpu, cfgS.cpuThreshold, "CPU");
-        check("ram", m.ramPct, cfgS.ramThreshold, "RAM");
-        check("disk", m.diskPct, cfgS.diskThreshold, "Диск");
-        alertStateRef.current[s.id] = al;
-      }
-      setRuntimes((r) => {
-        const cur = r[s.id] ?? emptyRuntime();
-        const push = <T,>(arr: T[], v: T) => [...arr.slice(-59), v];
-        return {
-          ...r,
-          [s.id]: {
-            ...cur,
-            status: "online",
-            metrics: m,
-            quality: metricsQuality(m),
-            latency: res.ms,
-            error: undefined,
-            hist: {
-              cpu: push(cur.hist.cpu, m.cpu),
-              ram: push(cur.hist.ram, m.ramPct),
-              disk: push(cur.hist.disk, m.diskPct),
-              net: push(cur.hist.net, m.rxRate),
-              load: push(cur.hist.load, m.load1),
-              ts: push(cur.hist.ts, m.ts),
-            },
-          },
-        };
-      });
-    } catch (e) {
-      const friendly = handleAuthError(s, e);
-      if (prevStatus === "online" && settingsRef.current.notifyOffline)
-        void notify(`🔴 ${s.name}`, friendly ?? "Сервер недоступен");
-      setStatus(s.id, "offline", friendly ?? String(e));
-    } finally {
-      pollInflight.current.delete(s.id);
-    }
-  }, [setStatus, handleAuthError, notify]);
+    const docker = withDocker ?? tabsRef.current.some((t) => t.serverId === s.id && t.mode === "overview");
+    await engine.poll(s, docker);
+  }, [engine]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -276,6 +226,7 @@ function AppInner() {
     let n = 0;
     const cycle = (force = false) => {
       if (stop || (document.visibilityState === "hidden" && !force)) return;
+      engine.beginCycle(Date.now(), settingsRef.current.pollIntervalSec);
       n++;
       serversRef.current.forEach((s) => {
         const st = runtimesRef.current[s.id]?.status ?? "unknown";
@@ -294,7 +245,7 @@ function AppInner() {
       clearInterval(iv);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [loaded, pollServer, settings.pollIntervalSec]);
+  }, [loaded, pollServer, engine, settings.pollIntervalSec]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
@@ -333,18 +284,18 @@ function AppInner() {
       if (i >= 0) return ss.map((s) => (s.id === cfg.id ? cfg : s));
       return [...ss, cfg];
     });
-    setRuntimes((r) => (r[cfg.id] ? r : { ...r, [cfg.id]: emptyRuntime() }));
+    engine.save(cfg);
     setServerModal(null);
-    ipc.disconnect(cfg.id).catch(() => {});
-    setTimeout(() => void pollServer(cfg), 100);
-  }, [pollServer]);
+    void ipc.disconnect(cfg.id).catch(() => {}).then(() => pollServer(cfg));
+  }, [pollServer, engine]);
 
   const deleteServer = useCallback((id: string) => {
     setServers((ss) => ss.filter((s) => s.id !== id));
     setTabs((ts) => ts.filter((t) => t.serverId !== id));
+    engine.remove(id);
     setServerModal(null);
     ipc.disconnect(id).catch(() => {});
-  }, []);
+  }, [engine]);
 
   const submitSecret = useCallback(async (value: string, remember: boolean) => {
     const p = secretPromptRef.current;
@@ -375,11 +326,7 @@ function AppInner() {
     setServers((ss) => {
       const seen = new Set(ss.map((s) => `${s.host}:${s.port}`));
       const fresh = incoming.filter((s) => !seen.has(`${s.host}:${s.port}`));
-      setRuntimes((r) => {
-        const next = { ...r };
-        fresh.forEach((s) => (next[s.id] = emptyRuntime()));
-        return next;
-      });
+      fresh.forEach((s) => engine.save(s));
       if (fresh.length) toast(`Импортировано серверов: ${fresh.length}`);
       return [...ss, ...fresh];
     });
