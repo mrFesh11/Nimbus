@@ -218,7 +218,7 @@ function AppInner() {
       withDocker ?? tabsRef.current.some((t) => t.serverId === s.id && t.mode === "overview");
     try {
       if (rt.status !== "online") setStatus(s.id, "connecting");
-      const res = await ipc.exec(s, metricsCmd(!rt.metrics?.cpuSample, docker));
+      const res = await ipc.poll(s, metricsCmd(!rt.metrics?.cpuSample, docker));
       const m = parseMetrics(res.out, rt.metrics);
       const cfgS = settingsRef.current;
       if (prevStatus === "offline" && cfgS.notifyOffline) void notify(`🟢 ${s.name}`, "Сервер снова онлайн");

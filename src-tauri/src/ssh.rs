@@ -19,13 +19,17 @@ pub fn conn_log(msg: &str) {
     let Some(path) = CONN_LOG.get() else { return };
     let _g = CONN_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if std::fs::metadata(path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::rename(path, path.with_extension("log.1"));
     }
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    if let Ok(mut f) = opts.open(path) {
         let _ = writeln!(f, "{ts} {msg}");
     }
 }
@@ -461,29 +465,41 @@ pub fn connect(cfg: &ServerCfg) -> Result<Session, String> {
     )
 }
 
-pub fn exec(sess: &Session, cmd: &str) -> Result<ExecOut, String> {
+pub const WAIT_SHORT: Duration = Duration::from_secs(25);
+pub const WAIT_LONG: Duration = Duration::from_secs(300);
+
+fn read_until_eof(r: &mut impl Read, buf: &mut Vec<u8>, start: Instant, max_wait: Duration) -> Result<(), String> {
+    let mut chunk = [0u8; 16384];
+    loop {
+        match r.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                if start.elapsed() >= max_wait {
+                    return Err(format!("команда не ответила за {} с — результат неизвестен", max_wait.as_secs()));
+                }
+            }
+            Err(e) => return Err(format!("соединение прервано — результат команды неизвестен: {e}")),
+        }
+    }
+}
+
+pub fn exec(sess: &Session, cmd: &str, max_wait: Duration) -> Result<ExecOut, String> {
     let start = Instant::now();
     let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
     ch.exec(cmd).map_err(|e| e.to_string())?;
-    let mut out = String::new();
-    let read_ok = ch.read_to_string(&mut out).is_ok();
-    let mut err = String::new();
-    if read_ok {
-        ch.stderr().read_to_string(&mut err).ok();
-        ch.wait_close().ok();
-    }
-    let code = if read_ok { ch.exit_status().unwrap_or(-1) } else { -1 };
+    let mut out = Vec::new();
+    read_until_eof(&mut ch, &mut out, start, max_wait)?;
+    let mut err = Vec::new();
+    read_until_eof(&mut ch.stderr(), &mut err, start, max_wait)?;
+    ch.wait_close().ok();
+    let code = ch.exit_status().unwrap_or(-1);
+    let mut out = String::from_utf8_lossy(&out).into_owned();
     if !err.is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str(&err);
-    }
-    if !read_ok {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str("соединение прервано — результат команды неизвестен");
+        out.push_str(&String::from_utf8_lossy(&err));
     }
     Ok(ExecOut {
         code,
@@ -712,7 +728,7 @@ pub fn owners_for(
         }
     }
     let mut map = HashMap::new();
-    if let Ok(res) = exec(sess, "getent passwd 2>/dev/null | cut -d: -f1,3") {
+    if let Ok(res) = exec(sess, "getent passwd 2>/dev/null | cut -d: -f1,3", WAIT_SHORT) {
         for line in res.out.lines() {
             if let Some((name, uid)) = line.split_once(':') {
                 if let Ok(uid) = uid.trim().parse::<u32>() {

@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useCallback, useContext } from "react";
 
 export type Lang = "ru" | "en";
 
@@ -442,7 +442,7 @@ export const LangContext = createContext<{ lang: Lang; setLang: (l: Lang) => voi
 
 export function useT() {
   const { lang } = useContext(LangContext);
-  return (s: string) => (lang === "ru" ? s : RU_EN[s] ?? s);
+  return useCallback((s: string) => (lang === "ru" ? s : RU_EN[s] ?? s), [lang]);
 }
 
 export function useLang() {

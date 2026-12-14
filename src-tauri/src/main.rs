@@ -76,13 +76,23 @@ fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
+async fn ssh_poll(
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    cmd: String,
+) -> Result<ExecOut, String> {
+    let controls = state.controls.clone();
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Safe, |s| ssh::exec(s, &cmd, ssh::WAIT_SHORT))).await
+}
+
+#[tauri::command]
 async fn ssh_exec(
     state: State<'_, AppState>,
     cfg: ServerCfg,
     cmd: String,
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -172,6 +182,7 @@ async fn list_services(
             let res = ssh::exec(
                 s,
                 "systemctl list-units --type=service --all --no-legend --no-pager --plain 2>/dev/null",
+                ssh::WAIT_SHORT,
             )?;
             Ok(res
                 .out
@@ -210,7 +221,7 @@ async fn systemd_action(
     let flags = if action == "status" { " --no-pager -l" } else { "" };
     let cmd = format!("systemctl {action} {quoted}{flags} 2>&1");
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -231,7 +242,7 @@ async fn docker_action(
         format!("docker {action} {quoted} 2>&1")
     };
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -250,7 +261,7 @@ async fn test_connection(cfg: ServerCfg) -> Result<u64, String> {
         let start = std::time::Instant::now();
         ssh::conn_log(&format!("test {}:{} start", cfg.host, cfg.port));
         let sess = ssh::connect(&cfg)?;
-        ssh::exec(&sess, "true")?;
+        ssh::exec(&sess, "true", ssh::WAIT_SHORT)?;
         ssh::conn_log(&format!("test {}:{} ok", cfg.host, cfg.port));
         Ok(start.elapsed().as_millis() as u64)
     })
@@ -565,7 +576,7 @@ async fn sftp_delete(
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             if is_dir {
                 let quoted = format!("'{}'", path.replace('\'', r"'\''"));
-                let res = ssh::exec(sess, &format!("rm -rf -- {quoted}"))?;
+                let res = ssh::exec(sess, &format!("rm -rf -- {quoted}"), ssh::WAIT_LONG)?;
                 if res.code != 0 {
                     return Err(res.out);
                 }
@@ -801,6 +812,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ssh_exec,
+            ssh_poll,
             ssh_exec_pty,
             docker_action,
             systemd_action,
