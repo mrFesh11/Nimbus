@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import demo from "./demo.json";
+import { normalizeInput } from "./normalize";
 import { buildReport, sanitize } from "./report";
 import { classifyError, evaluate } from "./rules";
 import type { DemoData, Observation } from "./types";
 
-const data = demo as unknown as DemoData;
+const data = normalizeInput(demo);
 const snap = data.snapshots[0];
 const node = data.nodes.find((n) => n.id === "node-d")!;
 

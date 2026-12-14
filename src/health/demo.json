@@ -84,6 +84,16 @@
    }
   }
  ],
+ "probeSets": [
+  {
+   "id": "Globalping",
+   "label": "Globalping"
+  },
+  {
+   "id": "Check-Host",
+   "label": "Check-Host"
+  }
+ ],
  "snapshots": [
   {
    "id": "s1",

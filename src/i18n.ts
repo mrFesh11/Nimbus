@@ -3,6 +3,8 @@ import { createContext, useContext } from "react";
 export type Lang = "ru" | "en";
 
 const RU_EN: Record<string, string> = {
+  "Почему панель не видит узел, если внешние пробы сейчас доступны?": "Why does the panel not see the node if the external probes are currently reachable?",
+  "отчёт устарел": "report is stale",
   "образ не стандартного вида": "image name in a non-standard form",
   "Адрес узла в инвентаре Ops совпадает с адресом, по которому доступен SSH.": "The node address in the Ops inventory matches the address SSH works with.",
   ",": ".",

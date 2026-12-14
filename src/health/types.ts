@@ -57,6 +57,7 @@ export interface DemoData {
   project: string;
   timezoneNote: string;
   nodes: NodeInfo[];
+  probeSets: { id: string; label: string }[];
   snapshots: Snapshot[];
 }
 

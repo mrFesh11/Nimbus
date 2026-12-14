@@ -27,10 +27,10 @@ export function buildReport(input: ReportInput, tr: Tr = fill): string {
   const active = mine.filter((i) => i.kind === "incident");
   const from = input.intervalFrom ?? mine.map((i) => i.openedAt).sort()[0] ?? now;
   const lines: string[] = [];
-  lines.push(`# ${tr("Разбор инцидента: {name}", { name: node.name })}`);
+  lines.push(`# ${tr("Разбор инцидента: {name}", { name: tr(node.name) })}`);
   lines.push("");
   lines.push(`**${tr("Интервал")}:** ${fmtUtc(from)} — ${fmtUtc(now)}`);
-  lines.push(`**${tr("Узел")}:** ${node.name} (\`${node.id}\`), ${tr(node.role)}, ${node.site}`);
+  lines.push(`**${tr("Узел")}:** ${tr(node.name)} (\`${node.id}\`), ${tr(node.role)}, ${node.site}`);
   lines.push("");
   lines.push(`## ${tr("Факты по источникам")}`);
   lines.push("");
@@ -46,7 +46,10 @@ export function buildReport(input: ReportInput, tr: Tr = fill): string {
   lines.push("");
   lines.push(`## ${tr("Что нашли правила")}`);
   lines.push("");
-  if (mine.length === 0) lines.push(tr("Отклонений не обнаружено."));
+  if (mine.length === 0) {
+    lines.push(tr("Отклонений не обнаружено."));
+    lines.push("");
+  }
   for (const i of mine) {
     const state = i.state === "open" ? "открыт" : i.state === "resolved" ? "закрыт" : "данные устарели";
     lines.push(`### ${i.title} (${tr(state)})`);

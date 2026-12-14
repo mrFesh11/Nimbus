@@ -10,6 +10,7 @@ import type {
   SourceView,
   TimelineEntry,
 } from "./types";
+import { IMAGE_RE } from "./normalize";
 
 export type Tr = (template: string, vars?: Record<string, string | number>) => string;
 
@@ -48,10 +49,11 @@ function isoOf(v: unknown): string | undefined {
   return typeof v === "string" && !Number.isNaN(ms(v)) ? v : undefined;
 }
 
-export type ErrorClass = "timeout" | "refused" | "tls" | "dns" | "auth" | "unreachable" | "other";
+export type ErrorClass = "stale" | "timeout" | "refused" | "tls" | "dns" | "auth" | "unreachable" | "other";
 
 export function classifyError(raw: string | undefined): ErrorClass {
   const e = (raw ?? "").toLowerCase();
+  if (/stale/.test(e)) return "stale";
   if (/time(?:d)?[\s-]?out|etimedout|deadline/.test(e)) return "timeout";
   if (/refused|econnrefused/.test(e)) return "refused";
   if (/tls|ssl|certificate|handshake/.test(e)) return "tls";
@@ -62,6 +64,7 @@ export function classifyError(raw: string | undefined): ErrorClass {
 }
 
 const ERROR_PHRASE: Record<ErrorClass, string> = {
+  stale: "отчёт устарел",
   timeout: "тайм-аут",
   refused: "соединение отклонено",
   tls: "ошибка TLS",
@@ -75,7 +78,6 @@ export function errorPhrase(raw: string | undefined, tr: Tr = fill): string {
   return tr(ERROR_PHRASE[classifyError(raw)]);
 }
 
-const IMAGE_RE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*:[0-9][A-Za-z0-9._-]{0,19}$/;
 
 function safeImage(v: unknown, tr: Tr): string | undefined {
   return typeof v === "string" ? (IMAGE_RE.test(v) ? v : tr("образ не стандартного вида")) : undefined;
@@ -106,7 +108,13 @@ export interface Cycle {
   fresh: boolean;
 }
 
-function toCycle(g: Observation[], now: string): Cycle {
+function toCycle(raw: Observation[], now: string): Cycle {
+  const byPoint = new Map<string, Observation>();
+  for (const o of raw) {
+    const cur = byPoint.get(o.point);
+    if (!cur || ms(o.measuredAt) >= ms(cur.measuredAt)) byPoint.set(o.point, o);
+  }
+  const g = [...byPoint.values()];
   const failed = g.filter((o) => o.status === "fail" || o.status === "partial").map((o) => o.point);
   const unknown = g.filter((o) => o.status === "unknown").map((o) => o.point);
   const okCount = g.filter((o) => o.status === "ok").length;
@@ -449,7 +457,10 @@ function ruleR2(node: NodeInfo, obs: Observation[], stats: ProbeStats[], now: st
             ? tr("Панель не видит узел, внешние пробы частичны.")
             : tr("Панель не видит узел, внешние пробы сейчас без отказов."),
         facts: anyStale ? [...facts, tr("Потеря данных не считается восстановлением.")] : facts,
-        openQuestion: tr("Узел недоступен и для панели, и для части внешних точек: общая причина или две разные проблемы?"),
+        openQuestion:
+          freshProblem || anyStale
+            ? tr("Узел недоступен и для панели, и для части внешних точек: общая причина или две разные проблемы?")
+            : tr("Почему панель не видит узел, если внешние пробы сейчас доступны?"),
         nextStep: tr("Проверить связь панели с узлом и состояние ноды."),
         state: anyStale ? "stale-data" : "open",
       },
@@ -582,7 +593,7 @@ export function buildTimeline(nodeId: string, incidents: Incident[], tr: Tr = fi
       entries.push({ at: i.openedAt, nodeId, label: tr("Контейнер remnanode пересоздан"), tone: "muted" });
     }
   }
-  return entries.sort((a, b) => ms(a.at) - ms(b.at));
+  return entries.filter((e) => !Number.isNaN(ms(e.at))).sort((a, b) => ms(a.at) - ms(b.at));
 }
 
 export function worstSource(views: SourceView[]): SourceState {

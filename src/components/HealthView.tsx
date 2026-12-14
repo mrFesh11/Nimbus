@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { useLang, useT } from "../i18n";
 import demo from "../health/demo.json";
+import { normalizeInput } from "../health/normalize";
 import { buildReport } from "../health/report";
 import { buildTimeline, cyclesOf, evaluate, fmtAge, fmtUtc, isFresh, latest, makeTr, sourceViews, worstSource } from "../health/rules";
 import type { DemoData, Incident, NodeInfo, Observation, ProbeStats, SourceKind, SourceState, SourceView } from "../health/types";
 import type { ToastFn } from "./Toasts";
 
-const DATA = demo as unknown as DemoData;
+const DATA: DemoData = normalizeInput(demo);
 const DEFAULT_NODE = "node-d";
 
 const STATE_COLOR: Record<SourceState, string> = {
@@ -105,8 +106,8 @@ function ProbeBlock({ obs, stats, nodeId, now }: { obs: Observation[]; stats: Pr
                 </span>
               )}
             </div>
-            {rows.map((o) => (
-              <div key={o.point} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5 }}>
+            {rows.map((o, i) => (
+              <div key={`${o.point}-${i}`} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5 }}>
                 <span className="dot" style={{ background: PT_COLOR[o.status] }} />
                 <span style={{ flex: 1, color: "var(--body)" }}>{o.point}</span>
                 <span className="mono" style={{ fontSize: 10.5, color: PT_COLOR[o.status] }}>
@@ -310,7 +311,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span className="dot" style={{ background: color }} />
-                  <span style={{ fontSize: 13.5, fontWeight: 600, flex: 1 }}>{n.name}</span>
+                  <span style={{ fontSize: 13.5, fontWeight: 600, flex: 1 }}>{t(n.name)}</span>
                   <span className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>{n.id}</span>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px 10px" }}>
@@ -323,7 +324,7 @@ export function HealthView({ toast }: { toast: ToastFn }) {
 
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontSize: 15, fontWeight: 600 }}>{node.name}</span>
+            <span style={{ fontSize: 15, fontWeight: 600 }}>{t(node.name)}</span>
             <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{t(node.role)} · {node.site}</span>
             <span style={{ flex: 1 }} />
             <div className="btn-accent" style={{ padding: "6px 14px" }} onClick={() => setReportOpen(true)}>{t("Отчёт")}</div>

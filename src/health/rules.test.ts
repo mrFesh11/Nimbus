@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import demo from "./demo.json";
-import { evaluate, makeTr, sourceView } from "./rules";
+import { normalizeInput } from "./normalize";
+import { cyclesOf, evaluate, makeTr, sourceView } from "./rules";
 import type { DemoData, NodeInfo, Observation, ProbeStats } from "./types";
 
-const data = demo as unknown as DemoData;
+const data = normalizeInput(demo);
 const NOW = "2026-03-12T18:00:00Z";
 const node: NodeInfo = { id: "n1", name: "Узел", role: "Узел доступа", site: "A", address: "203.0.113.5", ids: {} };
 const PTS = ["p1", "p2", "p3", "p4"];
@@ -294,5 +295,30 @@ describe("локаль чисел", () => {
     const en = evaluate(input, makeTr((x) => (x === "," ? "." : x))).find((i) => i.rule === "R2")!.facts.join(" ");
     expect(ru).toContain("−70,4%");
     expect(en).toContain("−70.4%");
+  });
+});
+
+describe("цикл проб", () => {
+  it("повтор точки в цикле берёт последнее измерение", () => {
+    const first = cycle(6, "G", ["p1", "p2"], ["p1"]);
+    const retry = o({
+      source: "probe",
+      check: "tcp443",
+      probeSet: "G",
+      point: "p1",
+      measuredAt: new Date(Date.parse(t(6)) + 5000).toISOString().replace(".000Z", "Z"),
+      ttlSec: 900,
+    });
+    const c = cyclesOf([...first, retry], "n1", NOW);
+    expect(c).toHaveLength(1);
+    expect(c[0].points).toEqual(["p1", "p2"]);
+    expect(c[0].kind).toBe("full");
+  });
+
+  it("offline-панель при доступных пробах задаёт отдельный вопрос", () => {
+    const bad = o({ source: "panel", check: "node_online", status: "fail", value: false });
+    const stats = [{ nodeId: "n1", probeSet: "G", windowFrom: t(600), windowTo: NOW, full: 1, partial: 5, fail: 0, skipped: 0, points: PTS, baselinePoints: PTS }];
+    const inc = run([bad, ...cycle(12, "G", PTS), ...cycle(6, "G", PTS)], stats).filter((i) => i.rule === "R2");
+    expect(inc[0].openQuestion).toContain("Почему панель не видит узел");
   });
 });
