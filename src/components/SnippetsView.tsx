@@ -169,7 +169,7 @@ export function SnippetsView({ snippets, setSnippets, servers, runtimes, toast }
                 <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{t("выбрано")} {selectedIds.length}</span>
                 <span style={{ flex: 1 }} />
                 {running && mode === "sequential" && (
-                  <div className="btn-text" onClick={() => (cancelled.current = true)}>{t("Остановить")}</div>
+                  <div className="btn-text" title={t("Текущая команда на сервере завершится, оставшиеся будут пропущены")} onClick={() => (cancelled.current = true)}>{t("Остановить очередь")}</div>
                 )}
                 <div className={"run-btn" + (!selectedIds.length || running ? " disabled" : "")} onClick={askRun}>
                   {running ? t("Выполняется…") : t("▸ Выполнить")}

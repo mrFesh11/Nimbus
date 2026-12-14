@@ -57,6 +57,15 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
+      - name: Frontend tests
+        run: npm test
+
+      - name: Rust tests
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build & release
         if: github.ref == 'refs/heads/main'
         uses: tauri-apps/tauri-action@v0
