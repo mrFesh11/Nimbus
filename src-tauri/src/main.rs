@@ -94,7 +94,7 @@ async fn ssh_exec(
     cmd: String,
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd, ssh::WAIT_LONG))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cfg.id, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -105,7 +105,7 @@ async fn ssh_exec_pty(
 ) -> Result<ExecOut, String> {
     let controls = state.controls.clone();
     let id = cfg.id.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec_pty(s, &cmd, &id, ssh::WAIT_LONG))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec_pty(s, &id, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -223,7 +223,7 @@ async fn systemd_action(
     let flags = if action == "status" { " --no-pager -l" } else { "" };
     let cmd = format!("systemctl {action} {quoted}{flags} 2>&1");
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd, ssh::WAIT_LONG))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cfg.id, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -244,7 +244,7 @@ async fn docker_action(
         format!("docker {action} {quoted} 2>&1")
     };
     let controls = state.controls.clone();
-    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cmd, ssh::WAIT_LONG))).await
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Never, |s| ssh::exec(s, &cfg.id, &cmd, ssh::WAIT_LONG))).await
 }
 
 #[tauri::command]
@@ -606,9 +606,9 @@ async fn sftp_delete(
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             if is_dir {
                 let quoted = format!("'{}'", path.replace('\'', r"'\''"));
-                let res = ssh::exec(sess, &format!("rm -rf -- {quoted}"), ssh::WAIT_LONG)?;
+                let res = ssh::exec(sess, &cfg.id, &format!("rm -rf -- {quoted}"), ssh::WAIT_LONG)?;
                 if res.outcome != ssh::Outcome::Exited || res.code != Some(0) {
-                    return Err(res.out);
+                    return Err(res.failure_text());
                 }
                 Ok(())
             } else {
@@ -783,6 +783,7 @@ fn term_close(state: State<'_, AppState>, termId: String) {
 fn disconnect_server(state: State<'_, AppState>, serverId: String) {
     state.controls.lock().unwrap().remove(&serverId);
     state.owners.lock().unwrap().remove(&serverId);
+    ssh::drop_detached(&serverId);
     ssh::clear_secret(&serverId);
 }
 
