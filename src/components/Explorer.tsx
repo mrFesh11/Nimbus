@@ -5,7 +5,7 @@ import { ipc } from "../ipc";
 import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
 import { useConflict } from "./Conflict";
 import { errCode, writeLoop } from "./transfer";
-import { downloadMode, localCaseInsensitive, splitDest } from "../fileNames";
+import { localCaseInsensitive, splitDest } from "../fileNames";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
@@ -367,16 +367,9 @@ export function Explorer({ server, toast }: Props) {
         if (!dest) return;
         setBusy(true);
         const { dir: destDir, name: destName } = splitDest(dest);
-        let first = true;
         const done = await writeLoop({
           fresh: () => ipc.localList(destDir),
-          pick: (entries) => {
-            if (first) {
-              first = false;
-              return Promise.resolve({ name: destName, replace: downloadMode(entries, destName, ci) === "replace" });
-            }
-            return pick(destName, entries, ci, false);
-          },
+          pick: (entries) => pick(destName, entries, ci, false),
           claim: () => true,
           release: () => {},
           confirmDirect,

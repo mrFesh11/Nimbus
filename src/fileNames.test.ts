@@ -53,6 +53,7 @@ describe("single download mode", () => {
   it("splits a destination path", () => {
     expect(splitDest("/home/u/a.txt")).toEqual({ dir: "/home/u", name: "a.txt" });
     expect(splitDest("C:\\Users\\u\\a.txt")).toEqual({ dir: "C:\\Users\\u", name: "a.txt" });
+    expect(splitDest("C:\\a.txt")).toEqual({ dir: "C:\\", name: "a.txt" });
     expect(splitDest("/a.txt")).toEqual({ dir: "/", name: "a.txt" });
   });
 });

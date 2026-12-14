@@ -150,3 +150,12 @@ it("replaces after explicit confirmation of a late conflict in Explorer", async 
   expect(ipc.sftpDownload).toHaveBeenCalledTimes(2);
   expect(ipc.sftpDownload.mock.calls[1].slice(2, 4)).toEqual(["/home/new.txt", "replace"]);
 });
+it("asks before replacing a file that already exists after Save As in Explorer", async () => {
+  await mount(Explorer);
+  dialog.save.mockResolvedValue("/home/local.txt");
+  await step(() => rows("ex-trow")[0].props.onClick());
+  await click("↓ Скачать");
+  expect(ipc.sftpDownload).not.toHaveBeenCalled();
+  await click("Заменить");
+  expect(ipc.sftpDownload.mock.calls[0].slice(2, 4)).toEqual(["/home/local.txt", "replace"]);
+});

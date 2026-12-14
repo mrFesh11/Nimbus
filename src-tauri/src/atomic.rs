@@ -913,6 +913,7 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_publish_copy_failure_removes_our_target_keeps_part_and_is_not_a_conflict() {
         let d = tmpdir("enospc");

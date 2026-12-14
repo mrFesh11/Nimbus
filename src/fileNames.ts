@@ -36,7 +36,8 @@ export function replaceAllowed(hit: FileEntry, srcIsDir: boolean | null): boolea
 
 export function splitDest(dest: string): { dir: string; name: string } {
   const i = Math.max(dest.lastIndexOf("/"), dest.lastIndexOf("\\"));
-  return { dir: i <= 0 ? dest.slice(0, i + 1) || "/" : dest.slice(0, i), name: dest.slice(i + 1) };
+  const dir = i <= 0 ? dest.slice(0, i + 1) || "/" : dest.slice(0, i);
+  return { dir: /^[A-Za-z]:$/.test(dir) ? dest.slice(0, i + 1) : dir, name: dest.slice(i + 1) };
 }
 
 export function downloadMode(entries: readonly FileEntry[], name: string, ci: boolean): "create" | "replace" {
