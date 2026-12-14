@@ -5,6 +5,7 @@ export const NOTE_TEXT: Record<ExecNote, string> = {
   lost: "Соединение прервано. Результат команды неизвестен",
   wrong_sudo: "sudo снова запросил пароль — вероятно, неверный пароль",
   needs_input: "Команда ждёт ввода пароля (su/doas/sudo -p не поддерживаются)",
+  poll_timeout: "Сервер не ответил за 25 с",
 };
 
 export const isIncomplete = (o: ExecOut): boolean => o.outcome !== "exited";

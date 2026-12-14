@@ -28,6 +28,7 @@ pub enum Note {
     Lost,
     WrongSudo,
     NeedsInput,
+    PollTimeout,
 }
 
 impl Note {
@@ -37,6 +38,7 @@ impl Note {
             Note::Lost => "lost",
             Note::WrongSudo => "wrong_sudo",
             Note::NeedsInput => "needs_input",
+            Note::PollTimeout => "poll_timeout",
         }
     }
 }
@@ -52,6 +54,16 @@ pub struct ExecOut {
 }
 
 impl ExecOut {
+    pub fn into_checked(mut self) -> Result<ExecOut, String> {
+        if self.outcome == Outcome::Exited {
+            return Ok(self);
+        }
+        if self.outcome == Outcome::Timeout {
+            self.note = Some(Note::PollTimeout);
+        }
+        Err(self.failure_text())
+    }
+
     pub fn failure_text(&self) -> String {
         match self.note {
             Some(n) => format!("NOTE\t{}", n.code()),
@@ -734,6 +746,17 @@ mod tests {
         assert_eq!(st.take("a"), vec![2, 3, 4]);
         assert_eq!(st.count("a"), 0);
         assert_eq!(st.take("b"), vec![9]);
+    }
+
+    #[test]
+    fn checked_timeout_has_its_own_code() {
+        let mut s = Sim::new(vec![], vec![], None);
+        let r = run_exec(&mut s, SHORT).into_checked();
+        assert_eq!(r.unwrap_err(), "NOTE\tpoll_timeout");
+        let mut s = Sim::new(vec![at(0, Kind::Eof)], vec![at(0, Kind::Eof)], Some(0));
+        assert!(run_exec(&mut s, SHORT).into_checked().is_ok());
+        let mut s = Sim::new(vec![at(0, Kind::Fail(ErrorKind::ConnectionReset))], vec![], None);
+        assert_eq!(run_exec(&mut s, SHORT).into_checked().unwrap_err(), "NOTE\tlost");
     }
 
     #[test]

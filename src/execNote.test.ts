@@ -18,6 +18,7 @@ describe("execNote", () => {
   it("has an English text for every note", () => {
     Object.values(NOTE_TEXT).forEach((ru) => expect(RU_EN[ru]).toBeTruthy());
     expect(RU_EN["Результат неполный"]).toBeTruthy();
+    expect(NOTE_TEXT.poll_timeout).toBe("Сервер не ответил за 25 с");
   });
 });
 

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SESSION_TIMEOUT_MS: u32 = 20000;
+const EVICT_TIMEOUT_MS: u32 = 5000;
 
 pub static KNOWN_HOSTS: OnceLock<PathBuf> = OnceLock::new();
 static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
@@ -470,8 +471,16 @@ pub const WAIT_LONG: Wait = Wait {
 };
 
 struct Detached {
-    _sess: Session,
-    _ch: ssh2::Channel,
+    sess: Session,
+    ch: ssh2::Channel,
+}
+
+fn close_now(mut d: Detached) {
+    d.sess.set_blocking(true);
+    d.sess.set_timeout(EVICT_TIMEOUT_MS);
+    d.ch.close().ok();
+    d.ch.wait_close().ok();
+    d.sess.set_timeout(SESSION_TIMEOUT_MS);
 }
 
 static DETACHED: Mutex<DetachedStore<Detached>> = Mutex::new(DetachedStore::new(MAX_DETACHED));
@@ -584,9 +593,9 @@ impl ExecChannel for SshChannel<'_> {
             let evicted = DETACHED
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(sid, Detached { _sess: self.sess.clone(), _ch: ch });
+                .push(sid, Detached { sess: self.sess.clone(), ch });
             if let Some(old) = evicted {
-                discard(old);
+                close_now(old);
             }
         }
     }
@@ -608,11 +617,7 @@ pub fn exec(sess: &Session, sid: &str, cmd: &str, wait: Wait) -> Result<ExecOut,
 
 pub fn exec_checked(sess: &Session, cmd: &str, wait: Wait) -> Result<ExecOut, String> {
     let mut ch = SshChannel::open(sess, None, false, cmd)?;
-    let res = run_exec(&mut ch, wait);
-    if res.outcome != Outcome::Exited {
-        return Err(res.failure_text());
-    }
-    Ok(res)
+    run_exec(&mut ch, wait).into_checked()
 }
 
 pub fn exec_pty(sess: &Session, sudo_key: &str, cmd: &str, wait: Wait) -> Result<ExecOut, String> {

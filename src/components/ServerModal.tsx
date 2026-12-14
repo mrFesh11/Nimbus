@@ -2,6 +2,7 @@ import { useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
+import { errText } from "../execNote";
 import type { AuthMethod, ServerCfg } from "../types";
 import { uid } from "../App";
 
@@ -57,7 +58,7 @@ export function ServerModal({ initial, onClose, onSave, onDelete }: Props) {
       const ms = await ipc.testConnection(cfg());
       setTest({ state: "ok", msg: `${ms}ms` });
     } catch (e) {
-      setTest({ state: "fail", msg: String(e) });
+      setTest({ state: "fail", msg: t(errText(e)) });
     }
   };
 

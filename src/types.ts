@@ -138,7 +138,7 @@ export interface FileEntry {
 
 export type ExecOutcome = "exited" | "timeout" | "lost" | "needs_input";
 
-export type ExecNote = "timeout" | "lost" | "wrong_sudo" | "needs_input";
+export type ExecNote = "timeout" | "lost" | "wrong_sudo" | "needs_input" | "poll_timeout";
 
 export interface ExecOut {
   code: number | null;

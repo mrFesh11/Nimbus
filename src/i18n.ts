@@ -373,6 +373,7 @@ export const RU_EN: Record<string, string> = {
   "Доступно обновление": "Update available",
   "Обновить и перезапустить": "Update & restart",
   "Позже": "Later",
+  "Сервер не ответил за 25 с": "Server did not respond within 25 s",
   "Проверьте состояние сервера перед повтором.": "Check the server state before retrying.",
   "код": "code",
   "Результат неполный": "Result incomplete",
