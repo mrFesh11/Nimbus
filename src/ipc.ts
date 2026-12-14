@@ -54,9 +54,9 @@ export const ipc = {
   sftpWriteText: (cfg: ServerCfg, path: string, content: string) =>
     invoke<void>("sftp_write_text", { cfg, path, content }),
   sftpDownload: (cfg: ServerCfg, remote: string, local: string) =>
-    invoke<void>("sftp_download", { cfg, remote, local }),
+    invoke<boolean>("sftp_download", { cfg, remote, local }),
   sftpUpload: (cfg: ServerCfg, local: string, remote: string) =>
-    invoke<void>("sftp_upload", { cfg, local, remote }),
+    invoke<boolean>("sftp_upload", { cfg, local, remote }),
   sftpRename: (cfg: ServerCfg, from: string, to: string) =>
     invoke<void>("sftp_rename", { cfg, from, to }),
   sftpDelete: (cfg: ServerCfg, path: string, isDir: boolean) =>
@@ -72,7 +72,7 @@ export const ipc = {
   termResize: (termId: string, cols: number, rows: number) =>
     invoke<void>("term_resize", { termId, cols, rows }),
   termClose: (termId: string) => invoke<void>("term_close", { termId }),
-  disconnect: (serverId: string) => invoke<void>("disconnect_server", { serverId }),
+  disconnect: (serverId: string, cfg: ServerCfg | null = null) => invoke<void>("disconnect_server", { serverId, cfg }),
 };
 
 export function b64encode(data: Uint8Array | string): string {

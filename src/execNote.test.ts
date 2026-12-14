@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NOTE_TEXT, exitLabel, isIncomplete } from "./execNote";
+import { NOTE_TEXT, errText, exitLabel, isIncomplete } from "./execNote";
 import { RU_EN } from "./i18n";
 
 describe("execNote", () => {
@@ -31,5 +31,13 @@ describe("errText and withNote", () => {
     const t = (s: string) => s;
     expect(withNote(t, { code: null, outcome: "timeout", note: "timeout", ms: 1, out: "x" }, "-")).toContain(NOTE_TEXT.timeout);
     expect(withNote(t, { code: 0, outcome: "exited", ms: 1, out: "" }, "(empty)")).toBe("(empty)");
+  });
+});
+
+describe("transfer error codes", () => {
+  it("renders known codes as text", () => {
+    expect(errText("DIR_EXISTS")).toBe("В папке уже есть каталог с таким именем");
+    expect(errText("Error: CONN_CHANGED")).toBe("Параметры подключения изменились");
+    expect(errText("INPLACE_PARTIAL\texit 1")).toContain("частично");
   });
 });

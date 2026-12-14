@@ -289,15 +289,15 @@ function AppInner() {
   const applySave = useCallback(async (cfg: ServerCfg, renew: boolean) => {
     const termTabs = tabsRef.current.filter((x) => x.serverId === cfg.id && x.mode === "terminal");
     if (renew) await Promise.all(termTabs.map((x) => ipc.termClose(x.id).catch(() => {})));
+    const act = saveAction(engine.save(cfg));
+    if (act.disconnect) await ipc.disconnect(cfg.id, cfg).catch(() => {});
     setServers((ss) => {
       const i = ss.findIndex((s) => s.id === cfg.id);
       if (i >= 0) return ss.map((s) => (s.id === cfg.id ? cfg : s));
       return [...ss, cfg];
     });
-    const act = saveAction(engine.save(cfg));
     setServerModal(null);
     setPendingSave(null);
-    if (act.disconnect) await ipc.disconnect(cfg.id).catch(() => {});
     if (renew && termTabs.length) {
       const fresh = new Map(termTabs.map((x) => [x.id, "t" + uid()]));
       setTabs((ts) => ts.map((x) => (fresh.has(x.id) ? { ...x, id: fresh.get(x.id)! } : x)));

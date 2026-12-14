@@ -6,6 +6,8 @@ import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { useConflict } from "./Conflict";
+import { errText } from "../execNote";
+import { localCaseInsensitive } from "../fileNames";
 import { useDirPane } from "./useDirPane";
 
 const join = (base: string, name: string) => (base.replace(/\/+$/, "") || "") + "/" + name;
@@ -32,7 +34,11 @@ export function FilesView({ server, toast }: Props) {
   const [transfers, setTransfers] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [prog, setProg] = useState<{ done: number; total: number; name: string } | null>(null);
-  const { ask, dialog } = useConflict();
+  const { pick, dialog } = useConflict();
+  const ci = useMemo(() => localCaseInsensitive(), []);
+  const aliveRef = useRef(true);
+  const busyRef = useRef(new Set<string>());
+  const [busyCount, setBusyCount] = useState(0);
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
@@ -46,22 +52,46 @@ export function FilesView({ server, toast }: Props) {
   }, []);
 
   useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     void ipc.homeDir().then((h) => local.go(h));
     void remote.go("/");
   }, []);
 
+  const slotKey = (side: "L" | "R", dir: string, name: string): string => {
+    const p = join(dir, name);
+    return side === "L" && ci ? `L:${p.toLowerCase()}` : `${side}:${p}`;
+  };
+
+  const claim = (key: string): boolean => {
+    if (busyRef.current.has(key)) {
+      toastRef.current(t("Эта передача уже выполняется"), true);
+      return false;
+    }
+    busyRef.current.add(key);
+    setBusyCount(busyRef.current.size);
+    return true;
+  };
+
+  const release = (key: string) => {
+    busyRef.current.delete(key);
+    if (aliveRef.current) setBusyCount(busyRef.current.size);
+  };
+
   const canTransfer = (): boolean => {
-    const ok = remote.stateRef.current.ready && !remote.loadingRef.current;
-    if (!ok) toast(t("Дождитесь загрузки списка"), true);
+    const ok =
+      remote.stateRef.current.ready && !remote.loadingRef.current && local.stateRef.current.ready && !local.loadingRef.current;
+    if (!ok) toastRef.current(t("Дождитесь загрузки списка"), true);
     return ok;
   };
 
-  const targetName = async (name: string, existing: string[]): Promise<string | null> => {
-    if (!existing.includes(name)) return name;
-    const choice = await ask(name, existing);
-    if (choice.kind === "cancel") return null;
-    return choice.kind === "copy" ? choice.name : name;
-  };
+  const uploadBlocked = (): boolean => !!local.sel && busyRef.current.has(slotKey("R", remote.path, local.sel));
+  const downloadBlocked = (): boolean => !!remote.sel && busyRef.current.has(slotKey("L", local.path, remote.sel));
 
   useEffect(() => {
     let alive = true;
@@ -71,30 +101,32 @@ export function FilesView({ server, toast }: Props) {
       else if (ev.payload.type === "drop") {
         setDragOver(false);
         const paths = ev.payload.paths;
-        if (!remote.stateRef.current.ready || remote.loadingRef.current) {
-          toastRef.current(t("Дождитесь загрузки списка"), true);
-          return;
-        }
+        if (!canTransfer()) return;
         void (async () => {
           const dir = remote.stateRef.current.path;
-          const names = remote.stateRef.current.files.map((f) => f.name);
+          const entries = [...remote.stateRef.current.files];
           for (const src of paths) {
+            if (!alive) return;
             const name = src.split(/[/\\]/).pop()!;
-            const target = await targetName(name, names);
-            if (target === null) continue;
-            names.push(target);
+            const target = await pick(name, entries, false, false);
+            if (target === null || !alive) continue;
+            const key = slotKey("R", dir, target);
+            if (!claim(key)) continue;
+            entries.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
             try {
               setBusy(name);
               await ipc.sftpUpload(server, src, join(dir, target));
+              if (!alive) return;
               setTransfers((n) => n + 1);
               toastRef.current(`${t("Загружено:")} ${target}`);
             } catch (e) {
-              toastRef.current(`${t("Ошибка:")} ${e}`, true);
+              if (alive) toastRef.current(`${t("Ошибка:")} ${errText(e)}`, true);
             } finally {
-              setBusy(null);
+              release(key);
+              if (alive) setBusy(null);
             }
           }
-          if (alive) void remote.go(dir);
+          if (alive && remote.stateRef.current.path === dir) void remote.go(dir);
         })();
       } else setDragOver(false);
     });
@@ -109,24 +141,29 @@ export function FilesView({ server, toast }: Props) {
     const f = local.files.find((x) => x.name === local.sel);
     if (!f || !canTransfer()) return;
     const dir = remote.path;
-    const target = await targetName(f.name, remote.files.map((x) => x.name));
-    if (target === null) return;
+    const target = await pick(f.name, remote.files, false, f.ftype === "dir");
+    if (target === null || !aliveRef.current) return;
+    const key = slotKey("R", dir, target);
+    if (!claim(key)) return;
     try {
       setBusy(f.name);
       if (f.ftype === "dir") {
         const n = await ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, target));
         toast(`${t("Загружено:")} ${target} (${n})`);
       } else {
-        await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
-        toast(`${t("Загружено:")} ${target}`);
+        const direct = await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
+        toast(`${t("Загружено:")} ${target}${direct ? ` (${t("записано без временного файла")})` : ""}`);
       }
       setTransfers((n) => n + 1);
-      void remote.go(dir);
+      if (aliveRef.current && remote.stateRef.current.path === dir) void remote.go(dir);
     } catch (e) {
-      toast(`${t("Ошибка:")} ${e}`, true);
+      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e)}`, true);
     } finally {
-      setBusy(null);
-      setProg(null);
+      release(key);
+      if (aliveRef.current) {
+        setBusy(null);
+        setProg(null);
+      }
     }
   };
 
@@ -135,24 +172,30 @@ export function FilesView({ server, toast }: Props) {
     const f = remote.files.find((x) => x.name === remote.sel);
     if (!f || !canTransfer()) return;
     const dir = local.path;
-    const target = await targetName(f.name, local.files.map((x) => x.name));
-    if (target === null) return;
+    const fresh = await ipc.localList(dir).catch(() => local.files);
+    const target = await pick(f.name, fresh, ci, f.ftype === "dir");
+    if (target === null || !aliveRef.current) return;
+    const key = slotKey("L", dir, target);
+    if (!claim(key)) return;
     try {
       setBusy(f.name);
       if (f.ftype === "dir") {
         const n = await ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, target));
         toast(`${t("Скачано:")} ${target} (${n})`);
       } else {
-        await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
-        toast(`${t("Скачано:")} ${target} → ${dir}`);
+        const direct = await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
+        toast(`${t("Скачано:")} ${target} → ${dir}${direct ? ` (${t("записано без временного файла")})` : ""}`);
       }
       setTransfers((n) => n + 1);
-      void local.go(dir);
+      if (aliveRef.current && local.stateRef.current.path === dir) void local.go(dir);
     } catch (e) {
-      toast(`${t("Ошибка:")} ${e}`, true);
+      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e)}`, true);
     } finally {
-      setBusy(null);
-      setProg(null);
+      release(key);
+      if (aliveRef.current) {
+        setBusy(null);
+        setProg(null);
+      }
     }
   };
 
@@ -186,10 +229,10 @@ export function FilesView({ server, toast }: Props) {
         <span className="sep">·</span>
         <span style={{ color: "var(--dim)" }}>{server.user}@{server.name}</span>
         <span style={{ flex: 1 }} />
-        <div className="btn-ghost" style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => void upload()}>
+        <div className={"btn-ghost" + (uploadBlocked() ? " disabled" : "")} style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => !uploadBlocked() && void upload()}>
           {t("Загрузить →")}
         </div>
-        <div className="btn-ghost" style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => void download()}>
+        <div className={"btn-ghost" + (downloadBlocked() ? " disabled" : "")} style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => !downloadBlocked() && void download()}>
           {t("← Скачать")}
         </div>
         <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 8 }}>

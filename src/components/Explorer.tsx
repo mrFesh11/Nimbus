@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { errText, isIncomplete } from "../execNote";
 import { useConflict } from "./Conflict";
+import { localCaseInsensitive } from "../fileNames";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
@@ -99,7 +100,16 @@ export function Explorer({ server, toast }: Props) {
   const [vScroll, setVScroll] = useState(0);
   const [vHeight, setVHeight] = useState(600);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
-  const { ask, dialog } = useConflict();
+  const { pick, dialog } = useConflict();
+  const ci = useMemo(() => localCaseInsensitive(), []);
+  const aliveRef = useRef(true);
+  const busyRef = useRef(new Set<string>());
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
   const stateRef = useRef(state);
   stateRef.current = state;
   const entriesRef = useRef(entries);
@@ -221,24 +231,29 @@ export function Explorer({ server, toast }: Props) {
 
   const uploadFiles = async (paths: string[]) => {
     const dir = pathRef.current;
-    const names = entriesRef.current.map((f) => f.name);
+    const entries = [...entriesRef.current];
     for (const local of paths) {
+      if (!aliveRef.current) return;
       const name = local.split(/[/\\]/).pop()!;
-      let target = name;
-      if (names.includes(name)) {
-        const choice = await ask(name, names);
-        if (choice.kind === "cancel") continue;
-        if (choice.kind === "copy") target = choice.name;
+      const target = await pick(name, entries, false, false);
+      if (target === null || !aliveRef.current) continue;
+      const key = joinPath(dir, target);
+      if (busyRef.current.has(key)) {
+        toast(t("Эта передача уже выполняется"), true);
+        continue;
       }
-      names.push(target);
+      busyRef.current.add(key);
+      entries.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
       try {
-        await ipc.sftpUpload(server, local, joinPath(dir, target));
-        toast(`${t("Загружено:")} ${target}`);
+        const direct = await ipc.sftpUpload(server, local, key);
+        if (aliveRef.current) toast(`${t("Загружено:")} ${target}${direct ? ` (${t("записано без временного файла")})` : ""}`);
       } catch (e) {
-        toast(`${t("Ошибка загрузки")} ${name}: ${e}`, true);
+        if (aliveRef.current) toast(`${t("Ошибка загрузки")} ${name}: ${errText(e)}`, true);
+      } finally {
+        busyRef.current.delete(key);
       }
     }
-    void load(dir);
+    if (aliveRef.current && pathRef.current === dir) void load(dir);
   };
 
   const deepSearch = async () => {
@@ -341,8 +356,12 @@ export function Explorer({ server, toast }: Props) {
         const dir = await openDialog({ directory: true });
         if (!dir || Array.isArray(dir)) return;
         setBusy(true);
+        const existing = await ipc.localList(dir).catch(() => [] as FileEntry[]);
         for (const f of files.filter((x) => x.ftype !== "dir")) {
-          await ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${f.name}`);
+          const target = await pick(f.name, existing, ci, false);
+          if (target === null || !aliveRef.current) continue;
+          existing.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
+          await ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${target}`);
         }
         const skipped = files.filter((x) => x.ftype === "dir").length;
         toast(`${t("Скачано файлов:")} ${files.length - skipped}${skipped ? `, ${t("директории пропущены")} (${skipped})` : ""}`);
