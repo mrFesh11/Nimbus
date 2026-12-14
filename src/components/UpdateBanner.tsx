@@ -1,58 +1,34 @@
 import { useEffect, useState } from "react";
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { useT } from "../i18n";
+import { updates } from "../updater";
+import { useUpdateState } from "../updateCheck";
 
 export function UpdateBanner() {
   const t = useT();
-  const [upd, setUpd] = useState<Update | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState("");
+  const state = useUpdateState(updates);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    check()
-      .then((u) => {
-        if (u?.available) setUpd(u);
-      })
-      .catch(() => {});
+    void updates.check();
   }, []);
 
-  if (!upd || dismissed) return null;
-
-  const install = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      let total = 0;
-      let got = 0;
-      await upd.downloadAndInstall((e) => {
-        if (e.event === "Started") total = e.data.contentLength ?? 0;
-        else if (e.event === "Progress") {
-          got += e.data.chunkLength;
-          if (total) setProgress(Math.round((got / total) * 100));
-        }
-      });
-      await relaunch();
-    } catch (e) {
-      setError(String(e));
-      setBusy(false);
-    }
-  };
+  const installing = state.kind === "installing";
+  const version = state.kind === "available" || state.kind === "installing" ? state.version : null;
+  const installFailed = state.kind === "failed" && updates.hasPending();
+  if ((!version && !installFailed) || dismissed) return null;
 
   return (
     <div className="update-banner">
       <span style={{ color: "var(--accent)" }}>↑</span>
       <span style={{ fontSize: 12.5 }}>
-        {t("Доступно обновление")} <b className="mono">{upd.version}</b>
+        {t("Доступно обновление")} {version && <b className="mono">{version}</b>}
       </span>
-      {error && <span style={{ fontSize: 11, color: "var(--red)" }}>{error}</span>}
+      {state.kind === "failed" && <span style={{ fontSize: 11, color: "var(--red)" }}>{state.detail}</span>}
       <span style={{ flex: 1 }} />
-      <div className={"btn-accent" + (busy ? " disabled" : "")} style={{ padding: "6px 14px", fontSize: 12 }} onClick={() => void install()}>
-        {busy ? `${progress}%` : t("Обновить и перезапустить")}
+      <div className={"btn-accent" + (installing ? " disabled" : "")} style={{ padding: "6px 14px", fontSize: 12 }} onClick={() => void updates.install()}>
+        {state.kind === "installing" ? `${state.progress}%` : t("Обновить и перезапустить")}
       </div>
-      {!busy && (
+      {!installing && (
         <span className="btn-text" style={{ padding: "6px 10px", fontSize: 12 }} onClick={() => setDismissed(true)}>
           {t("Позже")}
         </span>

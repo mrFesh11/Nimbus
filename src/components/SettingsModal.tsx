@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { ipc } from "../ipc";
+import { updates } from "../updater";
+import { useUpdateState, type FailReason } from "../updateCheck";
 import { useT, useLang } from "../i18n";
 import type { Settings } from "../types";
 import type { ToastFn } from "./Toasts";
@@ -15,6 +17,13 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     </div>
   );
 }
+
+const FAIL_TEXT: Record<FailReason, string> = {
+  network: "Нет сети",
+  manifest: "Некорректный манифест обновлений",
+  signature: "Подпись пакета не прошла проверку",
+  other: "Не удалось проверить обновления",
+};
 
 function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
   return (
@@ -46,6 +55,7 @@ export function SettingsModal({
   const [vault, setVault] = useState<{ exists: boolean; unlocked: boolean } | null>(null);
   const [vaultPw, setVaultPw] = useState<string | null>(null);
   const [version, setVersion] = useState("");
+  const upd = useUpdateState(updates);
 
   const refreshVault = () => ipc.vaultStatus().then(setVault).catch(() => {});
   useEffect(() => {
@@ -173,6 +183,21 @@ export function SettingsModal({
         <div className="modal-foot">
           <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>
             Nimbus{version ? ` v${version}` : ""}
+          </span>
+          <div
+            className={"btn-ghost" + (upd.kind === "checking" || upd.kind === "installing" ? " disabled" : "")}
+            style={{ padding: "5px 10px", fontSize: 11.5 }}
+            onClick={() => void updates.check()}
+          >
+            {t("Проверить обновления")}
+          </div>
+          <span style={{ fontSize: 11, color: upd.kind === "failed" ? "var(--red)" : "var(--dim)" }}>
+            {upd.kind === "checking" && t("Проверка обновлений…")}
+            {upd.kind === "latest" && t("Установлена последняя версия")}
+            {upd.kind === "available" && `${t("Доступно обновление")} ${upd.version}`}
+            {upd.kind === "installing" && `${upd.progress}%`}
+            {upd.kind === "failed" && t(FAIL_TEXT[upd.reason])}
+            {upd.kind !== "checking" && updates.lastSuccess() !== null && ` · ${t("последняя успешная проверка")}: ${new Date(updates.lastSuccess()!).toLocaleString()}`}
           </span>
           <span style={{ flex: 1 }} />
           <div className="btn-accent" onClick={onClose}>{t("Готово")}</div>
