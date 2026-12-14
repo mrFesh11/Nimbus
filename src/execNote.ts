@@ -16,6 +16,8 @@ export const exitLabel = (t: (s: string) => string, code: number | null): string
 const CODE_TEXT: Record<string, string> = {
   DIR_EXISTS: "В папке уже есть каталог с таким именем",
   CONN_CHANGED: "Параметры подключения изменились",
+  CONFLICT: "Файл изменился: имя уже занято",
+  NEED_DIRECT: "Нельзя создать временный файл",
 };
 
 function codeText(code: string, a: string, b: string, tr: (s: string) => string): string {
@@ -28,8 +30,11 @@ function codeText(code: string, a: string, b: string, tr: (s: string) => string)
 
 export function errText(e: unknown, tr: (s: string) => string = (s) => s): string {
   const s = String(e);
-  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|CONN_CHANGED)(?:\t([^\t]*))?(?:\t(.*))?$/s.exec(s);
-  if (known) return codeText(known[1], known[2] ?? "", known[3] ?? "", tr);
+  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|CONN_CHANGED|CONFLICT|NEED_DIRECT)(?:[\t ](.*))?$/s.exec(s);
+  if (known) {
+    const [a = "", ...rest] = (known[2] ?? "").split("\t");
+    return codeText(known[1], a, rest.join(" "), tr);
+  }
   const m = /NOTE\t([a-z_]+)/.exec(s);
   const code = m?.[1] as ExecNote | undefined;
   return code && code in NOTE_TEXT ? NOTE_TEXT[code] : s;

@@ -111,8 +111,7 @@ export function FilesView({ server, toast }: Props) {
       run,
     });
 
-  const modeOf = (plan: Plan, allow: boolean, isDir: boolean): WriteMode =>
-    plan.replace || (isDir && allow) ? "replace" : "create";
+  const modeOf = (plan: Plan): WriteMode => (plan.replace ? "replace" : "create");
 
   const afterWrite = (info: WriteInfo, head: string) => {
     toastRef.current(`${head}${writeSuffix(info, t)}`);
@@ -137,7 +136,7 @@ export function FilesView({ server, toast }: Props) {
             try {
               const done = await runWrite("R", dir, name, false, async (plan, allow) => {
                 setBusy(name);
-                return ipc.sftpUpload(server, src, join(dir, plan.name), modeOf(plan, allow, false), allow);
+                return ipc.sftpUpload(server, src, join(dir, plan.name), modeOf(plan), allow);
               });
               if (!alive) return;
               if (done) {
@@ -169,7 +168,7 @@ export function FilesView({ server, toast }: Props) {
     try {
       const done = await runWrite("R", dir, f.name, isDir, async (plan, allow) => {
         setBusy(f.name);
-        const mode = modeOf(plan, allow, isDir);
+        const mode = modeOf(plan);
         if (isDir) return ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, plan.name), mode, allow);
         return ipc.sftpUpload(server, join(local.path, f.name), join(dir, plan.name), mode, allow);
       });
@@ -197,7 +196,7 @@ export function FilesView({ server, toast }: Props) {
     try {
       const done = await runWrite("L", dir, f.name, isDir, async (plan, allow) => {
         setBusy(f.name);
-        const mode = modeOf(plan, allow, isDir);
+        const mode = modeOf(plan);
         if (isDir) return ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, plan.name), mode, allow);
         return ipc.sftpDownload(server, join(remote.path, f.name), join(dir, plan.name), mode, allow);
       });

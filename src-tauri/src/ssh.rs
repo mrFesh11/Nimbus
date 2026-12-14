@@ -668,7 +668,7 @@ impl crate::atomic::RemoteFs for SftpFs<'_> {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
-        self.0.rename(from, to, None).map_err(|e| e.to_string())
+        self.0.rename(from, to, Some(ssh2::RenameFlags::empty())).map_err(|e| e.to_string())
     }
 
     fn unlink(&self, p: &Path) -> Result<(), String> {

@@ -6,7 +6,7 @@ export interface Plan {
 }
 
 export function errCode(e: unknown): string | null {
-  const m = /^(CONFLICT|NEED_DIRECT)(?:\t|$)/.exec(String(e));
+  const m = /^(CONFLICT|NEED_DIRECT)(?=[\t ]|$)/.exec(String(e));
   return m ? m[1] : null;
 }
 
@@ -53,5 +53,5 @@ export async function writeLoop<T>(d: LoopDeps<T>): Promise<{ plan: Plan; value:
     }
     if (!conflict) return null;
   }
-  throw new Error("CONFLICT");
+  throw "CONFLICT";
 }

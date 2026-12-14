@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { errCode, writeLoop } from "./transfer";
+import { errText } from "../execNote";
+
+describe("transfer codes", () => {
+  it("recognises codes followed by a tab, a space or the end", () => {
+    expect(errCode("CONFLICT")).toBe("CONFLICT");
+    expect(errCode("CONFLICT\t(уже записано файлов: 2)")).toBe("CONFLICT");
+    expect(errCode("NEED_DIRECT (x)")).toBe("NEED_DIRECT");
+    expect(errCode("CONFLICTS")).toBeNull();
+    expect(errCode("x CONFLICT")).toBeNull();
+  });
+
+  it("renders them with folder context", () => {
+    expect(errText("CONFLICT\t(уже записано файлов: 2)")).toBe("Файл изменился: имя уже занято");
+    expect(errText("DIR_EXISTS\t(уже записано файлов: 1)")).toBe("В папке уже есть каталог с таким именем");
+    expect(errText("NEED_DIRECT")).toBe("Нельзя создать временный файл");
+  });
+
+  it("gives up after repeated conflicts with a readable text", async () => {
+    let err: unknown = null;
+    try {
+      await writeLoop({
+        fresh: async () => [],
+        pick: async (_e) => ({ name: "a", replace: false }),
+        claim: () => true,
+        release: () => {},
+        confirmDirect: async () => true,
+        alive: () => true,
+        run: async () => {
+          throw "CONFLICT";
+        },
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(errText(err)).toBe("Файл изменился: имя уже занято");
+  });
+});

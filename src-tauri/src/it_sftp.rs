@@ -429,6 +429,6 @@ fn it_need_direct_in_unwritable_directory_keeps_target() {
     assert!(w.direct);
     assert_eq!(read_remote(&t), b"new content");
     let c = upload_opts(&dir().join("ro").join("fresh.txt"), &mut std::io::Cursor::new(&b"x"[..]), CREATE).unwrap_err();
-    assert_eq!(c, "NEED_DIRECT");
+    assert!(c.to_lowercase().contains("permission denied"), "{c}");
     std::fs::remove_dir_all(&s).ok();
 }

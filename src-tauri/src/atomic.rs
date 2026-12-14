@@ -128,11 +128,17 @@ pub trait RemoteFs {
     fn kind(&self, p: &Path) -> Kind;
 }
 
+enum Publish {
+    Exists,
+    Failed(String),
+    FailedKeep(String),
+}
+
 struct Ops<'a> {
     create_tmp: &'a dyn Fn(&Path, u32) -> Result<Box<dyn Sink>, FsErr>,
     open_trunc: &'a dyn Fn(&Path) -> Result<Box<dyn Sink>, FsErr>,
     open_read: &'a dyn Fn(&Path) -> Result<Box<dyn Read>, FsErr>,
-    rename: &'a dyn Fn(&Path, &Path) -> Result<(), String>,
+    rename: &'a dyn Fn(&Path, &Path) -> Result<Option<String>, Publish>,
     unlink: &'a dyn Fn(&Path) -> Result<(), String>,
     kind: &'a dyn Fn(&Path) -> Kind,
 }
@@ -156,20 +162,11 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
     let tmp = tmp_name(target);
     let mut dst = match (ops.create_tmp)(&tmp, if exists { 0o600 } else { 0o644 }) {
         Ok(d) => d,
-        Err(e) if e.denied => {
+        Err(e) if e.denied && exists && o.mode == WriteMode::Replace => {
             if !o.allow_direct {
                 return Err(ERR_NEED_DIRECT.into());
             }
-            let opened = if exists { (ops.open_trunc)(target) } else { (ops.create_tmp)(target, 0o644) };
-            let mut d = match opened {
-                Ok(d) => d,
-                Err(e) => {
-                    if !exists && (ops.kind)(target) != Kind::Missing {
-                        return Err(ERR_CONFLICT.into());
-                    }
-                    return Err(e.msg);
-                }
-            };
+            let mut d = (ops.open_trunc)(target).map_err(|e| e.msg)?;
             fill(src, &mut *d).map_err(|e| format!("{ERR_DIRECT}\t{e}"))?;
             return Ok(Written { direct: true, warning: None });
         }
@@ -189,14 +186,18 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
             (ops.unlink)(&tmp).ok();
             return Err(ERR_CONFLICT.into());
         }
-        if let Err(e) = (ops.rename)(&tmp, target) {
-            (ops.unlink)(&tmp).ok();
-            if (ops.kind)(target) != Kind::Missing {
-                return Err(ERR_CONFLICT.into());
+        return match (ops.rename)(&tmp, target) {
+            Ok(warning) => Ok(Written { direct: false, warning }),
+            Err(Publish::Exists) => {
+                (ops.unlink)(&tmp).ok();
+                Err(ERR_CONFLICT.into())
             }
-            return Err(e);
-        }
-        return Ok(Written::default());
+            Err(Publish::Failed(e)) => {
+                (ops.unlink)(&tmp).ok();
+                Err(e)
+            }
+            Err(Publish::FailedKeep(e)) => Err(format!("{e} ({})", tmp.display())),
+        };
     }
     let rewound = src.rewind().unwrap_or(false);
     let mut tmp_reader: Box<dyn Read>;
@@ -237,7 +238,9 @@ pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek, o:
         create_tmp: &|p, m| fs.create_tmp(p, m),
         open_trunc: &|p| fs.open_trunc(p),
         open_read: &|p| fs.open_read(p),
-        rename: &|a, b| fs.rename(a, b),
+        rename: &|a, b| {
+            fs.rename(a, b).map(|_| None).map_err(|e| if fs.kind(b) != Kind::Missing { Publish::Exists } else { Publish::Failed(e) })
+        },
         unlink: &|p| fs.unlink(p),
         kind: &|p| fs.kind(p),
     };
@@ -264,23 +267,38 @@ fn open_tmp_local(p: &Path, mode: u32) -> io::Result<std::fs::File> {
     o.open(p)
 }
 
-fn publish_local(tmp: &Path, target: &Path) -> Result<(), String> {
-    match std::fs::hard_link(tmp, target) {
-        Ok(()) => {
-            std::fs::remove_file(tmp).ok();
-            Ok(())
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err("exists".into()),
+fn publish_local(tmp: &Path, target: &Path) -> Result<Option<String>, Publish> {
+    publish_local_with(tmp, target, &|a, b| std::fs::hard_link(a, b), &|from, to| io::copy(from, to).map(|_| ()))
+}
+
+fn publish_local_with(
+    tmp: &Path,
+    target: &Path,
+    link: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    copy: &dyn Fn(&mut std::fs::File, &mut std::fs::File) -> io::Result<()>,
+) -> Result<Option<String>, Publish> {
+    let removed = || std::fs::remove_file(tmp).err().map(|e| format!("{}: {e}", tmp.display()));
+    match link(tmp, target) {
+        Ok(()) => Ok(removed()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(Publish::Exists),
         Err(_) => {
-            let copied = (|| -> io::Result<()> {
-                let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(target)?;
-                let mut from = std::fs::File::open(tmp)?;
-                io::copy(&mut from, &mut to)?;
+            let mut to = match std::fs::OpenOptions::new().write(true).create_new(true).open(target) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(Publish::Exists),
+                Err(e) => return Err(Publish::Failed(e.to_string())),
+            };
+            let copied = std::fs::File::open(tmp).and_then(|mut from| {
+                copy(&mut from, &mut to)?;
                 to.sync_all()
-            })();
-            copied.map_err(|e| e.to_string())?;
-            std::fs::remove_file(tmp).ok();
-            Ok(())
+            });
+            drop(to);
+            match copied {
+                Ok(()) => Ok(removed()),
+                Err(e) => {
+                    std::fs::remove_file(target).ok();
+                    Err(Publish::FailedKeep(e.to_string()))
+                }
+            }
         }
     }
 }
@@ -837,15 +855,15 @@ mod tests {
     }
 
     #[test]
-    fn remote_create_without_temp_permission_needs_consent_then_writes_exclusively() {
+    fn remote_create_without_temp_permission_is_a_plain_error_even_with_direct_allowed() {
         let mut m = Mem::default();
         m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
-        let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"x"[..]), NEW).unwrap_err();
-        assert_eq!(e, "NEED_DIRECT");
-        assert!(m.files.borrow().is_empty());
-        let ok = Opts { mode: WriteMode::Create, allow_direct: true };
-        assert!(super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"x"[..]), ok).unwrap().direct);
-        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"x");
+        for allow in [false, true] {
+            let o = Opts { mode: WriteMode::Create, allow_direct: allow };
+            let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"x"[..]), o).unwrap_err();
+            assert_eq!(e, "permission denied");
+            assert!(m.files.borrow().is_empty());
+        }
     }
 
     #[test]
@@ -874,6 +892,26 @@ mod tests {
         std::fs::write(&tmp, "x").unwrap();
         assert!(publish_local(&tmp, &t).is_err());
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "old");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn local_publish_copy_failure_removes_our_target_keeps_part_and_is_not_a_conflict() {
+        let d = tmpdir("enospc");
+        let tmp = d.join(".a.part");
+        let target = d.join("a.txt");
+        std::fs::write(&tmp, "full").unwrap();
+        let nolink = |_: &Path, _: &Path| -> io::Result<()> { Err(io::Error::from(io::ErrorKind::Unsupported)) };
+        let nospace = |_: &mut std::fs::File, _: &mut std::fs::File| -> io::Result<()> { Err(io::Error::new(io::ErrorKind::Other, "no space left on device")) };
+        match publish_local_with(&tmp, &target, &nolink, &nospace) {
+            Err(Publish::FailedKeep(e)) => assert!(e.contains("no space")),
+            _ => panic!("expected FailedKeep"),
+        }
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "full");
+        std::fs::write(&target, "theirs").unwrap();
+        assert!(matches!(publish_local_with(&tmp, &target, &nolink, &nospace), Err(Publish::Exists)));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "theirs");
         std::fs::remove_dir_all(&d).ok();
     }
 

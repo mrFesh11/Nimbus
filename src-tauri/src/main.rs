@@ -464,7 +464,7 @@ impl DirResult {
         if self.count == 0 {
             return e;
         }
-        format!("{e} (уже записано файлов: {}, из них без временного файла: {})", self.count, self.direct)
+        format!("{e}\t(уже записано файлов: {}, из них без временного файла: {})", self.count, self.direct)
     }
 
     fn add(&mut self, w: &atomic::Written) {
@@ -493,6 +493,37 @@ fn count_local_files(dir: &Path) -> usize {
     n
 }
 
+fn ensure_remote_dir(fs: &ssh::SftpFs, remote: &str, o: atomic::Opts) -> Result<(), String> {
+    let p = Path::new(remote);
+    if o.mode == atomic::WriteMode::Replace {
+        fs.0.mkdir(p, 0o755).ok();
+        return Ok(());
+    }
+    if atomic::RemoteFs::kind(fs, p) != atomic::Kind::Missing {
+        return Err(atomic::ERR_CONFLICT.into());
+    }
+    fs.0.mkdir(p, 0o755).map_err(|e| {
+        if atomic::RemoteFs::kind(fs, p) != atomic::Kind::Missing {
+            atomic::ERR_CONFLICT.to_string()
+        } else {
+            e.to_string()
+        }
+    })
+}
+
+fn ensure_local_dir(p: &Path, o: atomic::Opts) -> Result<(), String> {
+    if o.mode == atomic::WriteMode::Replace {
+        return std::fs::create_dir_all(p).map_err(|e| e.to_string());
+    }
+    std::fs::create_dir(p).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            atomic::ERR_CONFLICT.to_string()
+        } else {
+            e.to_string()
+        }
+    })
+}
+
 fn upload_dir_rec(
     app: &AppHandle,
     fs: &ssh::SftpFs,
@@ -502,7 +533,7 @@ fn upload_dir_rec(
     agg: &mut DirResult,
     o: atomic::Opts,
 ) -> Result<(), String> {
-    fs.0.mkdir(Path::new(remote), 0o755).ok();
+    ensure_remote_dir(fs, remote, o)?;
     for entry in std::fs::read_dir(local).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -528,7 +559,7 @@ fn download_dir_rec(
     agg: &mut DirResult,
     o: atomic::Opts,
 ) -> Result<(), String> {
-    std::fs::create_dir_all(local).map_err(|e| e.to_string())?;
+    ensure_local_dir(local, o)?;
     let list = sftp.readdir(Path::new(remote)).map_err(|e| e.to_string())?;
     for (p, st) in list {
         let name = match p.file_name() {
