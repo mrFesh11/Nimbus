@@ -143,8 +143,10 @@ export function Explorer({ server, toast }: Props) {
     if (!editor || editor.saving) return;
     setEditor({ ...editor, saving: true });
     try {
-      await ipc.sftpWriteText(server, editor.path, editor.content);
-      toast(t("Сохранено"));
+      const info = await ipc.sftpWriteText(server, editor.path, editor.content);
+      toast(`${t("Сохранено")}${writeSuffix(info, t)}`);
+      const warn = writeWarning(info, t);
+      if (warn) toast(warn);
       setEditor(null);
       void load(pathRef.current);
     } catch (e) {

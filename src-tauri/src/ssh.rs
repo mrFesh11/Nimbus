@@ -618,21 +618,47 @@ pub fn exec(sess: &Session, sid: &str, cmd: &str, wait: Wait) -> Result<ExecOut,
 pub struct SftpFs<'a>(pub &'a ssh2::Sftp);
 
 fn fs_err(e: ssh2::Error) -> crate::atomic::FsErr {
-    let denied = matches!(e.code(), ssh2::ErrorCode::SFTP(3));
-    crate::atomic::FsErr { denied, msg: e.to_string() }
+    let (denied, definite) = match e.code() {
+        ssh2::ErrorCode::SFTP(code) => (code == 3, true),
+        ssh2::ErrorCode::Session(_) => (false, false),
+    };
+    crate::atomic::FsErr { denied, definite, msg: e.to_string() }
+}
+
+struct RemoteSink(ssh2::File);
+
+impl std::io::Write for RemoteSink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.0, b)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.0)
+    }
+}
+
+impl crate::atomic::Sink for RemoteSink {
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.0.fsync().ok();
+        Ok(())
+    }
 }
 
 impl crate::atomic::RemoteFs for SftpFs<'_> {
-    fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn std::io::Write>, crate::atomic::FsErr> {
+    fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn crate::atomic::Sink>, crate::atomic::FsErr> {
         let flags = ssh2::OpenFlags::WRITE | ssh2::OpenFlags::CREATE | ssh2::OpenFlags::EXCLUSIVE;
         self.0
             .open_mode(p, flags, mode as i32, ssh2::OpenType::File)
-            .map(|f| Box::new(f) as Box<dyn std::io::Write>)
+            .map(|f| Box::new(RemoteSink(f)) as Box<dyn crate::atomic::Sink>)
             .map_err(fs_err)
     }
 
-    fn open_trunc(&self, p: &Path) -> Result<Box<dyn std::io::Write>, crate::atomic::FsErr> {
-        self.0.create(p).map(|f| Box::new(f) as Box<dyn std::io::Write>).map_err(fs_err)
+    fn open_trunc(&self, p: &Path) -> Result<Box<dyn crate::atomic::Sink>, crate::atomic::FsErr> {
+        let flags = ssh2::OpenFlags::WRITE | ssh2::OpenFlags::CREATE | ssh2::OpenFlags::TRUNCATE;
+        self.0
+            .open_mode(p, flags, 0o644, ssh2::OpenType::File)
+            .map(|f| Box::new(RemoteSink(f)) as Box<dyn crate::atomic::Sink>)
+            .map_err(fs_err)
     }
 
     fn open_read(&self, p: &Path) -> Result<Box<dyn std::io::Read>, crate::atomic::FsErr> {
@@ -904,6 +930,9 @@ mod tests {
         set_current_key("s1", None);
         assert_eq!(ensure_current(&a).unwrap_err(), "CONN_CHANGED");
         assert_eq!(ensure_current(&b).unwrap_err(), "CONN_CHANGED");
+        set_current_key("s1", Some(conn_key(&b)));
+        assert!(ensure_current(&b).is_ok());
+        assert_eq!(ensure_current(&a).unwrap_err(), "CONN_CHANGED");
     }
 
     #[test]

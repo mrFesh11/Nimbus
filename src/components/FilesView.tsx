@@ -6,7 +6,7 @@ import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { useConflict } from "./Conflict";
-import { errText, writeSuffix, writeWarning } from "../execNote";
+import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
 import { useDirPane } from "./useDirPane";
 
@@ -148,8 +148,8 @@ export function FilesView({ server, toast }: Props) {
     try {
       setBusy(f.name);
       if (f.ftype === "dir") {
-        const n = await ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, target));
-        toast(`${t("Загружено:")} ${target} (${n})`);
+        const r = await ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, target));
+        toast(`${t("Загружено:")} ${target} (${dirSummary(r, t)})`);
       } else {
         const info = await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
         toast(`${t("Загружено:")} ${target}${writeSuffix(info, t)}`);
@@ -182,8 +182,8 @@ export function FilesView({ server, toast }: Props) {
     try {
       setBusy(f.name);
       if (f.ftype === "dir") {
-        const n = await ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, target));
-        toast(`${t("Скачано:")} ${target} (${n})`);
+        const r = await ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, target));
+        toast(`${t("Скачано:")} ${target} (${dirSummary(r, t)})`);
       } else {
         const info = await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
         toast(`${t("Скачано:")} ${target} → ${dir}${writeSuffix(info, t)}`);

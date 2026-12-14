@@ -195,3 +195,9 @@ export interface WriteInfo {
   direct: boolean;
   warning: string | null;
 }
+
+export interface DirResult {
+  count: number;
+  direct: number;
+  warnings: string[];
+}

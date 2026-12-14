@@ -1,4 +1,4 @@
-import type { ExecNote, ExecOut, WriteInfo } from "./types";
+import type { DirResult, ExecNote, ExecOut, WriteInfo } from "./types";
 
 export const NOTE_TEXT: Record<ExecNote, string> = {
   timeout: "Nimbus перестал ждать. Команда продолжает работать на сервере, пока открыто подключение",
@@ -21,12 +21,14 @@ const CODE_TEXT: Record<string, string> = {
 function codeText(code: string, a: string, b: string, tr: (s: string) => string): string {
   if (code === "INPLACE_OPEN") return `${tr("Не удалось открыть файл для записи")}: ${a}; ${tr("файл не изменён")}`;
   if (code === "INPLACE_PARTIAL") return `${tr("Файл записан частично. Полная новая версия сохранена")}: ${a}${b ? ` (${b})` : ""}`;
+  if (code === "INPLACE_UNKNOWN") return `${tr("Связь прервалась; файл мог быть изменён. Полная новая версия")}: ${a}`;
+  if (code === "DIRECT_PARTIAL") return tr("Файл записан частично, временной копии нет");
   return tr(CODE_TEXT[code]);
 }
 
 export function errText(e: unknown, tr: (s: string) => string = (s) => s): string {
   const s = String(e);
-  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_PARTIAL|CONN_CHANGED)(?:\t([^\t]*))?(?:\t(.*))?$/s.exec(s);
+  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|CONN_CHANGED)(?:\t([^\t]*))?(?:\t(.*))?$/s.exec(s);
   if (known) return codeText(known[1], known[2] ?? "", known[3] ?? "", tr);
   const m = /NOTE\t([a-z_]+)/.exec(s);
   const code = m?.[1] as ExecNote | undefined;
@@ -45,4 +47,11 @@ export function writeSuffix(info: WriteInfo, tr: (s: string) => string): string 
 
 export function writeWarning(info: WriteInfo, tr: (s: string) => string): string | null {
   return info.warning ? `${tr("Временный файл не удалён")}: ${info.warning}` : null;
+}
+
+export function dirSummary(r: DirResult, tr: (s: string) => string): string {
+  const parts = [`${r.count}`];
+  if (r.direct) parts.push(`${r.direct} ${tr("файлов записано без временного файла")}`);
+  if (r.warnings.length) parts.push(`${tr("Временный файл не удалён")}: ${r.warnings.join(", ")}`);
+  return parts.join("; ");
 }

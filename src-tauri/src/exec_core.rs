@@ -317,8 +317,9 @@ pub enum Retry {
 
 pub fn is_logical(e: &str) -> bool {
     let l = e.to_lowercase();
-    ["DIR_EXISTS", "INPLACE_", "CONN_CHANGED"].iter().any(|c| e.starts_with(c))
+    ["DIR_EXISTS", "INPLACE_", "DIRECT_PARTIAL", "CONN_CHANGED"].iter().any(|c| e.starts_with(c))
         || l.contains("no such file")
+        || l.contains("no such path")
         || l.contains("not found")
         || l.contains("permission denied")
 }
@@ -479,7 +480,7 @@ mod tests {
 
     #[test]
     fn logical_errors_neither_reset_the_session_nor_retry() {
-        for msg in ["DIR_EXISTS", "INPLACE_PARTIAL\tx", "CONN_CHANGED", "[SFTP(2)] no such file"] {
+        for msg in ["DIR_EXISTS", "INPLACE_PARTIAL\tx", "INPLACE_UNKNOWN\tx", "DIRECT_PARTIAL\tx", "CONN_CHANGED", "[SFTP(2)] no such file", "[SFTP(10)] no such path"] {
             let mut slot = Some(1u8);
             let mut calls = 0;
             let mut connects = 0;

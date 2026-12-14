@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { ExecOut, WriteInfo, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
+import type { DirResult, ExecOut, WriteInfo, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -38,9 +38,9 @@ export const ipc = {
   vaultForget: (id: string) => invoke<void>("vault_forget", { id }),
   vaultLock: () => invoke<void>("vault_lock"),
   sftpUploadDir: (cfg: ServerCfg, local: string, remote: string) =>
-    invoke<number>("sftp_upload_dir", { cfg, local, remote }),
+    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote }),
   sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string) =>
-    invoke<number>("sftp_download_dir", { cfg, remote, local }),
+    invoke<DirResult>("sftp_download_dir", { cfg, remote, local }),
   clearSecret: (key: string) => invoke<void>("clear_secret", { key }),
   provideSecret: (key: string, value: string) => invoke<void>("provide_secret", { key, value }),
   trustHostKey: (label: string, fingerprint: string) =>
@@ -52,7 +52,7 @@ export const ipc = {
     invoke<{ text: string | null; size: number }>("sftp_preview", { cfg, path }),
   sftpReadText: (cfg: ServerCfg, path: string) => invoke<string>("sftp_read_text", { cfg, path }),
   sftpWriteText: (cfg: ServerCfg, path: string, content: string) =>
-    invoke<void>("sftp_write_text", { cfg, path, content }),
+    invoke<WriteInfo>("sftp_write_text", { cfg, path, content }),
   sftpDownload: (cfg: ServerCfg, remote: string, local: string) =>
     invoke<WriteInfo>("sftp_download", { cfg, remote, local }),
   sftpUpload: (cfg: ServerCfg, local: string, remote: string) =>

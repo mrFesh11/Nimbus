@@ -1,11 +1,13 @@
 use rand::RngCore;
 use serde::Serialize;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const ERR_DIR: &str = "DIR_EXISTS";
 pub const ERR_OPEN: &str = "INPLACE_OPEN";
+pub const ERR_UNKNOWN: &str = "INPLACE_UNKNOWN";
 pub const ERR_PARTIAL: &str = "INPLACE_PARTIAL";
+pub const ERR_DIRECT: &str = "DIRECT_PARTIAL";
 const NAME_MAX: usize = 255;
 const TMP_FIXED: usize = 1 + 8 + 8 + 5;
 
@@ -18,18 +20,68 @@ pub struct Written {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FsErr {
     pub denied: bool,
+    pub definite: bool,
     pub msg: String,
 }
 
 impl FsErr {
     pub fn other(msg: impl Into<String>) -> Self {
-        FsErr { denied: false, msg: msg.into() }
+        FsErr { denied: false, definite: true, msg: msg.into() }
+    }
+
+    pub fn transport(msg: impl Into<String>) -> Self {
+        FsErr { denied: false, definite: false, msg: msg.into() }
     }
 }
 
 impl From<io::Error> for FsErr {
     fn from(e: io::Error) -> Self {
-        FsErr { denied: e.kind() == io::ErrorKind::PermissionDenied, msg: e.to_string() }
+        FsErr { denied: e.kind() == io::ErrorKind::PermissionDenied, definite: true, msg: e.to_string() }
+    }
+}
+
+pub trait Sink: Write {
+    fn sync(&mut self) -> io::Result<()>;
+}
+
+impl Sink for std::fs::File {
+    fn sync(&mut self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
+pub trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+trait Source: Read {
+    fn rewind(&mut self) -> io::Result<bool>;
+}
+
+struct Plain<'a>(&'a mut dyn Read);
+
+impl Read for Plain<'_> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.0.read(b)
+    }
+}
+
+impl Source for Plain<'_> {
+    fn rewind(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+struct Seekable<'a>(&'a mut dyn ReadSeek);
+
+impl Read for Seekable<'_> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.0.read(b)
+    }
+}
+
+impl Source for Seekable<'_> {
+    fn rewind(&mut self) -> io::Result<bool> {
+        self.0.seek(SeekFrom::Start(0)).map(|_| true)
     }
 }
 
@@ -53,8 +105,8 @@ pub enum Kind {
 }
 
 pub trait RemoteFs {
-    fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Write>, FsErr>;
-    fn open_trunc(&self, p: &Path) -> Result<Box<dyn Write>, FsErr>;
+    fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Sink>, FsErr>;
+    fn open_trunc(&self, p: &Path) -> Result<Box<dyn Sink>, FsErr>;
     fn open_read(&self, p: &Path) -> Result<Box<dyn Read>, FsErr>;
     fn rename(&self, from: &Path, to: &Path) -> Result<(), String>;
     fn unlink(&self, p: &Path) -> Result<(), String>;
@@ -62,14 +114,20 @@ pub trait RemoteFs {
 }
 
 struct Ops<'a> {
-    create_tmp: &'a dyn Fn(&Path, u32) -> Result<Box<dyn Write>, FsErr>,
-    open_trunc: &'a dyn Fn(&Path) -> Result<Box<dyn Write>, FsErr>,
+    create_tmp: &'a dyn Fn(&Path, u32) -> Result<Box<dyn Sink>, FsErr>,
+    open_trunc: &'a dyn Fn(&Path) -> Result<Box<dyn Sink>, FsErr>,
     open_read: &'a dyn Fn(&Path) -> Result<Box<dyn Read>, FsErr>,
     rename: &'a dyn Fn(&Path, &Path) -> Result<(), String>,
     unlink: &'a dyn Fn(&Path) -> Result<(), String>,
 }
 
-fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Read) -> Result<Written, String> {
+fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<()> {
+    io::copy(src, dst)?;
+    dst.flush()?;
+    dst.sync()
+}
+
+fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Result<Written, String> {
     if kind == Kind::Dir {
         return Err(ERR_DIR.into());
     }
@@ -79,12 +137,12 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Read) -> Resul
         Ok(d) => d,
         Err(e) if e.denied => {
             let mut d = (ops.open_trunc)(target).map_err(|e| e.msg)?;
-            io::copy(src, &mut d).and_then(|_| d.flush()).map_err(|e| e.to_string())?;
+            fill(src, &mut *d).map_err(|e| format!("{ERR_DIRECT}\t{e}"))?;
             return Ok(Written { direct: true, warning: None });
         }
         Err(e) => return Err(e.msg),
     };
-    let copied = io::copy(src, &mut dst).and_then(|_| dst.flush());
+    let copied = fill(src, &mut *dst);
     drop(dst);
     if let Err(e) = copied {
         (ops.unlink)(&tmp).ok();
@@ -97,32 +155,43 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Read) -> Resul
         }
         return Ok(Written::default());
     }
-    let mut from = match (ops.open_read)(&tmp) {
-        Ok(f) => f,
+    let rewound = match src.rewind() {
+        Ok(r) => r,
         Err(e) => {
             (ops.unlink)(&tmp).ok();
-            return Err(e.msg);
+            return Err(e.to_string());
         }
+    };
+    let mut tmp_reader: Box<dyn Read>;
+    let from: &mut dyn Read = if rewound {
+        &mut *src
+    } else {
+        tmp_reader = match (ops.open_read)(&tmp) {
+            Ok(f) => f,
+            Err(e) => {
+                (ops.unlink)(&tmp).ok();
+                return Err(e.msg);
+            }
+        };
+        &mut *tmp_reader
     };
     let mut to = match (ops.open_trunc)(target) {
         Ok(f) => f,
-        Err(e) => {
-            drop(from);
+        Err(e) if e.definite => {
             (ops.unlink)(&tmp).ok();
             return Err(format!("{ERR_OPEN}\t{}", e.msg));
         }
+        Err(e) => return Err(format!("{ERR_UNKNOWN}\t{}\t{}", tmp.display(), e.msg)),
     };
-    let res = io::copy(&mut from, &mut to).and_then(|_| to.flush());
-    drop(to);
-    drop(from);
-    if let Err(e) = res {
+    if let Err(e) = fill(from, &mut *to) {
         return Err(format!("{ERR_PARTIAL}\t{}\t{e}", tmp.display()));
     }
+    drop(to);
     let warning = (ops.unlink)(&tmp).err().map(|e| format!("{}: {e}", tmp.display()));
     Ok(Written { direct: false, warning })
 }
 
-pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Read) -> Result<Written, String> {
+pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek) -> Result<Written, String> {
     let ops = Ops {
         create_tmp: &|p, m| fs.create_tmp(p, m),
         open_trunc: &|p| fs.open_trunc(p),
@@ -130,7 +199,7 @@ pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Read) -> Res
         rename: &|a, b| fs.rename(a, b),
         unlink: &|p| fs.unlink(p),
     };
-    write_with(&ops, fs.kind(target), target, src)
+    write_with(&ops, fs.kind(target), target, &mut Seekable(src))
 }
 
 fn local_kind(target: &Path) -> Kind {
@@ -163,21 +232,21 @@ pub fn write_local_with(
     make_tmp: &dyn Fn(&Path, u32) -> io::Result<std::fs::File>,
 ) -> Result<Written, String> {
     let ops = Ops {
-        create_tmp: &|p, m| make_tmp(p, m).map(|f| Box::new(f) as Box<dyn Write>).map_err(FsErr::from),
+        create_tmp: &|p, m| make_tmp(p, m).map(|f| Box::new(f) as Box<dyn Sink>).map_err(FsErr::from),
         open_trunc: &|p| {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(p)
-                .map(|f| Box::new(f) as Box<dyn Write>)
+                .map(|f| Box::new(f) as Box<dyn Sink>)
                 .map_err(FsErr::from)
         },
         open_read: &|p| std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>).map_err(FsErr::from),
         rename: &|a, b| std::fs::rename(a, b).map_err(|e| e.to_string()),
         unlink: &|p| std::fs::remove_file(p).map_err(|e| e.to_string()),
     };
-    write_with(&ops, local_kind(target), target, src)
+    write_with(&ops, local_kind(target), target, &mut Plain(src))
 }
 
 #[cfg(test)]
@@ -195,6 +264,12 @@ mod tests {
     }
 
     struct Cut(usize);
+    impl Seek for Cut {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+
     impl Read for Cut {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             if self.0 == 0 {
@@ -377,6 +452,7 @@ mod tests {
         open_target_err: Option<FsErr>,
         write_target_fail_after: Option<usize>,
         unlink_tmp_fails: bool,
+        reads: Rc<RefCell<usize>>,
     }
 
     struct MemFile {
@@ -402,8 +478,14 @@ mod tests {
         }
     }
 
+    impl Sink for MemFile {
+        fn sync(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     impl RemoteFs for Mem {
-        fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Write>, FsErr> {
+        fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Sink>, FsErr> {
             if let Some(e) = &self.tmp_err {
                 return Err(e.clone());
             }
@@ -414,7 +496,7 @@ mod tests {
             self.files.borrow_mut().insert(p.to_path_buf(), Vec::new());
             Ok(Box::new(MemFile { files: self.files.clone(), path: p.to_path_buf(), budget: None }))
         }
-        fn open_trunc(&self, p: &Path) -> Result<Box<dyn Write>, FsErr> {
+        fn open_trunc(&self, p: &Path) -> Result<Box<dyn Sink>, FsErr> {
             if let Some(e) = &self.open_target_err {
                 return Err(e.clone());
             }
@@ -422,6 +504,7 @@ mod tests {
             Ok(Box::new(MemFile { files: self.files.clone(), path: p.to_path_buf(), budget: self.write_target_fail_after }))
         }
         fn open_read(&self, p: &Path) -> Result<Box<dyn Read>, FsErr> {
+            *self.reads.borrow_mut() += 1;
             let v = self.files.borrow().get(p).cloned().ok_or_else(|| FsErr::other("missing"))?;
             Ok(Box::new(io::Cursor::new(v)))
         }
@@ -464,7 +547,7 @@ mod tests {
     #[test]
     fn remote_new_file_is_created_with_0644_and_renamed_without_chmod() {
         let m = Mem::default();
-        assert_eq!(write_remote(&m, Path::new("/r/fresh.txt"), &mut &b"x"[..]).unwrap(), Written::default());
+        assert_eq!(write_remote(&m, Path::new("/r/fresh.txt"), &mut io::Cursor::new(&b"x"[..])).unwrap(), Written::default());
         assert_eq!(m.files.borrow()[Path::new("/r/fresh.txt")], b"x");
         assert_eq!(m.files.borrow().len(), 1);
         assert_eq!(*m.tmp_modes.borrow(), vec![0o644]);
@@ -473,7 +556,7 @@ mod tests {
     #[test]
     fn remote_existing_file_is_streamed_in_place_and_temp_removed() {
         let m = with_file("/r/a b.txt", "old");
-        assert_eq!(write_remote(&m, Path::new("/r/a b.txt"), &mut &b"new"[..]).unwrap(), Written::default());
+        assert_eq!(write_remote(&m, Path::new("/r/a b.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap(), Written::default());
         assert_eq!(m.files.borrow()[Path::new("/r/a b.txt")], b"new");
         assert_eq!(m.files.borrow().len(), 1);
         assert_eq!(*m.tmp_modes.borrow(), vec![0o600]);
@@ -483,7 +566,7 @@ mod tests {
     fn remote_unopenable_target_reports_open_error_and_removes_temp() {
         let mut m = with_file("/r/a.txt", "old");
         m.open_target_err = Some(FsErr::other("permission denied"));
-        let e = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap_err();
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap_err();
         assert!(e.starts_with("INPLACE_OPEN\t"));
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
         assert!(parts(&m).is_empty());
@@ -493,7 +576,7 @@ mod tests {
     fn remote_failure_after_truncate_keeps_full_temp_copy() {
         let mut m = with_file("/r/a.txt", "old");
         m.write_target_fail_after = Some(2);
-        let e = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new data"[..]).unwrap_err();
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new data"[..])).unwrap_err();
         let kept = parts(&m);
         assert_eq!(kept.len(), 1);
         assert!(e.starts_with("INPLACE_PARTIAL\t"));
@@ -505,16 +588,44 @@ mod tests {
     fn remote_temp_removal_failure_is_only_a_warning() {
         let mut m = with_file("/r/a.txt", "old");
         m.unlink_tmp_fails = true;
-        let w = write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap();
+        let w = write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap();
         assert!(w.warning.is_some());
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
     }
 
     #[test]
+    #[test]
+    fn remote_overwrite_sends_data_from_source_not_back_from_temp() {
+        let m = with_file("/r/a.txt", "old");
+        let reads = m.reads.clone();
+        write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap();
+        assert_eq!(*reads.borrow(), 0);
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
+    }
+
+    #[test]
+    fn remote_transport_error_on_open_target_keeps_temp_and_says_unknown() {
+        let mut m = with_file("/r/a.txt", "old");
+        m.open_target_err = Some(FsErr::transport("connection lost"));
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap_err();
+        assert!(e.starts_with("INPLACE_UNKNOWN\t"));
+        assert_eq!(parts(&m).len(), 1);
+    }
+
+    #[test]
+    fn remote_direct_write_failure_is_reported_as_direct_partial() {
+        let mut m = with_file("/r/a.txt", "old");
+        m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
+        m.write_target_fail_after = Some(1);
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new data"[..])).unwrap_err();
+        assert!(e.starts_with("DIRECT_PARTIAL\t"));
+        assert!(parts(&m).is_empty());
+    }
+
     fn remote_directory_target_is_refused_without_side_effects() {
         let mut m = Mem::default();
         m.dirs.insert(PathBuf::from("/r/d"));
-        assert_eq!(write_remote(&m, Path::new("/r/d"), &mut &b"x"[..]).unwrap_err(), ERR_DIR);
+        assert_eq!(write_remote(&m, Path::new("/r/d"), &mut io::Cursor::new(&b"x"[..])).unwrap_err(), ERR_DIR);
         assert!(m.files.borrow().is_empty());
     }
 
@@ -531,12 +642,12 @@ mod tests {
     #[test]
     fn remote_denied_temp_writes_directly_but_quota_is_an_error() {
         let mut m = with_file("/r/a.txt", "old");
-        m.tmp_err = Some(FsErr { denied: true, msg: "permission denied".into() });
-        assert!(write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).unwrap().direct);
+        m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
+        assert!(write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap().direct);
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
         let mut m = with_file("/r/a.txt", "old");
         m.tmp_err = Some(FsErr::other("quota exceeded"));
-        assert!(write_remote(&m, Path::new("/r/a.txt"), &mut &b"new"[..]).is_err());
+        assert!(write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).is_err());
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
     }
 }

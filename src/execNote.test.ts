@@ -49,3 +49,10 @@ describe("errText anchoring", () => {
     expect(errText("INPLACE_OPEN\tdenied")).toContain("файл не изменён");
   });
 });
+
+describe("new write codes", () => {
+  it("renders unknown and direct-partial codes", () => {
+    expect(errText("INPLACE_UNKNOWN\t/r/.a.part\tlost")).toContain("/r/.a.part");
+    expect(errText("DIRECT_PARTIAL\tboom")).toContain("временной копии нет");
+  });
+});
