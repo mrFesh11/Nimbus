@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { DirResult, ExecOut, WriteInfo, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
+import type { DirResult, ExecOut, WriteInfo, WriteMode, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -37,10 +37,10 @@ export const ipc = {
   vaultStore: (id: string, value: string) => invoke<void>("vault_store", { id, value }),
   vaultForget: (id: string) => invoke<void>("vault_forget", { id }),
   vaultLock: () => invoke<void>("vault_lock"),
-  sftpUploadDir: (cfg: ServerCfg, local: string, remote: string) =>
-    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote }),
-  sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string) =>
-    invoke<DirResult>("sftp_download_dir", { cfg, remote, local }),
+  sftpUploadDir: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false) =>
+    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote, mode, allowDirect }),
+  sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false) =>
+    invoke<DirResult>("sftp_download_dir", { cfg, remote, local, mode, allowDirect }),
   clearSecret: (key: string) => invoke<void>("clear_secret", { key }),
   provideSecret: (key: string, value: string) => invoke<void>("provide_secret", { key, value }),
   trustHostKey: (label: string, fingerprint: string) =>
@@ -51,12 +51,12 @@ export const ipc = {
   sftpPreview: (cfg: ServerCfg, path: string) =>
     invoke<{ text: string | null; size: number }>("sftp_preview", { cfg, path }),
   sftpReadText: (cfg: ServerCfg, path: string) => invoke<string>("sftp_read_text", { cfg, path }),
-  sftpWriteText: (cfg: ServerCfg, path: string, content: string) =>
-    invoke<WriteInfo>("sftp_write_text", { cfg, path, content }),
-  sftpDownload: (cfg: ServerCfg, remote: string, local: string) =>
-    invoke<WriteInfo>("sftp_download", { cfg, remote, local }),
-  sftpUpload: (cfg: ServerCfg, local: string, remote: string) =>
-    invoke<WriteInfo>("sftp_upload", { cfg, local, remote }),
+  sftpWriteText: (cfg: ServerCfg, path: string, content: string, allowDirect = false) =>
+    invoke<WriteInfo>("sftp_write_text", { cfg, path, content, allowDirect }),
+  sftpDownload: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false) =>
+    invoke<WriteInfo>("sftp_download", { cfg, remote, local, mode, allowDirect }),
+  sftpUpload: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false) =>
+    invoke<WriteInfo>("sftp_upload", { cfg, local, remote, mode, allowDirect }),
   sftpRename: (cfg: ServerCfg, from: string, to: string) =>
     invoke<void>("sftp_rename", { cfg, from, to }),
   sftpDelete: (cfg: ServerCfg, path: string, isDir: boolean) =>

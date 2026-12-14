@@ -3,9 +3,10 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
-import type { FileEntry, ServerCfg } from "../types";
+import type { DirResult, FileEntry, ServerCfg, WriteInfo, WriteMode } from "../types";
 import type { ToastFn } from "./Toasts";
 import { useConflict } from "./Conflict";
+import { writeLoop, type Plan } from "./transfer";
 import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
 import { useDirPane } from "./useDirPane";
@@ -34,7 +35,7 @@ export function FilesView({ server, toast }: Props) {
   const [transfers, setTransfers] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [prog, setProg] = useState<{ done: number; total: number; name: string } | null>(null);
-  const { pick, dialog } = useConflict();
+  const { pick, confirmDirect, dialog } = useConflict();
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
   const busyRef = useRef(new Set<string>());
@@ -93,6 +94,32 @@ export function FilesView({ server, toast }: Props) {
   const uploadBlocked = (): boolean => !!local.sel && busyRef.current.has(slotKey("R", remote.path, local.sel));
   const downloadBlocked = (): boolean => !!remote.sel && busyRef.current.has(slotKey("L", local.path, remote.sel));
 
+  const runWrite = <T,>(
+    side: "L" | "R",
+    dir: string,
+    name: string,
+    srcIsDir: boolean,
+    run: (plan: Plan, allow: boolean) => Promise<T>
+  ) =>
+    writeLoop<T>({
+      fresh: () => (side === "R" ? ipc.sftpList(server, dir) : ipc.localList(dir)),
+      pick: (entries) => pick(name, entries, side === "L" && ci, srcIsDir),
+      claim: (n) => claim(slotKey(side, dir, n)),
+      release: (n) => release(slotKey(side, dir, n)),
+      confirmDirect,
+      alive: () => aliveRef.current,
+      run,
+    });
+
+  const modeOf = (plan: Plan, allow: boolean, isDir: boolean): WriteMode =>
+    plan.replace || (isDir && allow) ? "replace" : "create";
+
+  const afterWrite = (info: WriteInfo, head: string) => {
+    toastRef.current(`${head}${writeSuffix(info, t)}`);
+    const warn = writeWarning(info, t);
+    if (warn) toastRef.current(warn);
+  };
+
   useEffect(() => {
     let alive = true;
     const unlisten = getCurrentWebview().onDragDropEvent((ev) => {
@@ -104,25 +131,22 @@ export function FilesView({ server, toast }: Props) {
         if (!canTransfer()) return;
         void (async () => {
           const dir = remote.stateRef.current.path;
-          const entries = [...remote.stateRef.current.files];
           for (const src of paths) {
             if (!alive) return;
             const name = src.split(/[/\\]/).pop()!;
-            const target = await pick(name, entries, false, false);
-            if (target === null || !alive) continue;
-            const key = slotKey("R", dir, target);
-            if (!claim(key)) continue;
-            entries.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
             try {
-              setBusy(name);
-              await ipc.sftpUpload(server, src, join(dir, target));
+              const done = await runWrite("R", dir, name, false, async (plan, allow) => {
+                setBusy(name);
+                return ipc.sftpUpload(server, src, join(dir, plan.name), modeOf(plan, allow, false), allow);
+              });
               if (!alive) return;
-              setTransfers((n) => n + 1);
-              toastRef.current(`${t("Загружено:")} ${target}`);
+              if (done) {
+                setTransfers((n) => n + 1);
+                afterWrite(done.value, `${t("Загружено:")} ${done.plan.name}`);
+              }
             } catch (e) {
               if (alive) toastRef.current(`${t("Ошибка:")} ${errText(e, t)}`, true);
             } finally {
-              release(key);
               if (alive) setBusy(null);
             }
           }
@@ -141,27 +165,22 @@ export function FilesView({ server, toast }: Props) {
     const f = local.files.find((x) => x.name === local.sel);
     if (!f || !canTransfer()) return;
     const dir = remote.path;
-    const target = await pick(f.name, remote.files, false, f.ftype === "dir");
-    if (target === null || !aliveRef.current) return;
-    const key = slotKey("R", dir, target);
-    if (!claim(key)) return;
+    const isDir = f.ftype === "dir";
     try {
-      setBusy(f.name);
-      if (f.ftype === "dir") {
-        const r = await ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, target));
-        toast(`${t("Загружено:")} ${target} (${dirSummary(r, t)})`);
-      } else {
-        const info = await ipc.sftpUpload(server, join(local.path, f.name), join(dir, target));
-        toast(`${t("Загружено:")} ${target}${writeSuffix(info, t)}`);
-        const warn = writeWarning(info, t);
-        if (warn) toast(warn);
-      }
+      const done = await runWrite("R", dir, f.name, isDir, async (plan, allow) => {
+        setBusy(f.name);
+        const mode = modeOf(plan, allow, isDir);
+        if (isDir) return ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, plan.name), mode, allow);
+        return ipc.sftpUpload(server, join(local.path, f.name), join(dir, plan.name), mode, allow);
+      });
+      if (!done || !aliveRef.current) return;
       setTransfers((n) => n + 1);
-      if (aliveRef.current && remote.stateRef.current.path === dir) void remote.go(dir);
+      if (isDir) toast(`${t("Загружено:")} ${done.plan.name} (${dirSummary(done.value as DirResult, t)})`);
+      else afterWrite(done.value as WriteInfo, `${t("Загружено:")} ${done.plan.name}`);
+      if (remote.stateRef.current.path === dir) void remote.go(dir);
     } catch (e) {
       if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
     } finally {
-      release(key);
       if (aliveRef.current) {
         setBusy(null);
         setProg(null);
@@ -174,28 +193,22 @@ export function FilesView({ server, toast }: Props) {
     const f = remote.files.find((x) => x.name === remote.sel);
     if (!f || !canTransfer()) return;
     const dir = local.path;
-    const fresh = await ipc.localList(dir).catch(() => local.files);
-    const target = await pick(f.name, fresh, ci, f.ftype === "dir");
-    if (target === null || !aliveRef.current) return;
-    const key = slotKey("L", dir, target);
-    if (!claim(key)) return;
+    const isDir = f.ftype === "dir";
     try {
-      setBusy(f.name);
-      if (f.ftype === "dir") {
-        const r = await ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, target));
-        toast(`${t("Скачано:")} ${target} (${dirSummary(r, t)})`);
-      } else {
-        const info = await ipc.sftpDownload(server, join(remote.path, f.name), join(dir, target));
-        toast(`${t("Скачано:")} ${target} → ${dir}${writeSuffix(info, t)}`);
-        const warn = writeWarning(info, t);
-        if (warn) toast(warn);
-      }
+      const done = await runWrite("L", dir, f.name, isDir, async (plan, allow) => {
+        setBusy(f.name);
+        const mode = modeOf(plan, allow, isDir);
+        if (isDir) return ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, plan.name), mode, allow);
+        return ipc.sftpDownload(server, join(remote.path, f.name), join(dir, plan.name), mode, allow);
+      });
+      if (!done || !aliveRef.current) return;
       setTransfers((n) => n + 1);
-      if (aliveRef.current && local.stateRef.current.path === dir) void local.go(dir);
+      if (isDir) toast(`${t("Скачано:")} ${done.plan.name} (${dirSummary(done.value as DirResult, t)})`);
+      else afterWrite(done.value as WriteInfo, `${t("Скачано:")} ${done.plan.name} → ${dir}`);
+      if (local.stateRef.current.path === dir) void local.go(dir);
     } catch (e) {
       if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
     } finally {
-      release(key);
       if (aliveRef.current) {
         setBusy(null);
         setProg(null);

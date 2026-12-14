@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
 import { useConflict } from "./Conflict";
+import { errCode, writeLoop } from "./transfer";
 import { localCaseInsensitive } from "../fileNames";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
@@ -100,7 +101,7 @@ export function Explorer({ server, toast }: Props) {
   const [vScroll, setVScroll] = useState(0);
   const [vHeight, setVHeight] = useState(600);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
-  const { pick, dialog } = useConflict();
+  const { pick, confirmDirect, dialog } = useConflict();
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
   const busyRef = useRef(new Set<string>());
@@ -143,7 +144,13 @@ export function Explorer({ server, toast }: Props) {
     if (!editor || editor.saving) return;
     setEditor({ ...editor, saving: true });
     try {
-      const info = await ipc.sftpWriteText(server, editor.path, editor.content);
+      let info;
+      try {
+        info = await ipc.sftpWriteText(server, editor.path, editor.content);
+      } catch (e) {
+        if (errCode(e) !== "NEED_DIRECT" || !(await confirmDirect())) throw e;
+        info = await ipc.sftpWriteText(server, editor.path, editor.content, true);
+      }
       toast(`${t("Сохранено")}${writeSuffix(info, t)}`);
       const warn = writeWarning(info, t);
       if (warn) toast(warn);
@@ -233,30 +240,33 @@ export function Explorer({ server, toast }: Props) {
 
   const uploadFiles = async (paths: string[]) => {
     const dir = pathRef.current;
-    const entries = [...entriesRef.current];
     for (const local of paths) {
       if (!aliveRef.current) return;
       const name = local.split(/[/\\]/).pop()!;
-      const target = await pick(name, entries, false, false);
-      if (target === null || !aliveRef.current) continue;
-      const key = joinPath(dir, target);
-      if (busyRef.current.has(key)) {
-        toast(t("Эта передача уже выполняется"), true);
-        continue;
-      }
-      busyRef.current.add(key);
-      entries.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
       try {
-        const info = await ipc.sftpUpload(server, local, key);
-        if (aliveRef.current) {
-          toast(`${t("Загружено:")} ${target}${writeSuffix(info, t)}`);
-          const warn = writeWarning(info, t);
+        const done = await writeLoop({
+          fresh: () => ipc.sftpList(server, dir),
+          pick: (entries) => pick(name, entries, false, false),
+          claim: (n) => {
+            if (busyRef.current.has(joinPath(dir, n))) {
+              toast(t("Эта передача уже выполняется"), true);
+              return false;
+            }
+            busyRef.current.add(joinPath(dir, n));
+            return true;
+          },
+          release: (n) => busyRef.current.delete(joinPath(dir, n)),
+          confirmDirect,
+          alive: () => aliveRef.current,
+          run: (plan, allow) => ipc.sftpUpload(server, local, joinPath(dir, plan.name), plan.replace ? "replace" : "create", allow),
+        });
+        if (done && aliveRef.current) {
+          toast(`${t("Загружено:")} ${done.plan.name}${writeSuffix(done.value, t)}`);
+          const warn = writeWarning(done.value, t);
           if (warn) toast(warn);
         }
       } catch (e) {
         if (aliveRef.current) toast(`${t("Ошибка загрузки")} ${name}: ${errText(e, t)}`, true);
-      } finally {
-        busyRef.current.delete(key);
       }
     }
     if (aliveRef.current && pathRef.current === dir) void load(dir);
@@ -356,24 +366,35 @@ export function Explorer({ server, toast }: Props) {
         const dest = await saveDialog({ defaultPath: files[0].name });
         if (!dest) return;
         setBusy(true);
-        await ipc.sftpDownload(server, joinPath(path, files[0].name), dest);
+        try {
+          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, "replace");
+        } catch (e) {
+          if (errCode(e) !== "NEED_DIRECT" || !(await confirmDirect())) throw e;
+          await ipc.sftpDownload(server, joinPath(path, files[0].name), dest, "replace", true);
+        }
         toast(`${t("Скачано:")} ${files[0].name}`);
       } else {
         const dir = await openDialog({ directory: true });
         if (!dir || Array.isArray(dir)) return;
         setBusy(true);
-        const existing = await ipc.localList(dir).catch(() => [] as FileEntry[]);
-        for (const f of files.filter((x) => x.ftype !== "dir")) {
-          const target = await pick(f.name, existing, ci, false);
-          if (target === null || !aliveRef.current) continue;
-          existing.push({ name: target, ftype: "file", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry);
-          await ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${target}`);
+        const list = files.filter((x) => x.ftype !== "dir");
+        for (const f of list) {
+          if (!aliveRef.current) break;
+          await writeLoop({
+            fresh: () => ipc.localList(dir),
+            pick: (entries) => pick(f.name, entries, ci, false),
+            claim: () => true,
+            release: () => {},
+            confirmDirect,
+            alive: () => aliveRef.current,
+            run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${plan.name}`, plan.replace ? "replace" : "create", allow),
+          });
         }
         const skipped = files.filter((x) => x.ftype === "dir").length;
         toast(`${t("Скачано файлов:")} ${files.length - skipped}${skipped ? `, ${t("директории пропущены")} (${skipped})` : ""}`);
       }
     } catch (e) {
-      toast(`${t("Ошибка скачивания:")} ${e}`, true);
+      toast(`${t("Ошибка скачивания:")} ${errText(e, t)}`, true);
     } finally {
       setBusy(false);
     }

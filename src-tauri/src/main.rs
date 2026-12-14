@@ -396,13 +396,15 @@ async fn sftp_write_text(
     cfg: ServerCfg,
     path: String,
     content: String,
+    allow_direct: bool,
 ) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let fs = ssh::SftpFs(&sftp);
-            atomic::write_remote(&fs, Path::new(&path), &mut std::io::Cursor::new(content.as_bytes()))
+            let o = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct };
+            atomic::write_remote(&fs, Path::new(&path), &mut std::io::Cursor::new(content.as_bytes()), o)
         })
     })
     .await
@@ -414,13 +416,15 @@ async fn sftp_download(
     cfg: ServerCfg,
     remote: String,
     local: String,
+    mode: atomic::WriteMode,
+    allow_direct: bool,
 ) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = sftp.open(Path::new(&remote)).map_err(|e| e.to_string())?;
-            atomic::write_local(Path::new(&local), &mut src)
+            atomic::write_local(Path::new(&local), &mut src, atomic::Opts { mode, allow_direct })
         })
     })
     .await
@@ -432,6 +436,8 @@ async fn sftp_upload(
     cfg: ServerCfg,
     local: String,
     remote: String,
+    mode: atomic::WriteMode,
+    allow_direct: bool,
 ) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
     blocking(move || {
@@ -439,7 +445,7 @@ async fn sftp_upload(
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = std::fs::File::open(&local).map_err(|e| e.to_string())?;
             let fs = ssh::SftpFs(&sftp);
-            atomic::write_remote(&fs, Path::new(&remote), &mut src)
+            atomic::write_remote(&fs, Path::new(&remote), &mut src, atomic::Opts { mode, allow_direct })
         })
     })
     .await
@@ -494,6 +500,7 @@ fn upload_dir_rec(
     remote: &str,
     total: usize,
     agg: &mut DirResult,
+    o: atomic::Opts,
 ) -> Result<(), String> {
     fs.0.mkdir(Path::new(remote), 0o755).ok();
     for entry in std::fs::read_dir(local).map_err(|e| e.to_string())? {
@@ -501,10 +508,10 @@ fn upload_dir_rec(
         let name = entry.file_name().to_string_lossy().into_owned();
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), name);
         if entry.path().is_dir() {
-            upload_dir_rec(app, fs, &entry.path(), &child_remote, total, agg)?;
+            upload_dir_rec(app, fs, &entry.path(), &child_remote, total, agg, o)?;
         } else {
             let mut src = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
-            let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src).map_err(|e| agg.ctx(e))?;
+            let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src, o).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
             let _ = app.emit("transfer-progress", (agg.count, total, name));
         }
@@ -519,6 +526,7 @@ fn download_dir_rec(
     local: &Path,
     total: usize,
     agg: &mut DirResult,
+    o: atomic::Opts,
 ) -> Result<(), String> {
     std::fs::create_dir_all(local).map_err(|e| e.to_string())?;
     let list = sftp.readdir(Path::new(remote)).map_err(|e| e.to_string())?;
@@ -530,10 +538,10 @@ fn download_dir_rec(
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), name);
         let child_local = local.join(&name);
         if st.is_dir() {
-            download_dir_rec(app, sftp, &child_remote, &child_local, total, agg)?;
+            download_dir_rec(app, sftp, &child_remote, &child_local, total, agg, o)?;
         } else {
             let mut src = sftp.open(Path::new(&child_remote)).map_err(|e| e.to_string())?;
-            let w = atomic::write_local(&child_local, &mut src).map_err(|e| agg.ctx(e))?;
+            let w = atomic::write_local(&child_local, &mut src, o).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
             let _ = app.emit("transfer-progress", (agg.count, total, name));
         }
@@ -563,6 +571,8 @@ async fn sftp_upload_dir(
     cfg: ServerCfg,
     local: String,
     remote: String,
+    mode: atomic::WriteMode,
+    allow_direct: bool,
 ) -> Result<DirResult, String> {
     let controls = state.controls.clone();
     blocking(move || {
@@ -571,7 +581,7 @@ async fn sftp_upload_dir(
             let total = count_local_files(Path::new(&local));
             let mut agg = DirResult::default();
             let fs = ssh::SftpFs(&sftp);
-            upload_dir_rec(&app, &fs, Path::new(&local), &remote, total, &mut agg)?;
+            upload_dir_rec(&app, &fs, Path::new(&local), &remote, total, &mut agg, atomic::Opts { mode, allow_direct })?;
             Ok(agg)
         })
     })
@@ -585,6 +595,8 @@ async fn sftp_download_dir(
     cfg: ServerCfg,
     remote: String,
     local: String,
+    mode: atomic::WriteMode,
+    allow_direct: bool,
 ) -> Result<DirResult, String> {
     let controls = state.controls.clone();
     blocking(move || {
@@ -592,7 +604,7 @@ async fn sftp_download_dir(
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_remote_files(&sftp, &remote);
             let mut agg = DirResult::default();
-            download_dir_rec(&app, &sftp, &remote, Path::new(&local), total, &mut agg)?;
+            download_dir_rec(&app, &sftp, &remote, Path::new(&local), total, &mut agg, atomic::Opts { mode, allow_direct })?;
             Ok(agg)
         })
     })

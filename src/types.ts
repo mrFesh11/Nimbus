@@ -201,3 +201,5 @@ export interface DirResult {
   direct: number;
   warnings: string[];
 }
+
+export type WriteMode = "create" | "replace";

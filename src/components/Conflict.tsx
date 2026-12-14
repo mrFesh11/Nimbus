@@ -2,19 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { copyName, findEntry, replaceAllowed } from "../fileNames";
 import { useT } from "../i18n";
 import type { FileEntry } from "../types";
+import type { Plan } from "./transfer";
 
 export type ConflictChoice = { kind: "replace" } | { kind: "copy"; name: string } | { kind: "cancel" };
 
-interface Pending {
-  name: string;
-  copy: string;
-  canReplace: boolean;
-}
+type Pending = { kind: "conflict"; name: string; copy: string; canReplace: boolean } | { kind: "direct" };
 
 export function useConflict() {
   const t = useT();
   const [pending, setPending] = useState<Pending | null>(null);
   const resolver = useRef<((c: ConflictChoice) => void) | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const aliveRef = useRef(true);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -25,22 +24,18 @@ export function useConflict() {
     };
   }, []);
 
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const aliveRef = useRef(true);
-
-  const askNow = (name: string, taken: string[], canReplace: boolean, ci: boolean) =>
+  const show = (p: Pending) =>
     new Promise<ConflictChoice>((resolve) => {
       if (!aliveRef.current) {
         resolve({ kind: "cancel" });
         return;
       }
       resolver.current = resolve;
-      setPending({ name, copy: copyName(name, taken, ci), canReplace });
+      setPending(p);
     });
 
-  const ask = useCallback((name: string, taken: Iterable<string>, canReplace: boolean, ci: boolean) => {
-    const list = [...taken];
-    const run = queue.current.then(() => askNow(name, list, canReplace, ci));
+  const enqueue = useCallback((make: () => Pending) => {
+    const run = queue.current.then(() => show(make()));
     queue.current = run.catch(() => undefined);
     return run;
   }, []);
@@ -52,40 +47,67 @@ export function useConflict() {
   };
 
   const pick = useCallback(
-    async (name: string, entries: FileEntry[], ci: boolean, srcIsDir: boolean | null): Promise<string | null> => {
+    async (name: string, entries: FileEntry[], ci: boolean, srcIsDir: boolean | null): Promise<Plan | null> => {
       const hit = findEntry(entries, name, ci);
-      if (!hit) return name;
-      const choice = await ask(
+      if (!hit) return { name, replace: false };
+      const taken = entries.map((e) => e.name);
+      const choice = await enqueue(() => ({
+        kind: "conflict",
         name,
-        entries.map((e) => e.name),
-        replaceAllowed(hit, srcIsDir),
-        ci
-      );
+        copy: copyName(name, taken, ci),
+        canReplace: replaceAllowed(hit, srcIsDir),
+      }));
       if (choice.kind === "cancel") return null;
-      return choice.kind === "copy" ? choice.name : hit.name;
+      return choice.kind === "copy" ? { name: choice.name, replace: false } : { name: hit.name, replace: true };
     },
-    [ask]
+    [enqueue]
   );
+
+  const confirmDirect = useCallback(async (): Promise<boolean> => {
+    const choice = await enqueue(() => ({ kind: "direct" }));
+    return choice.kind === "replace";
+  }, [enqueue]);
 
   const dialog = pending ? (
     <div className="overlay" style={{ zIndex: 130 }}>
-      <div className="modal" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">{t("Такое имя уже есть")}</div>
-        <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
-          <span className="mono">{pending.name}</span>
-          {!pending.canReplace && <div style={{ marginTop: 8 }}>{t("Заменить нельзя: тип не совпадает")}</div>}
-        </div>
-        <div className="modal-foot">
-          <span style={{ flex: 1 }} />
-          <div className="btn-text" onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</div>
-          <div className="btn-text" onClick={() => finish({ kind: "copy", name: pending.copy })}>
-            {t("Сохранить как")} {pending.copy}
-          </div>
-          {pending.canReplace && <div className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Заменить")}</div>}
-        </div>
+      <div className="modal" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
+        {pending.kind === "direct" ? (
+          <>
+            <div className="modal-head">{t("Нельзя создать временный файл")}</div>
+            <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
+              {t("Нельзя создать временный файл в этой папке. Запись пойдёт напрямую, без копии: при обрыве связи файл останется повреждённым. Продолжить?")}
+            </div>
+            <div className="modal-foot">
+              <span style={{ flex: 1 }} />
+              <div className="btn-text" onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</div>
+              <div className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Продолжить")}</div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="modal-head">{t("Такое имя уже есть")}</div>
+            <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
+              <span className="mono">{pending.name}</span>
+              {!pending.canReplace && <div style={{ marginTop: 8 }}>{t("Заменить нельзя: тип не совпадает")}</div>}
+              {pending.canReplace && (
+                <div style={{ marginTop: 8 }}>
+                  {t("При обрыве связи во время замены файл может остаться записанным частично — полная новая версия сохранится рядом во временном файле")}
+                </div>
+              )}
+            </div>
+            <div className="modal-foot">
+              <span style={{ flex: 1 }} />
+              <div className="btn-text" onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</div>
+              <div className="btn-text" onClick={() => finish({ kind: "copy", name: pending.copy })}>
+                {t("Сохранить как")} {pending.copy}
+              </div>
+              {pending.canReplace && <div className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Заменить")}</div>}
+            </div>
+          </>
+        )}
       </div>
     </div>
   ) : null;
 
-  return { pick, dialog };
+  return { pick, confirmDirect, dialog };
 }

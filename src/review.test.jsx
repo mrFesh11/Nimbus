@@ -201,11 +201,15 @@ it("upload and download paths", async () => {
     a,
     "/home/local.txt",
     "/local.txt",
+    "create",
+    false,
   );
   expect(ipc.sftpDownload).toHaveBeenCalledWith(
     a,
     "/report.txt",
     "/home/report.txt",
+    "create",
+    false,
   );
 });
 it("SFTP file drop after changing host", async () => {
@@ -345,13 +349,13 @@ const press = async (prefix) =>
 it("replace sends the original name", async () => {
   await conflictSetup();
   await press("Заменить");
-  expect(ipc.sftpUpload).toHaveBeenCalledWith(a, "/report.txt", "/report.txt");
+  expect(ipc.sftpUpload).toHaveBeenCalledWith(a, "/report.txt", "/report.txt", "replace", false);
 });
 
 it("save as sends a free copy name", async () => {
   await conflictSetup();
   await press("Сохранить как");
-  expect(ipc.sftpUpload).toHaveBeenCalledWith(a, "/report.txt", "/report (1).txt");
+  expect(ipc.sftpUpload).toHaveBeenCalledWith(a, "/report.txt", "/report (1).txt", "create", false);
 });
 
 it("cancel sends nothing", async () => {
@@ -370,4 +374,107 @@ it("transfers are blocked while a folder is loading", async () => {
   await step(() => drag.fn({ payload: { type: "drop", paths: ["/home/item.txt"] } }));
   expect(ipc.sftpUpload).not.toHaveBeenCalled();
   await step(() => release([]));
+});
+it("rename the actual name field keeps current session", async () => {
+  await start();
+  await step(() => by("srv-row")[0].props.onClick());
+  await openEditor();
+  await step(() =>
+    ui.root
+      .findByProps({ placeholder: "prod-web-01" })
+      .props.onChange({ target: { value: "RENAMED" } }),
+  );
+  await save();
+  expect(by("statusbar")[0].findAllByType("span")[1].children).toContain(
+    "RENAMED",
+  );
+  expect(ipc.termClose).not.toHaveBeenCalled();
+  expect(ipc.termOpen).toHaveBeenCalledTimes(1);
+});
+it("ask before uploading a file created on the host after the listing", async () => {
+  await files();
+  ipc.sftpList = vi.fn(async () => [entry("local.txt"), entry("report.txt")]);
+  await step(() => row("local.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  console.log(
+    "new remote list calls before upload",
+    ipc.sftpList.mock.invocationCallOrder,
+    "write",
+    ipc.sftpUpload.mock.invocationCallOrder,
+  );
+  expect(ipc.sftpUpload).not.toHaveBeenCalled();
+});
+it("ask before dropping a file created on the host after the listing", async () => {
+  await files();
+  ipc.sftpList = vi.fn(async () => [entry("local.txt"), entry("report.txt")]);
+  await step(() =>
+    drag.fn({ payload: { type: "drop", paths: ["/home/local.txt"] } }),
+  );
+  console.log(
+    "new remote list calls before drop",
+    ipc.sftpList.mock.invocationCallOrder,
+    "write",
+    ipc.sftpUpload.mock.invocationCallOrder,
+  );
+  expect(ipc.sftpUpload).not.toHaveBeenCalled();
+});
+it("do not proceed with download after failed fresh local list", async () => {
+  await files();
+  ipc.localList = vi.fn(async () => {
+    throw new Error("unavailable");
+  });
+  await step(() => row("report.txt").props.onClick());
+  await step(() => by("btn-ghost")[1].props.onClick());
+  expect(ipc.sftpDownload).not.toHaveBeenCalled();
+});
+it("ask before downloading when fresh local list reveals conflict", async () => {
+  await files();
+  ipc.localList = vi.fn(async () => [entry("report.txt")]);
+  await step(() => row("report.txt").props.onClick());
+  await step(() => by("btn-ghost")[1].props.onClick());
+  expect(ipc.sftpDownload).not.toHaveBeenCalled();
+  await press("Отмена");
+});
+
+it("conflict from the backend returns to the dialog and sends nothing else", async () => {
+  await files();
+  let lists = 0;
+  ipc.sftpList = vi.fn(async () => (++lists > 1 ? [entry("local.txt"), entry("report.txt")] : [entry("report.txt")]));
+  let n = 0;
+  ipc.sftpUpload = vi.fn(async () => {
+    n++;
+    if (n === 1) throw "CONFLICT";
+    return { direct: false, warning: null };
+  });
+  await step(() => row("local.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpUpload.mock.calls[0][3]).toBe("create");
+  await press("Отмена");
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(1);
+});
+
+it("need-direct asks before writing without a temp file", async () => {
+  await files();
+  ipc.sftpUpload = vi.fn(async (_c, _l, _r, _m, allow) => {
+    if (!allow) throw "NEED_DIRECT";
+    return { direct: true, warning: null };
+  });
+  await step(() => row("local.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(1);
+  await press("Продолжить");
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(2);
+  expect(ipc.sftpUpload.mock.calls[1][4]).toBe(true);
+});
+
+it("need-direct cancelled writes nothing more", async () => {
+  await files();
+  ipc.sftpUpload = vi.fn(async () => {
+    throw "NEED_DIRECT";
+  });
+  await step(() => row("local.txt").props.onClick());
+  await step(() => by("btn-ghost")[0].props.onClick());
+  await press("Отмена");
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(1);
 });

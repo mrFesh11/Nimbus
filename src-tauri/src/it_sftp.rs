@@ -31,12 +31,19 @@ fn fresh() -> ControlMap {
     Arc::new(Mutex::new(HashMap::new()))
 }
 
-fn upload_from(remote: &Path, src: &mut dyn atomic::ReadSeek) -> Result<Written, String> {
+const REPLACE: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: false };
+const CREATE: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+
+fn upload_opts(remote: &Path, src: &mut dyn atomic::ReadSeek, o: atomic::Opts) -> Result<Written, String> {
     let src = std::cell::RefCell::new(src);
     ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
         let sftp = sess.sftp().map_err(|e| e.to_string())?;
-        atomic::write_remote(&SftpFs(&sftp), remote, &mut **src.borrow_mut())
+        atomic::write_remote(&SftpFs(&sftp), remote, &mut **src.borrow_mut(), o)
     })
+}
+
+fn upload_from(remote: &Path, src: &mut dyn atomic::ReadSeek) -> Result<Written, String> {
+    upload_opts(remote, src, REPLACE)
 }
 
 fn upload(remote: &Path, data: &[u8]) -> Result<Written, String> {
@@ -47,7 +54,7 @@ fn download(remote: &Path, local: &Path) -> Result<Written, String> {
     ssh::with_session(&fresh(), &cfg(), Retry::Safe, |sess| {
         let sftp = sess.sftp().map_err(|e| e.to_string())?;
         let mut src = sftp.open(remote).map_err(|e| e.to_string())?;
-        atomic::write_local(local, &mut src)
+        atomic::write_local(local, &mut src, REPLACE)
     })
 }
 
@@ -286,52 +293,142 @@ fn it_download_small_both_cases() {
 #[test]
 #[ignore]
 fn it_abort_during_temp_transfer_keeps_original() {
-    let t = dir().join("abort1.txt");
-    upload(&t, b"orig").unwrap();
-    let mut r = KillAfter { data: pattern(20 * 1024 * 1024, 5), pos: 0, at: 5 * 1024 * 1024, done: false };
-    let res = upload_from(&t, &mut r);
-    println!("IT abort1: {res:?}");
-    assert!(res.is_err());
-    assert_eq!(read_remote(&t), b"orig");
-    println!("IT abort1 leftovers on server: {:?}", parts());
+    for attempt in 0..3 {
+        let t = dir().join(format!("abort1-{attempt}.txt"));
+        upload(&t, b"orig").unwrap();
+        let mut r = KillAfter { data: pattern(20 * 1024 * 1024, 5), pos: 0, at: 5 * 1024 * 1024, done: false };
+        let res = upload_from(&t, &mut r);
+        println!("IT abort1 attempt {attempt}: {res:?}");
+        if res.is_ok() {
+            continue;
+        }
+        assert_eq!(read_remote(&t), b"orig");
+        println!("IT abort1 leftovers on server: {:?}", parts());
+        return;
+    }
+    panic!("INCONCLUSIVE: the break never happened in 3 attempts");
 }
 
 #[test]
 #[ignore]
 fn it_abort_during_in_place_copy_keeps_full_temp() {
-    let t = dir().join("abort2.txt");
-    upload(&t, b"orig").unwrap();
-    let full = pattern(20 * 1024 * 1024, 7);
-    let target = t.clone();
-    let watcher = std::thread::spawn(move || {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while std::time::Instant::now() < end {
-            let sz = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
-                Ok(sess.sftp().map_err(|e| e.to_string())?.stat(&target).ok().and_then(|s| s.size))
-            })
-            .ok()
-            .flatten();
-            if matches!(sz, Some(s) if s >= 1024 * 1024 && s < 20 * 1024 * 1024) {
-                kill_session();
-                return true;
+    for attempt in 0..3 {
+        let t = dir().join(format!("abort2-{attempt}.txt"));
+        upload(&t, b"orig").unwrap();
+        let full = pattern(20 * 1024 * 1024, 7);
+        let target = t.clone();
+        let watcher = std::thread::spawn(move || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::time::Instant::now() < end {
+                let sz = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+                    Ok(sess.sftp().map_err(|e| e.to_string())?.stat(&target).ok().and_then(|s| s.size))
+                })
+                .ok()
+                .flatten();
+                if matches!(sz, Some(s) if s >= 1024 * 1024 && s < 20 * 1024 * 1024) {
+                    kill_session();
+                    return true;
+                }
             }
+            false
+        });
+        let res = upload(&t, &full);
+        let caught = watcher.join().unwrap();
+        println!("IT abort2 attempt {attempt}: caught={caught} res={:?}", res.as_ref().map(|_| "ok").map_err(|e| e.chars().take(120).collect::<String>()));
+        if !caught || res.is_ok() {
+            continue;
         }
-        false
-    });
-    let res = upload(&t, &full);
-    let caught = watcher.join().unwrap();
-    println!("IT abort2: caught={caught} res={:?}", res.as_ref().map(|_| "ok").map_err(|e| e.chars().take(120).collect::<String>()));
-    if !caught || res.is_ok() {
-        println!("IT abort2 INCONCLUSIVE: transfer finished before the kill");
+        let e = res.unwrap_err();
+        assert!(e.starts_with("INPLACE_PARTIAL\t"), "{e}");
+        let tmp = PathBuf::from(e.split('\t').nth(1).unwrap());
+        let s = scratch("abort2");
+        download(&tmp, &s.join("tmp.bin")).unwrap();
+        std::fs::write(s.join("full.bin"), &full).unwrap();
+        assert_eq!(sha(&s.join("tmp.bin")), sha(&s.join("full.bin")));
+        println!("IT abort2: kept temp {} with full content, target size {:?}", tmp.display(), stat(&t).size);
+        std::fs::remove_dir_all(&s).ok();
         return;
     }
-    let e = res.unwrap_err();
-    assert!(e.starts_with("INPLACE_PARTIAL\t"), "{e}");
-    let tmp = PathBuf::from(e.split('\t').nth(1).unwrap());
-    let s = scratch("abort2");
-    download(&tmp, &s.join("tmp.bin")).unwrap();
-    std::fs::write(s.join("full.bin"), &full).unwrap();
-    assert_eq!(sha(&s.join("tmp.bin")), sha(&s.join("full.bin")));
-    println!("IT abort2: kept temp {} with full content, target size {:?}", tmp.display(), stat(&t).size);
+    panic!("INCONCLUSIVE: the break never happened in 3 attempts");
+}
+
+fn remote_sha(p: &Path, s: &Path) -> String {
+    let local = s.join("probe.bin");
+    download(p, &local).unwrap();
+    sha(&local)
+}
+
+#[test]
+#[ignore]
+fn it_create_over_existing_gives_conflict_and_keeps_sha() {
+    let s = scratch("conflict");
+    let t = dir().join("exists.bin");
+    upload(&t, &pattern(1024 * 1024, 3)).unwrap();
+    let before = remote_sha(&t, &s);
+    let e = upload_opts(&t, &mut std::io::Cursor::new(pattern(1024 * 1024, 4)), CREATE).unwrap_err();
+    assert_eq!(e, "CONFLICT");
+    assert_eq!(remote_sha(&t, &s), before);
+    assert!(parts_of("exists.bin").is_empty());
+    std::fs::remove_dir_all(&s).ok();
+}
+
+struct AppearOnRename<'a> {
+    inner: SftpFs<'a>,
+    sftp: &'a ssh2::Sftp,
+    target: PathBuf,
+}
+
+impl atomic::RemoteFs for AppearOnRename<'_> {
+    fn create_tmp(&self, p: &Path, m: u32) -> Result<Box<dyn atomic::Sink>, atomic::FsErr> {
+        self.inner.create_tmp(p, m)
+    }
+    fn open_trunc(&self, p: &Path) -> Result<Box<dyn atomic::Sink>, atomic::FsErr> {
+        self.inner.open_trunc(p)
+    }
+    fn open_read(&self, p: &Path) -> Result<Box<dyn Read>, atomic::FsErr> {
+        self.inner.open_read(p)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.sftp.create(&self.target).unwrap().write_all(b"theirs").unwrap();
+        self.inner.rename(from, to)
+    }
+    fn unlink(&self, p: &Path) -> Result<(), String> {
+        self.inner.unlink(p)
+    }
+    fn kind(&self, p: &Path) -> atomic::Kind {
+        self.inner.kind(p)
+    }
+}
+
+#[test]
+#[ignore]
+fn it_create_target_appearing_before_rename_gives_conflict() {
+    let t = dir().join("race.txt");
+    let res = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+        let sftp = sess.sftp().map_err(|e| e.to_string())?;
+        sftp.unlink(&t).ok();
+        let fs = AppearOnRename { inner: SftpFs(&sftp), sftp: &sftp, target: t.clone() };
+        atomic::write_remote(&fs, &t, &mut std::io::Cursor::new(&b"mine"[..]), CREATE)
+    });
+    assert_eq!(res.unwrap_err(), "CONFLICT");
+    assert_eq!(read_remote(&t), b"theirs");
+    assert!(parts_of("race.txt").is_empty());
+}
+
+#[test]
+#[ignore]
+fn it_need_direct_in_unwritable_directory_keeps_target() {
+    let s = scratch("direct");
+    let t = dir().join("ro").join("locked.txt");
+    let before = remote_sha(&t, &s);
+    let e = upload_opts(&t, &mut std::io::Cursor::new(&b"new content"[..]), REPLACE).unwrap_err();
+    assert_eq!(e, "NEED_DIRECT");
+    assert_eq!(remote_sha(&t, &s), before);
+    let allow = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: true };
+    let w = upload_opts(&t, &mut std::io::Cursor::new(&b"new content"[..]), allow).unwrap();
+    assert!(w.direct);
+    assert_eq!(read_remote(&t), b"new content");
+    let c = upload_opts(&dir().join("ro").join("fresh.txt"), &mut std::io::Cursor::new(&b"x"[..]), CREATE).unwrap_err();
+    assert_eq!(c, "NEED_DIRECT");
     std::fs::remove_dir_all(&s).ok();
 }

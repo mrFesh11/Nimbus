@@ -1,5 +1,5 @@
 use rand::RngCore;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -8,8 +8,23 @@ pub const ERR_OPEN: &str = "INPLACE_OPEN";
 pub const ERR_UNKNOWN: &str = "INPLACE_UNKNOWN";
 pub const ERR_PARTIAL: &str = "INPLACE_PARTIAL";
 pub const ERR_DIRECT: &str = "DIRECT_PARTIAL";
+pub const ERR_CONFLICT: &str = "CONFLICT";
+pub const ERR_NEED_DIRECT: &str = "NEED_DIRECT";
 const NAME_MAX: usize = 255;
 const TMP_FIXED: usize = 1 + 8 + 8 + 5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteMode {
+    Create,
+    Replace,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Opts {
+    pub mode: WriteMode,
+    pub allow_direct: bool,
+}
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize)]
 pub struct Written {
@@ -119,6 +134,7 @@ struct Ops<'a> {
     open_read: &'a dyn Fn(&Path) -> Result<Box<dyn Read>, FsErr>,
     rename: &'a dyn Fn(&Path, &Path) -> Result<(), String>,
     unlink: &'a dyn Fn(&Path) -> Result<(), String>,
+    kind: &'a dyn Fn(&Path) -> Kind,
 }
 
 fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<u64> {
@@ -128,16 +144,32 @@ fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<u64> {
     Ok(n)
 }
 
-fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Result<Written, String> {
+fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result<Written, String> {
+    let kind = (ops.kind)(target);
     if kind == Kind::Dir {
         return Err(ERR_DIR.into());
+    }
+    if o.mode == WriteMode::Create && kind != Kind::Missing {
+        return Err(ERR_CONFLICT.into());
     }
     let exists = kind == Kind::File;
     let tmp = tmp_name(target);
     let mut dst = match (ops.create_tmp)(&tmp, if exists { 0o600 } else { 0o644 }) {
         Ok(d) => d,
         Err(e) if e.denied => {
-            let mut d = (ops.open_trunc)(target).map_err(|e| e.msg)?;
+            if !o.allow_direct {
+                return Err(ERR_NEED_DIRECT.into());
+            }
+            let opened = if exists { (ops.open_trunc)(target) } else { (ops.create_tmp)(target, 0o644) };
+            let mut d = match opened {
+                Ok(d) => d,
+                Err(e) => {
+                    if !exists && (ops.kind)(target) != Kind::Missing {
+                        return Err(ERR_CONFLICT.into());
+                    }
+                    return Err(e.msg);
+                }
+            };
             fill(src, &mut *d).map_err(|e| format!("{ERR_DIRECT}\t{e}"))?;
             return Ok(Written { direct: true, warning: None });
         }
@@ -153,8 +185,15 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Res
         }
     };
     if !exists {
+        if (ops.kind)(target) != Kind::Missing {
+            (ops.unlink)(&tmp).ok();
+            return Err(ERR_CONFLICT.into());
+        }
         if let Err(e) = (ops.rename)(&tmp, target) {
             (ops.unlink)(&tmp).ok();
+            if (ops.kind)(target) != Kind::Missing {
+                return Err(ERR_CONFLICT.into());
+            }
             return Err(e);
         }
         return Ok(Written::default());
@@ -193,15 +232,16 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Res
     Ok(Written { direct: false, warning })
 }
 
-pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek) -> Result<Written, String> {
+pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek, o: Opts) -> Result<Written, String> {
     let ops = Ops {
         create_tmp: &|p, m| fs.create_tmp(p, m),
         open_trunc: &|p| fs.open_trunc(p),
         open_read: &|p| fs.open_read(p),
         rename: &|a, b| fs.rename(a, b),
         unlink: &|p| fs.unlink(p),
+        kind: &|p| fs.kind(p),
     };
-    write_with(&ops, fs.kind(target), target, &mut Seekable(src))
+    write_with(&ops, target, &mut Seekable(src), o)
 }
 
 fn local_kind(target: &Path) -> Kind {
@@ -224,14 +264,36 @@ fn open_tmp_local(p: &Path, mode: u32) -> io::Result<std::fs::File> {
     o.open(p)
 }
 
-pub fn write_local(target: &Path, src: &mut dyn Read) -> Result<Written, String> {
-    write_local_with(target, src, &open_tmp_local)
+fn publish_local(tmp: &Path, target: &Path) -> Result<(), String> {
+    match std::fs::hard_link(tmp, target) {
+        Ok(()) => {
+            std::fs::remove_file(tmp).ok();
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err("exists".into()),
+        Err(_) => {
+            let copied = (|| -> io::Result<()> {
+                let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+                let mut from = std::fs::File::open(tmp)?;
+                io::copy(&mut from, &mut to)?;
+                to.sync_all()
+            })();
+            copied.map_err(|e| e.to_string())?;
+            std::fs::remove_file(tmp).ok();
+            Ok(())
+        }
+    }
+}
+
+pub fn write_local(target: &Path, src: &mut dyn Read, o: Opts) -> Result<Written, String> {
+    write_local_with(target, src, &open_tmp_local, o)
 }
 
 pub fn write_local_with(
     target: &Path,
     src: &mut dyn Read,
     make_tmp: &dyn Fn(&Path, u32) -> io::Result<std::fs::File>,
+    o: Opts,
 ) -> Result<Written, String> {
     let ops = Ops {
         create_tmp: &|p, m| make_tmp(p, m).map(|f| Box::new(f) as Box<dyn Sink>).map_err(FsErr::from),
@@ -245,10 +307,11 @@ pub fn write_local_with(
                 .map_err(FsErr::from)
         },
         open_read: &|p| std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>).map_err(FsErr::from),
-        rename: &|a, b| std::fs::rename(a, b).map_err(|e| e.to_string()),
+        rename: &|a, b| publish_local(a, b),
         unlink: &|p| std::fs::remove_file(p).map_err(|e| e.to_string()),
+        kind: &local_kind,
     };
-    write_with(&ops, local_kind(target), target, &mut Plain(src))
+    write_with(&ops, target, &mut Plain(src), o)
 }
 
 #[cfg(test)]
@@ -257,6 +320,25 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
     use std::rc::Rc;
+
+    const REP: Opts = Opts { mode: WriteMode::Replace, allow_direct: true };
+    const NEW: Opts = Opts { mode: WriteMode::Create, allow_direct: false };
+
+    fn write_remote(fs: &dyn RemoteFs, t: &Path, s: &mut dyn ReadSeek) -> Result<Written, String> {
+        super::write_remote(fs, t, s, REP)
+    }
+
+    fn write_local(t: &Path, s: &mut dyn Read) -> Result<Written, String> {
+        super::write_local(t, s, REP)
+    }
+
+    fn write_local_with(
+        t: &Path,
+        s: &mut dyn Read,
+        f: &dyn Fn(&Path, u32) -> io::Result<std::fs::File>,
+    ) -> Result<Written, String> {
+        super::write_local_with(t, s, f, REP)
+    }
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nimbus-atomic-{}-{}", name, std::process::id()));
@@ -455,6 +537,9 @@ mod tests {
         write_target_fail_after: Option<usize>,
         unlink_tmp_fails: bool,
         reads: Rc<RefCell<usize>>,
+        kind_calls: RefCell<usize>,
+        appear_at_kind_call: Option<(usize, PathBuf)>,
+        appear_in_rename: bool,
     }
 
     struct MemFile {
@@ -489,7 +574,9 @@ mod tests {
     impl RemoteFs for Mem {
         fn create_tmp(&self, p: &Path, mode: u32) -> Result<Box<dyn Sink>, FsErr> {
             if let Some(e) = &self.tmp_err {
-                return Err(e.clone());
+                if p.to_string_lossy().ends_with(".part") {
+                    return Err(e.clone());
+                }
             }
             if self.files.borrow().contains_key(p) {
                 return Err(FsErr::other("exists"));
@@ -511,6 +598,9 @@ mod tests {
             Ok(Box::new(io::Cursor::new(v)))
         }
         fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+            if self.appear_in_rename {
+                self.files.borrow_mut().insert(to.to_path_buf(), b"theirs".to_vec());
+            }
             let mut f = self.files.borrow_mut();
             if f.contains_key(to) {
                 return Err("exists".into());
@@ -526,6 +616,12 @@ mod tests {
             self.files.borrow_mut().remove(p).map(|_| ()).ok_or_else(|| "missing".to_string())
         }
         fn kind(&self, p: &Path) -> Kind {
+            *self.kind_calls.borrow_mut() += 1;
+            if let Some((n, path)) = &self.appear_at_kind_call {
+                if *self.kind_calls.borrow() == *n {
+                    self.files.borrow_mut().insert(path.clone(), b"theirs".to_vec());
+                }
+            }
             if self.dirs.contains(p) {
                 Kind::Dir
             } else if self.files.borrow().contains_key(p) {
@@ -709,5 +805,87 @@ mod tests {
         m.tmp_err = Some(FsErr::other("quota exceeded"));
         assert!(write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).is_err());
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
+    }
+
+    #[test]
+    fn remote_create_refuses_existing_target_without_touching_it() {
+        let m = with_file("/r/a.txt", "old");
+        let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..]), NEW).unwrap_err();
+        assert_eq!(e, "CONFLICT");
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
+        assert_eq!(m.files.borrow().len(), 1);
+    }
+
+    #[test]
+    fn remote_create_detects_target_appearing_before_publish() {
+        let mut m = Mem::default();
+        m.appear_at_kind_call = Some((2, PathBuf::from("/r/a.txt")));
+        let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..]), NEW).unwrap_err();
+        assert_eq!(e, "CONFLICT");
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"theirs");
+        assert!(parts(&m).is_empty());
+    }
+
+    #[test]
+    fn remote_create_detects_target_appearing_during_rename() {
+        let mut m = Mem::default();
+        m.appear_in_rename = true;
+        let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..]), NEW).unwrap_err();
+        assert_eq!(e, "CONFLICT");
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"theirs");
+        assert!(parts(&m).is_empty());
+    }
+
+    #[test]
+    fn remote_create_without_temp_permission_needs_consent_then_writes_exclusively() {
+        let mut m = Mem::default();
+        m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
+        let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"x"[..]), NEW).unwrap_err();
+        assert_eq!(e, "NEED_DIRECT");
+        assert!(m.files.borrow().is_empty());
+        let ok = Opts { mode: WriteMode::Create, allow_direct: true };
+        assert!(super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"x"[..]), ok).unwrap().direct);
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"x");
+    }
+
+    #[test]
+    fn remote_replace_without_temp_permission_needs_consent_and_keeps_target() {
+        let mut m = with_file("/r/a.txt", "old");
+        m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
+        let o = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..]), o).unwrap_err();
+        assert_eq!(e, "NEED_DIRECT");
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
+    }
+
+    #[test]
+    fn local_create_never_replaces_and_publishes_exclusively() {
+        let d = tmpdir("create");
+        let t = d.join("a.txt");
+        std::fs::write(&t, "old").unwrap();
+        assert_eq!(super::write_local(&t, &mut &b"new"[..], NEW).unwrap_err(), "CONFLICT");
+        assert_eq!(std::fs::read_to_string(&t).unwrap(), "old");
+        assert!(leftovers(&d).is_empty());
+        let fresh = d.join("b.txt");
+        super::write_local(&fresh, &mut &b"b"[..], NEW).unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "b");
+        assert!(leftovers(&d).is_empty());
+        let tmp = d.join(".x.part");
+        std::fs::write(&tmp, "x").unwrap();
+        assert!(publish_local(&tmp, &t).is_err());
+        assert_eq!(std::fs::read_to_string(&t).unwrap(), "old");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn local_denied_temp_needs_consent_without_touching_target() {
+        let d = tmpdir("needdirect");
+        let t = d.join("a.txt");
+        std::fs::write(&t, "old").unwrap();
+        let deny = |_: &Path, _: u32| -> io::Result<std::fs::File> { Err(io::Error::from(io::ErrorKind::PermissionDenied)) };
+        let o = Opts { mode: WriteMode::Replace, allow_direct: false };
+        assert_eq!(super::write_local_with(&t, &mut &b"new"[..], &deny, o).unwrap_err(), "NEED_DIRECT");
+        assert_eq!(std::fs::read_to_string(&t).unwrap(), "old");
+        std::fs::remove_dir_all(&d).ok();
     }
 }
