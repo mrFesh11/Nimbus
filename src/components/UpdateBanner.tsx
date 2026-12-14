@@ -12,20 +12,25 @@ export function UpdateBanner() {
     void updates.check();
   }, []);
 
-  const installing = state.kind === "installing";
-  const version = state.kind === "available" || state.kind === "installing" ? state.version : null;
-  const installFailed = state.kind === "failed" && updates.hasPending();
-  if ((!version && !installFailed) || dismissed) return null;
+  const version = updates.pendingVersion();
+  if (!version || dismissed) return null;
 
+  const installing = state.kind === "installing";
   return (
     <div className="update-banner">
       <span style={{ color: "var(--accent)" }}>↑</span>
       <span style={{ fontSize: 12.5 }}>
-        {t("Доступно обновление")} {version && <b className="mono">{version}</b>}
+        {t("Доступно обновление")} <b className="mono">{version}</b>
       </span>
-      {state.kind === "failed" && <span style={{ fontSize: 11, color: "var(--red)" }}>{state.detail}</span>}
+      {state.kind === "failed" && state.phase === "install" && (
+        <span style={{ fontSize: 11, color: "var(--red)" }}>{state.detail}</span>
+      )}
       <span style={{ flex: 1 }} />
-      <div className={"btn-accent" + (installing ? " disabled" : "")} style={{ padding: "6px 14px", fontSize: 12 }} onClick={() => void updates.install()}>
+      <div
+        className={"btn-accent" + (installing || state.kind === "checking" ? " disabled" : "")}
+        style={{ padding: "6px 14px", fontSize: 12 }}
+        onClick={() => void updates.install()}
+      >
         {state.kind === "installing" ? `${state.progress}%` : t("Обновить и перезапустить")}
       </div>
       {!installing && (

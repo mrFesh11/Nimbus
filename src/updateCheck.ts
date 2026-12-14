@@ -8,7 +8,7 @@ export type UpdateState =
   | { kind: "latest" }
   | { kind: "available"; version: string }
   | { kind: "installing"; version: string; progress: number }
-  | { kind: "failed"; reason: FailReason; detail: string };
+  | { kind: "failed"; reason: FailReason; detail: string; phase: "check" | "install" };
 
 export interface UpdateHandle {
   version: string;
@@ -61,6 +61,10 @@ export class UpdateController {
     return this.handle !== null;
   }
 
+  pendingVersion(): string | null {
+    return this.handle?.version ?? null;
+  }
+
   private set(s: UpdateState): void {
     this.state = s;
     this.listeners.forEach((l) => l());
@@ -82,7 +86,7 @@ export class UpdateController {
           this.set({ kind: "latest" });
         }
       } catch (e) {
-        this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e) });
+        this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e), phase: "check" });
       } finally {
         this.inflight = null;
       }
@@ -105,13 +109,13 @@ export class UpdateController {
         }
       });
     } catch (e) {
-      this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e) });
+      this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e), phase: "install" });
       return;
     }
     try {
       await this.deps.relaunch();
     } catch (e) {
-      this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e) });
+      this.set({ kind: "failed", reason: classifyUpdateError(e, this.deps.online?.() ?? true), detail: String(e), phase: "install" });
     }
   }
 }

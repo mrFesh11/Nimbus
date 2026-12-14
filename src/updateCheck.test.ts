@@ -165,4 +165,26 @@ describe("UpdateController", () => {
     await c.install();
     expect(c.getState()).toMatchObject({ kind: "failed", detail: "Error: relaunch refused" });
   });
+
+  it("keeps the pending version during a re-check and marks a failed re-check as a check failure", async () => {
+    const { c } = setup([async () => handle(), async () => Promise.reject(new Error("error sending request"))]);
+    await c.check();
+    expect(c.pendingVersion()).toBe("0.3.1");
+    const again = c.check();
+    expect(c.getState().kind).toBe("checking");
+    expect(c.pendingVersion()).toBe("0.3.1");
+    await again;
+    expect(c.getState()).toMatchObject({ kind: "failed", phase: "check" });
+    expect(c.pendingVersion()).toBe("0.3.1");
+  });
+
+  it("marks install failures with the install phase", async () => {
+    const h = handle(async () => {
+      throw new Error("disk full");
+    });
+    const { c } = setup([async () => h]);
+    await c.check();
+    await c.install();
+    expect(c.getState()).toMatchObject({ kind: "failed", phase: "install" });
+  });
 });
