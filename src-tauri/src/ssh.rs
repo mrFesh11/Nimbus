@@ -619,7 +619,7 @@ pub struct SftpFs<'a>(pub &'a ssh2::Sftp);
 
 fn fs_err(e: ssh2::Error) -> crate::atomic::FsErr {
     let (denied, definite) = match e.code() {
-        ssh2::ErrorCode::SFTP(code) => (code == 3, true),
+        ssh2::ErrorCode::SFTP(code) => (code == 3, !matches!(code, 6 | 7)),
         ssh2::ErrorCode::Session(_) => (false, false),
     };
     crate::atomic::FsErr { denied, definite, msg: e.to_string() }
@@ -639,8 +639,10 @@ impl std::io::Write for RemoteSink {
 
 impl crate::atomic::Sink for RemoteSink {
     fn sync(&mut self) -> std::io::Result<()> {
-        self.0.fsync().ok();
-        Ok(())
+        match self.0.fsync() {
+            Err(e) if !matches!(e.code(), ssh2::ErrorCode::SFTP(8)) => Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+            _ => Ok(()),
+        }
     }
 }
 

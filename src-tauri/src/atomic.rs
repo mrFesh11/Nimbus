@@ -121,10 +121,11 @@ struct Ops<'a> {
     unlink: &'a dyn Fn(&Path) -> Result<(), String>,
 }
 
-fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<()> {
-    io::copy(src, dst)?;
+fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<u64> {
+    let n = io::copy(src, dst)?;
     dst.flush()?;
-    dst.sync()
+    dst.sync()?;
+    Ok(n)
 }
 
 fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Result<Written, String> {
@@ -144,10 +145,13 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Res
     };
     let copied = fill(src, &mut *dst);
     drop(dst);
-    if let Err(e) = copied {
-        (ops.unlink)(&tmp).ok();
-        return Err(e.to_string());
-    }
+    let first = match copied {
+        Ok(n) => n,
+        Err(e) => {
+            (ops.unlink)(&tmp).ok();
+            return Err(e.to_string());
+        }
+    };
     if !exists {
         if let Err(e) = (ops.rename)(&tmp, target) {
             (ops.unlink)(&tmp).ok();
@@ -155,13 +159,7 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Res
         }
         return Ok(Written::default());
     }
-    let rewound = match src.rewind() {
-        Ok(r) => r,
-        Err(e) => {
-            (ops.unlink)(&tmp).ok();
-            return Err(e.to_string());
-        }
-    };
+    let rewound = src.rewind().unwrap_or(false);
     let mut tmp_reader: Box<dyn Read>;
     let from: &mut dyn Read = if rewound {
         &mut *src
@@ -183,8 +181,12 @@ fn write_with(ops: &Ops, kind: Kind, target: &Path, src: &mut dyn Source) -> Res
         }
         Err(e) => return Err(format!("{ERR_UNKNOWN}\t{}\t{}", tmp.display(), e.msg)),
     };
-    if let Err(e) = fill(from, &mut *to) {
-        return Err(format!("{ERR_PARTIAL}\t{}\t{e}", tmp.display()));
+    match fill(from, &mut *to) {
+        Err(e) => return Err(format!("{ERR_PARTIAL}\t{}\t{e}", tmp.display())),
+        Ok(second) if second != first => {
+            return Err(format!("{ERR_PARTIAL}\t{}\tисходный файл изменился во время передачи", tmp.display()));
+        }
+        Ok(_) => {}
     }
     drop(to);
     let warning = (ops.unlink)(&tmp).err().map(|e| format!("{}: {e}", tmp.display()));
@@ -594,13 +596,70 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn remote_overwrite_sends_data_from_source_not_back_from_temp() {
         let m = with_file("/r/a.txt", "old");
         let reads = m.reads.clone();
         write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap();
         assert_eq!(*reads.borrow(), 0);
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
+    }
+
+    struct Shrinking {
+        data: Vec<u8>,
+        pos: usize,
+        pass: u8,
+    }
+
+    impl Read for Shrinking {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let end = if self.pass == 0 { self.data.len() } else { self.data.len() - 2 };
+            let n = b.len().min(end.saturating_sub(self.pos));
+            b[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Shrinking {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            self.pos = 0;
+            self.pass = 1;
+            Ok(0)
+        }
+    }
+
+    struct NoSeek(io::Cursor<Vec<u8>>);
+
+    impl Read for NoSeek {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.0.read(b)
+        }
+    }
+
+    impl Seek for NoSeek {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no seek"))
+        }
+    }
+
+    #[test]
+    fn remote_source_changed_between_passes_is_reported_and_temp_kept() {
+        let m = with_file("/r/a.txt", "old");
+        let mut s = Shrinking { data: b"abcdef".to_vec(), pos: 0, pass: 0 };
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut s).unwrap_err();
+        assert!(e.starts_with("INPLACE_PARTIAL\t"));
+        assert!(e.contains("изменился"));
+        assert_eq!(parts(&m).len(), 1);
+    }
+
+    #[test]
+    fn remote_unseekable_source_falls_back_to_reading_the_temp() {
+        let m = with_file("/r/a.txt", "old");
+        let mut s = NoSeek(io::Cursor::new(b"new".to_vec()));
+        write_remote(&m, Path::new("/r/a.txt"), &mut s).unwrap();
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
+        assert_eq!(*m.reads.borrow(), 1);
+        assert!(parts(&m).is_empty());
     }
 
     #[test]
@@ -622,6 +681,7 @@ mod tests {
         assert!(parts(&m).is_empty());
     }
 
+    #[test]
     fn remote_directory_target_is_refused_without_side_effects() {
         let mut m = Mem::default();
         m.dirs.insert(PathBuf::from("/r/d"));

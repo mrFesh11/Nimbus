@@ -454,6 +454,13 @@ struct DirResult {
 }
 
 impl DirResult {
+    fn ctx(&self, e: String) -> String {
+        if self.count == 0 {
+            return e;
+        }
+        format!("{e} (уже записано файлов: {}, из них без временного файла: {})", self.count, self.direct)
+    }
+
     fn add(&mut self, w: &atomic::Written) {
         self.count += 1;
         if w.direct {
@@ -497,7 +504,7 @@ fn upload_dir_rec(
             upload_dir_rec(app, fs, &entry.path(), &child_remote, total, agg)?;
         } else {
             let mut src = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
-            let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src)?;
+            let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
             let _ = app.emit("transfer-progress", (agg.count, total, name));
         }
@@ -526,7 +533,7 @@ fn download_dir_rec(
             download_dir_rec(app, sftp, &child_remote, &child_local, total, agg)?;
         } else {
             let mut src = sftp.open(Path::new(&child_remote)).map_err(|e| e.to_string())?;
-            let w = atomic::write_local(&child_local, &mut src)?;
+            let w = atomic::write_local(&child_local, &mut src).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
             let _ = app.emit("transfer-progress", (agg.count, total, name));
         }
