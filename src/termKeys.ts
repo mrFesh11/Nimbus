@@ -25,6 +25,7 @@ export async function copyText(text: string): Promise<boolean> {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    const prev = document.activeElement as HTMLElement | null;
     const area = document.createElement("textarea");
     area.value = text;
     area.style.position = "fixed";
@@ -37,8 +38,26 @@ export async function copyText(text: string): Promise<boolean> {
       return false;
     } finally {
       area.remove();
+      if (prev && prev !== document.body && prev !== document.activeElement) prev.focus?.();
     }
   }
+}
+
+export function osc52Gate(writeGapMs = 1000, toastGapMs = 3000) {
+  let lastWrite = -Infinity;
+  let lastToast = -Infinity;
+  return {
+    allowWrite(now: number): boolean {
+      if (now - lastWrite < writeGapMs) return false;
+      lastWrite = now;
+      return true;
+    },
+    allowToast(now: number): boolean {
+      if (now - lastToast < toastGapMs) return false;
+      lastToast = now;
+      return true;
+    },
+  };
 }
 
 export const OSC52_LIMIT = 1024 * 1024;

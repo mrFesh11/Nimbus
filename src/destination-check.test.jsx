@@ -165,3 +165,33 @@ it("asks before replacing a file that already exists after Save As in Explorer",
   await click("Заменить");
   expect(ipc.sftpDownload.mock.calls[0].slice(2, 4)).toEqual(["/home/local.txt", "replace"]);
 });
+it("Explorer download claims the local target in the shared registry", async () => {
+  const { BusyPaths } = await import("./busyPaths");
+  const busy = new BusyPaths(false);
+  await step(() => {
+    tree = create(<Explorer server={server} toast={toast} busy={busy} />);
+  });
+  Object.assign(ipc, {
+    homeDir: async () => "/home",
+    localList: vi.fn(async () => []),
+    sftpList: vi.fn(async () => [file("server.txt")]),
+    sftpPreview: async () => ({ text: "demo" }),
+    sftpDownload: vi.fn(async () => ({ direct: false })),
+  });
+  busy.claim("local", server.id, "/home/new.txt");
+  dialog.save.mockResolvedValue("/home/new.txt");
+  await step(() => rows("ex-trow")[0].props.onClick());
+  await click("↓ Скачать");
+  expect(ipc.sftpDownload).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalledWith("Эта передача уже выполняется", true);
+  busy.release("local", server.id, "/home/new.txt");
+  let seen = -1;
+  ipc.sftpDownload.mockImplementation(async () => {
+    seen = busy.size;
+    return { direct: false };
+  });
+  await click("↓ Скачать");
+  expect(ipc.sftpDownload).toHaveBeenCalledTimes(1);
+  expect(seen).toBe(1);
+  expect(busy.size).toBe(0);
+});

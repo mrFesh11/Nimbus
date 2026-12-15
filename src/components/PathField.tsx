@@ -95,7 +95,7 @@ export function PathField({ path, openRequest = 0, display, onOpenChange, onSubm
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") void submit();
-          else if (e.key === "Escape") (checking ? cancel : close)();
+          else if (e.key === "Escape") (checking || error !== null ? cancel : close)();
         }}
         onBlur={() => {
           if (!checking && error === null && text === path) close();

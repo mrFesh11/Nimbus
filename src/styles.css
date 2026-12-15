@@ -641,3 +641,4 @@ input[type="checkbox"] { width: auto; padding: 0; margin: 0; accent-color: var(-
 .term-copy:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .term-copy.disabled { opacity: 0.4; cursor: default; pointer-events: none; }
 .ctx-item.disabled { opacity: 0.4; pointer-events: none; }
+.srv-row:hover .srv-name, .srv-row:focus-within .srv-name, .srv-row.active .srv-name { padding-right: 82px; box-sizing: border-box; }

@@ -31,21 +31,56 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
   const root = useRef<HTMLElement | null>(null);
   const session = useRef<Session | null>(null);
   const suppress = useRef(false);
+  const shifts = useRef(new Map<string, [number, number]>());
+  const refocus = useRef<string | null>(null);
   const stop = useRef<(() => void) | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [over, setOver] = useState<number | null>(null);
 
   useEffect(() => () => stop.current?.(), []);
 
+  useEffect(() => {
+    const id = refocus.current;
+    if (id === null) return;
+    refocus.current = null;
+    items.current.get(id)?.focus();
+  });
+
   const boxes = (): Box[] =>
     idsRef.current.flatMap((id) => {
       const el = items.current.get(id);
       if (!el) return [];
       const r = el.getBoundingClientRect();
-      return [{ id, left: r.left, top: r.top, width: r.width, height: r.height }];
+      const [dx, dy] = shifts.current.get(id) ?? [0, 0];
+      return [{ id, left: r.left - dx, top: r.top - dy, width: r.width, height: r.height }];
     });
 
-  const begin = (id: string, x0: number, y0: number) => {
+  const applyShifts = (dragged: string | null, index: number | null) => {
+    const ids = idsRef.current;
+    const next = new Map<string, [number, number]>();
+    if (dragged !== null && index !== null) {
+      const base = new Map(boxes().map((b) => [b.id, b]));
+      const order = moveTo(ids, dragged, index);
+      order.forEach((id, j) => {
+        if (id === dragged) return;
+        const from = base.get(id);
+        const to = base.get(ids[j]);
+        if (!from || !to) return;
+        const d: [number, number] = [to.left - from.left, to.top - from.top];
+        if (d[0] !== 0 || d[1] !== 0) next.set(id, d);
+      });
+    }
+    for (const id of new Set([...shifts.current.keys(), ...next.keys()])) {
+      const el = items.current.get(id);
+      const d = next.get(id);
+      if (!el) continue;
+      el.style.transition = d ? "transform 120ms ease" : "";
+      el.style.transform = d ? `translate(${d[0]}px, ${d[1]}px)` : "";
+    }
+    shifts.current = next;
+  };
+
+  const begin = (id: string, x0: number, y0: number, pointerId?: number, target?: HTMLElement | null) => {
     stop.current?.();
     session.current = { id, x0, y0, active: false, index: null };
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -60,6 +95,7 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
         if (commit && s.index !== null) commitRef.current(moveTo(idsRef.current, s.id, s.index));
       }
       session.current = null;
+      applyShifts(null, null);
       setDragId(null);
       setOver(null);
       if (timer) clearInterval(timer);
@@ -67,6 +103,8 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("lostpointercapture", onCancel);
+      window.removeEventListener("blur", onCancel);
       stop.current = null;
     };
     const onMove = (e: globalThis.PointerEvent) => {
@@ -76,12 +114,18 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
         if (Math.hypot(e.clientX - s.x0, e.clientY - s.y0) < THRESHOLD) return;
         s.active = true;
         setDragId(s.id);
+        if (pointerId !== undefined) {
+          try {
+            target?.setPointerCapture?.(pointerId);
+          } catch {}
+        }
         scroller = scrollerOf(root.current);
       }
       const rr = root.current?.getBoundingClientRect();
       const inside = !rr || (e.clientX >= rr.left && e.clientX <= rr.right && e.clientY >= rr.top && e.clientY <= rr.bottom);
       s.index = inside ? dropIndex(boxes(), e.clientX, e.clientY, axis) : null;
       setOver(s.index);
+      applyShifts(s.id, s.index);
       dir = 0;
       if (scroller && rr) {
         const top = Math.max(rr.top, scroller.getBoundingClientRect().top);
@@ -107,6 +151,8 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("lostpointercapture", onCancel);
+    window.addEventListener("blur", onCancel);
     stop.current = () => finish(false);
   };
 
@@ -123,7 +169,7 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
     "data-reorder": axis,
     onPointerDown: (e: PointerEvent) => {
       if ((e.button ?? 0) !== 0) return;
-      begin(id, e.clientX, e.clientY);
+      begin(id, e.clientX, e.clientY, e.pointerId, e.currentTarget as HTMLElement);
     },
     onClickCapture: (e: MouseEvent) => {
       if (!suppress.current) return;
@@ -136,7 +182,9 @@ export function useReorder(ids: readonly string[], axis: Axis, onCommit: (ids: s
       const fwd = e.key === "ArrowDown" || (axis === "grid" && e.key === "ArrowRight");
       if (!back && !fwd) return;
       e.preventDefault();
-      commitRef.current(stepMove(idsRef.current, id, back ? -1 : 1));
+      const next = stepMove(idsRef.current, id, back ? -1 : 1);
+      refocus.current = id;
+      commitRef.current(next);
     },
   });
 

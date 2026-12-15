@@ -7,7 +7,7 @@ import { b64decode, b64encode, ipc } from "../ipc";
 import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Tab } from "../types";
 import type { ToastFn } from "./Toasts";
-import { copyText, forClipboard, isCopyShortcut, isMac, isWindows, osc52Payload } from "../termKeys";
+import { copyText, forClipboard, isCopyShortcut, isMac, isWindows, osc52Gate, osc52Payload } from "../termKeys";
 
 const FONT_KEY = "sd-term-font";
 const loadFont = () => {
@@ -48,9 +48,27 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
   const tRef = useRef(t);
   tRef.current = t;
 
-  const copyToClipboard = async (text: string) => {
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setMenu(null);
+      termRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [menu]);
+
+  const oscGate = useRef(osc52Gate());
+  const copyToClipboard = async (text: string, remote = false) => {
     if (!text) return;
     const ok = await copyText(forClipboard(text, isWindows()));
+    if (remote) {
+      if (oscGate.current.allowToast(Date.now()))
+        toastRef.current?.(ok ? tRef.current("Скопировано") : tRef.current("Буфер обмена недоступен без действия пользователя"), !ok);
+      return;
+    }
     toastRef.current?.(ok ? tRef.current("Скопировано") : tRef.current("Не удалось скопировать"), !ok);
   };
   const copySelection = () => copyToClipboard(termRef.current?.getSelection() ?? "");
@@ -162,9 +180,9 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     const selSub = term.onSelectionChange?.(() => setHasSel(term.hasSelection()));
     const oscSub = term.parser?.registerOscHandler?.(52, (data) => {
       const b64 = osc52Payload(data);
-      if (b64 && osc52Ref.current && visibleRef.current) {
+      if (b64 && osc52Ref.current && visibleRef.current && oscGate.current.allowWrite(Date.now())) {
         try {
-          void copyToClipboard(new TextDecoder().decode(b64decode(b64)));
+          void copyToClipboard(new TextDecoder().decode(b64decode(b64)), true);
         } catch {}
       }
       return true;
@@ -300,7 +318,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
       {menu && (
         <>
           <div style={{ position: "fixed", inset: 0, zIndex: 65 }} onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div className="ctx-menu" style={{ left: menu.x, top: menu.y }}>
+          <div className="ctx-menu" style={{ left: Math.max(0, Math.min(menu.x, window.innerWidth - 230)), top: Math.max(0, Math.min(menu.y, window.innerHeight - 150)) }}>
             <div
               className={"ctx-item" + (hasSel ? "" : " disabled")}
               onClick={() => {

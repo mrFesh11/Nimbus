@@ -81,7 +81,7 @@ export const localPaths: PathOps = {
     return p ? build(p) : path;
   },
   resolve(base, input, home) {
-    const raw = input.trim();
+    let raw = input.trim();
     const b = parseLocal(base);
     if (!raw) {
       if (!b) throw new PathError(E_RELATIVE);
@@ -93,7 +93,8 @@ export const localPaths: PathOps = {
       return build({ ...h, parts: fold([...h.parts, ...raw.slice(2).split(h.sep === "\\" ? /[\\/]/ : "/")]) });
     }
     const windows = b ? b.sep === "\\" : isWindowsForm(raw);
-    if (windows && /^[A-Za-z]:(?![\\/]|$)/.test(raw)) throw new PathError(E_DRIVE);
+    if ((windows || !b) && /^[A-Za-z]:(?![\\/]|$)/.test(raw)) throw new PathError(E_DRIVE);
+    if (b?.sep === "\\" && /^\/\/[^/\\]+\/+[^/\\]/.test(raw)) raw = raw.replace(/\//g, "\\");
     const abs = parseLocal(raw, windows || !b);
     if (abs && (abs.sep === "\\" || !windows)) return build(abs);
     if (!b) throw new PathError(E_RELATIVE);

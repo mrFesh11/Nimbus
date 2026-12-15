@@ -39,6 +39,20 @@ export function useDirPane(
   const stateRef = useRef(state);
   stateRef.current = state;
   const loadingRef = useRef(false);
+  const late = useRef<{ path: string; files: FileEntry[] } | null>(null);
+  const abandoned = useRef(false);
+
+  const accept = useCallback((path: string, files: FileEntry[]) => {
+    late.current = null;
+    abandoned.current = false;
+    loadingRef.current = false;
+    const next = { path, files, sel: null, ready: true };
+    stateRef.current = next;
+    setState(next);
+    setFailed(null);
+    setLoading(false);
+    commitRef.current?.(path);
+  }, []);
 
   useEffect(
     () => () => {
@@ -49,18 +63,19 @@ export function useDirPane(
 
   const open = useCallback(async (path: string, failInPlace = false): Promise<OpenResult> => {
     const mine = ++seq.current;
+    abandoned.current = false;
     loadingRef.current = true;
     setLoading(true);
     try {
       const files = sortEntries(await listRef.current(path));
-      if (mine !== seq.current) return { kind: "stale" };
-      loadingRef.current = false;
-      const next = { path, files, sel: null, ready: true };
-      stateRef.current = next;
-      setState(next);
-      setFailed(null);
-      setLoading(false);
-      commitRef.current?.(path);
+      if (mine !== seq.current) {
+        if (!stateRef.current.ready) {
+          if (abandoned.current) accept(path, files);
+          else late.current = { path, files };
+        }
+        return { kind: "stale" };
+      }
+      accept(path, files);
       return { kind: "ok" };
     } catch (error) {
       if (mine !== seq.current) return { kind: "stale" };
@@ -97,8 +112,15 @@ export function useDirPane(
     seq.current++;
     loadingRef.current = false;
     setLoading(false);
-    if (!stateRef.current.ready) fail(CANCELLED);
-  }, [fail]);
+    if (stateRef.current.ready) return;
+    const l = late.current;
+    if (l) {
+      accept(l.path, l.files);
+      return;
+    }
+    abandoned.current = true;
+    fail(CANCELLED);
+  }, [fail, accept]);
 
   const select = useCallback((name: string | null) => setState((s) => ({ ...s, sel: name })), []);
 

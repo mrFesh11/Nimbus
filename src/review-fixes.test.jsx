@@ -338,3 +338,48 @@ it("a typed move overridden by a click keeps the field and says so", async () =>
   expect(fields()[0].props.value).toBe("/other");
   expect(errors()).toEqual(["Переход отменён"]);
 });
+
+it("typed error then Esc on a pane that never loaded: a late first answer is accepted", async () => {
+  const slow = defer();
+  await start({ sftpList: (s, p) => (p === "/" ? slow.promise : remoteList(s, p)) });
+  await open(a.id, "files");
+  await startEdit(1);
+  await type("/nope");
+  await submit();
+  expect(errors()).toEqual(["Error: No such file"]);
+  await escape();
+  expect(fields()).toHaveLength(0);
+  expect(textNode("Повторить")).toBeDefined();
+  await step(() => slow.resolve([entry("late.txt")]));
+  expect(textNode("Повторить")).toBeUndefined();
+  expect(paths()[1]).toBe("/");
+  expect(rowOf(1, "late.txt")).toBeDefined();
+});
+
+it("typed error then Esc on a pane that never loaded: without an answer there is a retry", async () => {
+  const slow = defer();
+  await start({ sftpList: (s, p) => (p === "/" ? slow.promise : remoteList(s, p)) });
+  await open(a.id, "files");
+  await startEdit(1);
+  await type("/nope");
+  await submit();
+  await escape();
+  expect(ui.root.findAll((n) => n.children.includes("Переход отменён")).length).toBeGreaterThan(0);
+  ipc.sftpList = remoteList;
+  await step(() => textNode("Повторить").props.onClick());
+  expect(textNode("Повторить")).toBeUndefined();
+  expect(rowOf(1, "var/")).toBeDefined();
+});
+
+it("typed error then Esc after the first answer already arrived shows it", async () => {
+  const slow = defer();
+  await start({ sftpList: (s, p) => (p === "/" ? slow.promise : remoteList(s, p)) });
+  await open(a.id, "files");
+  await startEdit(1);
+  await type("/nope");
+  await submit();
+  await step(() => slow.resolve([entry("early.txt")]));
+  await escape();
+  expect(textNode("Повторить")).toBeUndefined();
+  expect(rowOf(1, "early.txt")).toBeDefined();
+});

@@ -37,14 +37,22 @@ export function Dashboard({
           const rt = runtimes[s.id];
           const st = rt?.status ?? "unknown";
           const m = rt?.metrics;
+          const rp = reorder.itemProps(s.id);
           return (
             <div
               key={s.id}
               className={"card" + reorder.cls(s.id)}
               style={{ cursor: "pointer", gap: 11 }}
-              {...reorder.itemProps(s.id)}
+              {...rp}
               tabIndex={0}
               onClick={() => onOpen(s.id)}
+              onKeyDown={(e) => {
+                rp.onKeyDown(e);
+                if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
+                  e.preventDefault();
+                  onOpen(s.id);
+                }
+              }}
             >
               <span className="card-grip" aria-hidden title={t("Перетащите, чтобы изменить порядок")}>⠿</span>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

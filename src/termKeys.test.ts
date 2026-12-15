@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { forClipboard, isCopyShortcut, osc52Payload, type KeyLike } from "./termKeys";
+import { describe, expect, it, vi } from "vitest";
+import { copyText, forClipboard, isCopyShortcut, osc52Gate, osc52Payload, type KeyLike } from "./termKeys";
 
 const key = (over: Partial<KeyLike>): KeyLike => ({
   code: "KeyC",
@@ -46,5 +46,37 @@ describe("osc52Payload", () => {
     expect(osc52Payload("c;?")).toBeNull();
     expect(osc52Payload("c;")).toBeNull();
     expect(osc52Payload("c;" + "A".repeat(1_500_000))).toBeNull();
+  });
+});
+
+describe("osc52Gate", () => {
+  it("lets one write per second and one toast per three seconds", () => {
+    const g = osc52Gate();
+    expect(g.allowWrite(0)).toBe(true);
+    expect(g.allowWrite(500)).toBe(false);
+    expect(g.allowWrite(1000)).toBe(true);
+    expect(g.allowToast(0)).toBe(true);
+    expect(g.allowToast(2999)).toBe(false);
+    expect(g.allowToast(3000)).toBe(true);
+  });
+});
+
+describe("copyText fallback", () => {
+  it("returns focus to the element that had it", async () => {
+    const xtermArea = { focus: vi.fn(() => (doc.activeElement = xtermArea)) };
+    const area = { style: {}, select: vi.fn(() => (doc.activeElement = area)), remove: vi.fn() };
+    const doc: any = {
+      activeElement: xtermArea,
+      body: {},
+      createElement: () => area,
+      execCommand: () => true,
+    };
+    doc.body.appendChild = () => {};
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.reject(new Error("denied")) } });
+    expect(await copyText("x")).toBe(true);
+    expect(xtermArea.focus).toHaveBeenCalledTimes(1);
+    expect(doc.activeElement).toBe(xtermArea);
+    vi.unstubAllGlobals();
   });
 });

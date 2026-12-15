@@ -23,7 +23,9 @@ vi.mock("@xterm/xterm", () => ({
     }
     open() {}
     loadAddon() {}
-    focus() {}
+    focus() {
+      term.focused = (term.focused ?? 0) + 1;
+    }
     attachCustomKeyEventHandler(fn) {
       term.key = fn;
     }
@@ -58,9 +60,12 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+const winKeys = new Set();
 const doc = {
-  addEventListener() {},
-  removeEventListener() {},
+  innerWidth: 1000,
+  innerHeight: 700,
+  addEventListener: (type, fn) => type === "keydown" && winKeys.add(fn),
+  removeEventListener: (type, fn) => winKeys.delete(fn),
   documentElement: { style: { setProperty() {} } },
 };
 const writeText = vi.fn(async () => {});
@@ -113,7 +118,7 @@ const select = (text) =>
     term.changed();
   });
 const copyButton = () => by("term-copy")[0] ?? by("term-copy disabled")[0];
-const toasts = () => by("toast-item").map((n) => n.children.join(""));
+const toasts = () => ui.root.findAll((n) => typeof n.props.className === "string" && n.props.className.startsWith("toast-item")).map((n) => n.children.join(""));
 const keyEvent = (over) => ({
   type: "keydown", code: "KeyC", key: "c", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
   preventDefault: vi.fn(), ...over,
@@ -213,4 +218,61 @@ it("OSC 52 is ignored by default and copies when enabled", async () => {
   expect(writeText).toHaveBeenCalledWith("из tmux");
   await step(() => { term.osc("c;?"); });
   expect(writeText).toHaveBeenCalledTimes(1);
+});
+
+it("OSC 52 writes at most once a second and toasts at most once in three seconds", async () => {
+  setPlatform("Linux x86_64");
+  let now = 10000;
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  await start({ osc52: true });
+  const send = (txt) => step(() => { term.osc("c;" + Buffer.from(txt).toString("base64")); });
+  await send("1");
+  await send("2");
+  expect(writeText).toHaveBeenCalledTimes(1);
+  now += 1000;
+  await send("3");
+  expect(writeText).toHaveBeenCalledTimes(2);
+  expect(toasts()).toEqual(["Скопировано"]);
+  spy.mockRestore();
+});
+
+it("OSC 52 without a user gesture gives one clipboard toast, not a stream", async () => {
+  setPlatform("Linux x86_64");
+  let now = 50000;
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  await start({ osc52: true });
+  writeText.mockRejectedValue(new Error("NotAllowed"));
+  doc.createElement = () => ({ style: {}, select() {}, remove() {} });
+  doc.body = { appendChild() {} };
+  doc.execCommand = () => false;
+  const send = (txt) =>
+    step(async () => {
+      term.osc("c;" + Buffer.from(txt).toString("base64"));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  for (let i = 0; i < 3; i++) {
+    await send("x" + i);
+    now += 1000;
+  }
+  expect(toasts()).toEqual(["Буфер обмена недоступен без действия пользователя"]);
+  now += 3000;
+  await send("y");
+  expect(toasts()).toHaveLength(2);
+  writeText.mockImplementation(async () => {});
+  spy.mockRestore();
+});
+
+it("context menu closes on Esc and stays inside the window", async () => {
+  setPlatform("Linux x86_64");
+  await start();
+  const wrap = by("term-wrap")[0];
+  term.focused = 0;
+  await step(() => wrap.props.onContextMenu({ preventDefault() {}, shiftKey: false, altKey: false, clientX: 990, clientY: 690 }));
+  const style = by("ctx-menu")[0].props.style;
+  expect(style.left).toBeLessThanOrEqual(1000 - 150);
+  expect(style.top).toBeLessThanOrEqual(700 - 100);
+  const e = { key: "Escape", preventDefault: vi.fn() };
+  await step(() => winKeys.forEach((fn) => fn(e)));
+  expect(by("ctx-menu")).toHaveLength(0);
+  expect(term.focused).toBeGreaterThan(0);
 });

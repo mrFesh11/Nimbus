@@ -144,3 +144,21 @@ describe("strict resolving", () => {
     expect(remotePaths.isAbsolute("")).toBe(false);
   });
 });
+
+describe("review 4-6 paths", () => {
+  it("UNC with forward slashes on a Windows base", () => {
+    expect(localPaths.resolve("C:\\x", "//srv/share")).toBe("\\\\srv\\share\\");
+    expect(localPaths.resolve("C:\\x", "//srv/share/a/b/")).toBe("\\\\srv\\share\\a\\b");
+    expect(localPaths.resolve("\\\\srv\\share\\d", "//other/s/x")).toBe("\\\\other\\s\\x");
+  });
+
+  it("//srv/share on a posix base stays a posix path", () => {
+    expect(localPaths.resolve("/home", "//srv/share")).toBe("/srv/share");
+  });
+
+  it("C:name with an unknown base explains the format", () => {
+    expect(() => localPaths.resolve("", "C:foo")).toThrow(/C:папка/);
+    expect(() => localPaths.resolve("C:\\x", "C:foo")).toThrow(/C:папка/);
+    expect(() => localPaths.resolve("", "docs")).toThrow(/абсолютный/);
+  });
+});

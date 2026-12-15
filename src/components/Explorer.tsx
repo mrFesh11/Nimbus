@@ -12,7 +12,7 @@ import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { connKey } from "../pollState";
 import { PathField } from "./PathField";
-import { PathError, remotePaths } from "../paths";
+import { PathError, localPaths, remotePaths } from "../paths";
 import { BusyPaths } from "../busyPaths";
 import { isAddressShortcut } from "../addressShortcut";
 import type { PaneMemory } from "../paneMemory";
@@ -413,6 +413,15 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
     setPreview(f);
   };
 
+  const claimLocal = (dir: string, name: string): boolean => {
+    if (!registry.claim("local", server.id, localPaths.join(dir, name))) {
+      toast(t("Эта передача уже выполняется"), true);
+      return false;
+    }
+    return true;
+  };
+  const releaseLocal = (dir: string, name: string) => registry.release("local", server.id, localPaths.join(dir, name));
+
   const download = async (files: FileEntry[]) => {
     setMenu(null);
     try {
@@ -424,8 +433,8 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
         const done = await writeLoop({
           fresh: () => ipc.localList(destDir),
           pick: (entries) => pick(destName, entries, ci, false),
-          claim: () => true,
-          release: () => {},
+          claim: (n) => claimLocal(destDir, n),
+          release: (n) => releaseLocal(destDir, n),
           confirmDirect,
           alive: () => aliveRef.current,
           run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, files[0].name), dest.slice(0, dest.length - destName.length) + plan.name, plan.replace ? "replace" : "create", allow),
@@ -441,8 +450,8 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
           await writeLoop({
             fresh: () => ipc.localList(dir),
             pick: (entries) => pick(f.name, entries, ci, false),
-            claim: () => true,
-            release: () => {},
+            claim: (n) => claimLocal(dir, n),
+            release: (n) => releaseLocal(dir, n),
             confirmDirect,
             alive: () => aliveRef.current,
             run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${plan.name}`, plan.replace ? "replace" : "create", allow),

@@ -170,6 +170,7 @@ export const RU_EN: Record<string, string> = {
   "Самый долгий запрос": "Slowest request",
   "Отчёт скопирован": "Report copied",
   "Не удалось скопировать": "Copy failed",
+  "Буфер обмена недоступен без действия пользователя": "Clipboard is unavailable without a user action",
   "Адреса, токены и ссылки с параметрами в отчёт не попадают.": "Addresses, tokens and URLs with parameters are excluded from the report.",
   "Закрыть": "Close",
   "Скопировать": "Copy",
