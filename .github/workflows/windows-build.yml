@@ -71,7 +71,12 @@ jobs:
         shell: bash
         run: |
           npm run build
-          cargo test --manifest-path src-tauri/Cargo.toml atomic::
+          set +e
+          cargo test --manifest-path src-tauri/Cargo.toml atomic:: > rust-test.log 2>&1
+          st=$?
+          cat rust-test.log
+          grep -E "panicked|^test .* FAILED|left:|right:" rust-test.log | head -30 | sed "s/^/::error::/"
+          exit $st
 
       - name: Build & release
         if: github.ref == 'refs/heads/main'
