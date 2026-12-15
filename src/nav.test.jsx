@@ -75,6 +75,7 @@ const entry = (name, ftype = "file") => ({
 const sample =
   "@MEM@\nMem: 1000 100 0\n@DISK@\n/dev/x 1000 100 900 10% /\n@LOAD@\n9 0.5 0.5\n@UP@\n100 1\n@OS@\nX\n2\n@NET@\n1000";
 let ui;
+let wev;
 const by = (className) => ui.root.findAllByProps({ className });
 const step = async (fn) =>
   act(async () => {
@@ -94,7 +95,8 @@ async function start() {
     homeDir: async () => "/home",
     localList: async () => [entry("l.txt")],
     sftpList: async () => [entry("r.txt")],
-    uiReady: vi.fn(noop),
+    closeAck: vi.fn(noop),
+    closeDone: vi.fn(noop),
     hideWindow: vi.fn(noop),
     quitApp: vi.fn(noop),
     localReadText: async () => ({ text: "hello", lossy: false, mtime: 100, mtimeNs: 0, size: 10 }),
@@ -102,11 +104,15 @@ async function start() {
     localWriteText: vi.fn(async () => ({ direct: false, warning: null })),
   });
   const { default: App } = await import("./App");
+  const { WindowEvents } = await import("./windowEvents");
   await step(() => {
     ui = create(<App />);
+    wev = create(<WindowEvents />);
   });
 }
 afterEach(async () => {
+  if (wev) await step(() => wev.unmount());
+  wev = null;
   if (ui) await step(() => ui.unmount());
   ui = null;
 });
@@ -237,15 +243,15 @@ const dirtyEditor = async () => {
 
 it("the app tells the backend the window events are handled and closes to the tray only after the guard", async () => {
   await start();
-  expect(ipc.uiReady).toHaveBeenCalledTimes(1);
-  await step(() => drag.on["app-close"]());
+  expect(drag.on["app-close"]).toBeTypeOf("function");
+  await step(() => drag.on["app-close"]({ payload: 1 }));
   expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
   await dirtyEditor();
-  await step(() => drag.on["app-close"]());
+  await step(() => drag.on["app-close"]({ payload: 1 }));
   expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
   await step(() => btnText("Отмена").props.onClick());
   expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
-  await step(() => drag.on["app-close"]());
+  await step(() => drag.on["app-close"]({ payload: 1 }));
   await step(() => btnText("Не сохранять").props.onClick());
   expect(ipc.hideWindow).toHaveBeenCalledTimes(2);
 });
@@ -253,9 +259,9 @@ it("the app tells the backend the window events are handled and closes to the tr
 it("quitting from the tray asks about unsaved text first", async () => {
   await start();
   await dirtyEditor();
-  await step(() => drag.on["app-quit"]());
+  await step(() => drag.on["app-quit"]({ payload: 2 }));
   expect(ipc.quitApp).not.toHaveBeenCalled();
-  await step(() => drag.on["app-quit"]());
+  await step(() => drag.on["app-quit"]({ payload: 2 }));
   expect(ipc.quitApp).not.toHaveBeenCalled();
   await step(() => btnText("Не сохранять").props.onClick());
   expect(ipc.quitApp).toHaveBeenCalledTimes(1);
@@ -313,4 +319,38 @@ it("Ctrl+K stays in the editor and does not open the palette over an overlay", a
     delete window.addEventListener;
     window.addEventListener = prev;
   }
+});
+
+it("the backend is answered at once, before the unsaved-text question is settled", async () => {
+  await start();
+  await dirtyEditor();
+  await step(() => drag.on["app-close"]({ payload: 7 }));
+  expect(ipc.closeAck).toHaveBeenCalledWith(7);
+  expect(ipc.hideWindow).not.toHaveBeenCalled();
+  await step(() => btnText("Отмена").props.onClick());
+  expect(ipc.closeDone).toHaveBeenCalledTimes(1);
+});
+
+it("a quit asked while the close question is open is not lost and wins", async () => {
+  await start();
+  await dirtyEditor();
+  await step(() => drag.on["app-close"]({ payload: 3 }));
+  await step(() => drag.on["app-quit"]({ payload: 4 }));
+  expect(ipc.closeAck).toHaveBeenCalledWith(3);
+  expect(ipc.closeAck).toHaveBeenCalledWith(4);
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(ipc.quitApp).toHaveBeenCalledTimes(1);
+  expect(ipc.hideWindow).not.toHaveBeenCalled();
+});
+
+it("the update installation asks about unsaved text first", async () => {
+  const { updates } = await import("./updater");
+  const install = vi.spyOn(updates, "install").mockImplementation(async () => {});
+  const { guarded } = await import("./navGuard");
+  await start();
+  await dirtyEditor();
+  guarded(() => void updates.install(), { rank: 1 });
+  expect(install).not.toHaveBeenCalled();
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(install).toHaveBeenCalledTimes(1);
 });

@@ -35,6 +35,7 @@ const ASK_TEXT = {
   unknown: "Не удалось проверить, не изменён ли файл",
 } as const;
 
+const SAVE_LIMIT_MS = 30000;
 const MISSING = /NOT_FOUND|No such file|не найден|os error 2|ENOENT/i;
 
 export function TextEditor({ path, side, serverId, registry, confirmDirect, toast, onClose, onSaved }: Props) {
@@ -50,6 +51,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     askRef.current = a;
     setAskState(a);
   };
+  const leaveRef = useRef<((go: boolean) => void) | null>(null);
   const [mixed, setMixed] = useState(false);
   const mixedOk = useRef(false);
   const alive = useRef(true);
@@ -88,8 +90,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
       });
     return () => {
       alive.current = false;
-      const a = askRef.current;
-      if (a?.kind === "leave") a.resolve(false);
+      leaveRef.current?.(false);
     };
   }, []);
 
@@ -160,7 +161,17 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     }
   };
 
-  const guard = () => (askRef.current || savingRef.current ? Promise.resolve(false) : new Promise<boolean>((resolve) => setAsk({ kind: "leave", resolve })));
+  const askLeave = (resolve: (go: boolean) => void) => {
+    const settle = (go: boolean) => {
+      if (leaveRef.current !== settle) return;
+      leaveRef.current = null;
+      resolve(go);
+    };
+    leaveRef.current = settle;
+    setAsk({ kind: "leave", resolve: settle });
+  };
+
+  const guard = () => (askRef.current || savingRef.current ? Promise.resolve(false) : new Promise<boolean>((resolve) => askLeave(resolve)));
 
   useEffect(() => {
     if (!dirty) return;
@@ -170,7 +181,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
 
   const requestClose = () => {
     if (savingRef.current || ask) return;
-    if (dirty) setAsk({ kind: "leave", resolve: (go) => go && onClose() });
+    if (dirty) askLeave((go) => go && onClose());
     else onClose();
   };
 
@@ -180,7 +191,16 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     setAsk(null);
     if (choice === "cancel") return resolve(false);
     if (choice === "discard") return resolve(true);
-    resolve(await save());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<boolean>((r) => {
+      timer = setTimeout(() => {
+        if (alive.current) toast(t("Сохранение не завершилось за 30 с"), true);
+        r(false);
+      }, SAVE_LIMIT_MS);
+    });
+    const done = await Promise.race([save().catch(() => false), limit]);
+    clearTimeout(timer);
+    resolve(done);
   };
 
   return (

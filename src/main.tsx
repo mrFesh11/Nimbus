@@ -9,9 +9,14 @@ import "@fontsource/jetbrains-mono/600.css";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import App from "./App";
+import { WindowEvents } from "./windowEvents";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <WindowEvents />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 );

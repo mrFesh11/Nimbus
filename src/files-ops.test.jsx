@@ -584,3 +584,59 @@ it("unmounting the editor with the question open releases the guard", async () =
   expect(first).not.toHaveBeenCalled();
   expect(next).toHaveBeenCalledTimes(1);
 });
+
+it("unmounting the editor while the save is in flight releases the guard with false", async () => {
+  const { guarded } = await import("./navGuard");
+  await openEditor();
+  await edit("mine");
+  let release;
+  ipc.localWriteText.mockImplementation(() => new Promise((r) => (release = () => r({ direct: false, warning: null }))));
+  const first = vi.fn();
+  const cancelled = vi.fn();
+  await step(() => guarded(first, { cancelled }));
+  await step(() => btn("Сохранить").props.onClick());
+  await step(() => ui.unmount());
+  ui = null;
+  expect(cancelled).toHaveBeenCalledTimes(1);
+  await step(() => release());
+  expect(first).not.toHaveBeenCalled();
+});
+
+it("a save that fails during the leave question returns the user to the editor", async () => {
+  const { guarded } = await import("./navGuard");
+  await openEditor();
+  await edit("mine");
+  ipc.localWriteText.mockImplementation(async () => Promise.reject("DENIED\tno"));
+  const first = vi.fn();
+  const cancelled = vi.fn();
+  await step(() => guarded(first, { cancelled }));
+  await step(() => btn("Сохранить").props.onClick());
+  expect(first).not.toHaveBeenCalled();
+  expect(cancelled).toHaveBeenCalledTimes(1);
+  expect(area().props.value).toBe("mine");
+  const next = vi.fn();
+  await step(() => guarded(next));
+  await step(() => btn("Не сохранять").props.onClick());
+  expect(next).toHaveBeenCalledTimes(1);
+});
+
+it("a save that hangs for 30 seconds gives the user back the editor with an error", async () => {
+  vi.useFakeTimers();
+  try {
+    const { guarded } = await import("./navGuard");
+    await openEditor();
+    await edit("mine");
+    ipc.localWriteText.mockImplementation(() => new Promise(() => {}));
+    const first = vi.fn();
+    const cancelled = vi.fn();
+    await step(() => guarded(first, { cancelled }));
+    await step(() => btn("Сохранить").props.onClick());
+    expect(cancelled).not.toHaveBeenCalled();
+    await step(() => vi.advanceTimersByTimeAsync(30001));
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+    expect(toasts.some(([m, e]) => e && m.includes("30 с"))).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

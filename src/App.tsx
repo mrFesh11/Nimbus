@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { guarded } from "./navGuard";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
@@ -355,21 +354,6 @@ function AppInner() {
     setServerModal(null);
     ipc.disconnect(id).catch(() => {});
   }), [engine]);
-
-  useEffect(() => {
-    let subs: Promise<() => void>[] = [];
-    try {
-      const w = getCurrentWebview();
-      subs = [
-        w.listen("app-close", () => guarded(() => void ipc.hideWindow().catch(() => {}))),
-        w.listen("app-quit", () => guarded(() => void ipc.quitApp().catch(() => {}))),
-      ];
-      void Promise.all(subs).then(() => ipc.uiReady()).catch(() => {});
-    } catch {}
-    return () => {
-      subs.forEach((p) => void p.then((u) => u()).catch(() => {}));
-    };
-  }, []);
 
   const submitSecret = useCallback(async (value: string, remember: boolean) => {
     const p = secretPromptRef.current;

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod atomic;
+mod close_flow;
 mod conn_log;
 mod exec_core;
 mod fsops;
@@ -14,7 +15,6 @@ mod vault;
 use base64::Engine;
 use serde::Serialize;
 use ssh::{ControlMap, ExecOut, OwnersMap, Retry, ServerCfg};
-use std::sync::atomic::AtomicBool;
 use ssh2::FileStat;
 use std::collections::HashMap;
 use std::io::Read;
@@ -678,25 +678,6 @@ async fn sftp_rename(
     .await
 }
 
-fn split_remote(path: &str) -> Result<(String, String), String> {
-    fsops::valid_path(false, path)?;
-    let t = path.trim_end_matches('/');
-    let (dir, name) = t.rsplit_once('/').ok_or_else(|| fsops::ERR_PATH.to_string())?;
-    Ok((if dir.is_empty() { "/".into() } else { dir.into() }, name.to_string()))
-}
-
-fn single_result(r: fsops::RemoveReport) -> Result<(), String> {
-    let it = &r.items[0];
-    if it.status == fsops::Status::Removed {
-        return Ok(());
-    }
-    Err(format!(
-        "{}\t{}",
-        it.code.clone().unwrap_or_else(|| "FAILED".into()),
-        it.message.clone().unwrap_or_default()
-    ))
-}
-
 fn progress_to<'a>(app: &'a AppHandle, op_id: &'a str, op: &'static str) -> impl Fn(&fsops::Progress) + 'a {
     move |p| {
         let _ = app.emit(
@@ -708,26 +689,6 @@ fn progress_to<'a>(app: &'a AppHandle, op_id: &'a str, op: &'static str) -> impl
 
 fn owner_lookup(names: &HashMap<u32, String>) -> impl Fn(Option<u32>) -> String + '_ {
     move |u| u.map(|x| names.get(&x).cloned().unwrap_or_else(|| x.to_string())).unwrap_or_default()
-}
-
-#[tauri::command]
-async fn sftp_delete(
-    state: State<'_, AppState>,
-    cfg: ServerCfg,
-    path: String,
-    is_dir: bool,
-) -> Result<(), String> {
-    let (dir, name) = split_remote(&path)?;
-    let controls = state.controls.clone();
-    blocking(move || {
-        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
-            let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let tree = fsops::RemoteTree(&sftp);
-            let items = [fsops::Target { name: name.clone(), ftype: if is_dir { "dir" } else { "nondir" }.into(), recursive: true }];
-            single_result(fsops::remove_all(&tree, false, &dir, &items, &AtomicBool::new(false), &|_| {})?)
-        })
-    })
-    .await
 }
 
 #[tauri::command]
@@ -1157,15 +1118,56 @@ fn disconnect_server(state: State<'_, AppState>, serverId: String, cfg: Option<S
     ssh::clear_secret(&serverId);
 }
 
-static UI_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CLOSER: Mutex<close_flow::Tracker> = Mutex::new(close_flow::Tracker::new());
+
+fn show_main(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        win.show().ok();
+        win.unminimize().ok();
+        win.set_focus().ok();
+    }
+}
+
+fn request_close(app: &AppHandle, req: close_flow::Req) {
+    use close_flow::{Begin, Fallback, Req};
+    let begin = CLOSER.lock().unwrap().begin(req, std::time::Instant::now());
+    let Begin::Ask(id) = begin else {
+        app.exit(0);
+        return;
+    };
+    if req == Req::Quit {
+        show_main(app);
+    }
+    let _ = app.emit(if req == Req::Quit { "app-quit" } else { "app-close" }, id);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(close_flow::ACK_WAIT);
+        let fallback = CLOSER.lock().unwrap().expire(id);
+        match fallback {
+            Some(Fallback::Hide) => {
+                if let Some(win) = app.get_webview_window("main") {
+                    win.hide().ok();
+                }
+            }
+            Some(Fallback::Exit) => app.exit(0),
+            None => {}
+        }
+    });
+}
 
 #[tauri::command]
-fn ui_ready() {
-    UI_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+fn close_ack(id: u64) {
+    CLOSER.lock().unwrap().ack(id);
+}
+
+#[tauri::command]
+fn close_done() {
+    CLOSER.lock().unwrap().done();
 }
 
 #[tauri::command]
 fn hide_main_window(window: tauri::WebviewWindow) {
+    CLOSER.lock().unwrap().done();
     window.hide().ok();
 }
 
@@ -1194,17 +1196,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     win.set_focus().ok();
                 }
             }
-            "quit" => match app.get_webview_window("main") {
-                Some(win) if UI_READY.load(std::sync::atomic::Ordering::SeqCst) => {
-                    win.show().ok();
-                    win.unminimize().ok();
-                    win.set_focus().ok();
-                    if app.emit("app-quit", ()).is_err() {
-                        app.exit(0);
-                    }
-                }
-                _ => app.exit(0),
-            },
+            "quit" => request_close(app, close_flow::Req::Quit),
             _ => {}
         })
         .build(app)?;
@@ -1230,9 +1222,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if !UI_READY.load(std::sync::atomic::Ordering::SeqCst) || window.app_handle().emit("app-close", ()).is_err() {
-                    window.hide().ok();
-                }
+                request_close(window.app_handle(), close_flow::Req::Close);
             }
         })
         .manage(AppState {
@@ -1241,7 +1231,8 @@ fn main() {
             terms: Arc::new(Mutex::new(HashMap::new())),
         })
         .invoke_handler(tauri::generate_handler![
-            ui_ready,
+            close_ack,
+            close_done,
             hide_main_window,
             quit_app,
             conn_log_set_enabled,
@@ -1274,7 +1265,6 @@ fn main() {
             sftp_download_dir,
             sftp_upload,
             sftp_rename,
-            sftp_delete,
             sftp_chmod,
             sftp_mkdir,
             sftp_inspect,
@@ -1305,6 +1295,15 @@ fn main() {
             term_close,
             disconnect_server
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, code: None, .. } => {
+                api.prevent_exit();
+                request_close(app, close_flow::Req::Quit);
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => show_main(app),
+            _ => {}
+        });
 }

@@ -620,9 +620,6 @@ fn it_fsops_root_and_dotdot_are_refused_before_any_action() {
     }
     assert_eq!(remove(&dstr(), &[tgt("a/b", "file")]).unwrap_err(), "PATH_INVALID");
     assert_eq!(remove(&dstr(), &[tgt("a\0b", "file")]).unwrap_err(), "PATH_INVALID");
-    assert_eq!(crate::split_remote("/").unwrap_err(), "PATH_INVALID");
-    assert_eq!(crate::split_remote("/a/..").unwrap_err(), "PATH_INVALID");
-    assert_eq!(crate::split_remote("/a/b/").unwrap(), ("/a".to_string(), "b".to_string()));
     assert_eq!(names(), before);
 }
 

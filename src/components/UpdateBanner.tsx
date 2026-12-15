@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useT } from "../i18n";
 import { updates } from "../updater";
+import { guarded } from "../navGuard";
 import { useUpdateState } from "../updateCheck";
 
 export function UpdateBanner() {
@@ -29,7 +30,7 @@ export function UpdateBanner() {
       <div
         className={"btn-accent" + (installing || state.kind === "checking" ? " disabled" : "")}
         style={{ padding: "6px 14px", fontSize: 12 }}
-        onClick={() => void updates.install()}
+        onClick={() => guarded(() => void updates.install(), { rank: 1 })}
       >
         {state.kind === "installing" ? `${state.progress}%` : t("Обновить и перезапустить")}
       </div>

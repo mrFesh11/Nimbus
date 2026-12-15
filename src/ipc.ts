@@ -60,8 +60,6 @@ export const ipc = {
     invoke<WriteInfo>("sftp_upload", { cfg, local, remote, mode, allowDirect }),
   sftpRename: (cfg: ServerCfg, from: string, to: string) =>
     invoke<void>("sftp_rename", { cfg, from, to }),
-  sftpDelete: (cfg: ServerCfg, path: string, isDir: boolean) =>
-    invoke<void>("sftp_delete", { cfg, path, isDir }),
   sftpChmod: (cfg: ServerCfg, path: string, mode: number) =>
     invoke<void>("sftp_chmod", { cfg, path, mode }),
   sftpMkdir: (cfg: ServerCfg, path: string) => invoke<void>("sftp_mkdir", { cfg, path }),
@@ -76,7 +74,8 @@ export const ipc = {
     invoke<RemoveReport>("local_remove", { dir, items, opId }),
   localTrash: (dir: string, items: RemoveTarget[], opId: string) =>
     invoke<RemoveReport>("local_trash", { dir, items, opId }),
-  uiReady: () => invoke<void>("ui_ready"),
+  closeAck: (id: number) => invoke<void>("close_ack", { id }),
+  closeDone: () => invoke<void>("close_done"),
   hideWindow: () => invoke<void>("hide_main_window"),
   quitApp: () => invoke<void>("quit_app"),
   opCancel: (opId: string) => invoke<boolean>("op_cancel", { opId }),
