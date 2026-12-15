@@ -435,7 +435,7 @@ function AppInner() {
           />
         );
       case "explorer":
-        return <Explorer key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} memory={paneMemory.current} tabId={activeTab.id} />;
+        return <Explorer key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} memory={paneMemory.current} tabId={activeTab.id} busy={busyPaths.current} />;
       case "files":
         return <FilesView
             key={`${activeTab.id}|${connKey(viewServer!)}`}

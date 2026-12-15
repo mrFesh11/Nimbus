@@ -239,17 +239,18 @@ it("SFTP file drop after changing host", async () => {
 });
 it("SFTP late first response after faster second response", async () => {
   await files();
-  let calls = 0;
   let resolveA;
   ipc.sftpList = async (s, p) =>
-    p === "/locked" && calls++ === 0
-      ? new Promise((r) => (resolveA = r))
-      : [entry("right.txt")];
+    p === "/locked" ? new Promise((r) => (resolveA = r)) : [entry("right.txt")];
   await step(() => row("locked").props.onDoubleClick());
-  await step(() => row("locked").props.onDoubleClick());
+  await step(() => by("pane")[1].findByProps({ className: "pane-path" }).props.onClick());
+  const field = ui.root.findAll((n) => n.type === "input" && n.props["aria-label"] === "Адрес")[0];
+  await step(() => field.props.onChange({ target: { value: "/other" } }));
+  await step(() => field.props.onKeyDown({ key: "Enter" }));
   await step(() => resolveA([entry("wrong.txt")]));
   console.log("late result", by("pane-path")[1].children, !!row("wrong.txt"));
   expect(!!row("wrong.txt")).toBe(false);
+  expect(by("pane-path")[1].children).toEqual(["/other"]);
 });
 it("SFTP overwrite should prompt before invoking transport", async () => {
   await files();

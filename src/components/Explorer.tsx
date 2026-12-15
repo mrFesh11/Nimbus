@@ -12,7 +12,9 @@ import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { connKey } from "../pollState";
 import { PathField } from "./PathField";
-import { remotePaths } from "../paths";
+import { PathError, remotePaths } from "../paths";
+import { BusyPaths } from "../busyPaths";
+import { isAddressShortcut } from "../addressShortcut";
 import type { PaneMemory } from "../paneMemory";
 
 const PINS = ["/home", "/etc", "/var/log", "/var/www", "/opt", "/root"];
@@ -82,9 +84,10 @@ interface Props {
   toast: ToastFn;
   memory?: PaneMemory;
   tabId?: string;
+  busy?: BusyPaths;
 }
 
-export function Explorer({ server, toast, memory, tabId }: Props) {
+export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Props) {
   const t = useT();
   const key = connKey(server);
   const [saved] = useState(() => (memory && tabId ? memory.read(tabId, key).explorer : null));
@@ -118,7 +121,11 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
   const { pick, confirmDirect, dialog } = useConflict();
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
-  const busyRef = useRef(new Set<string>());
+  const ownBusy = useRef<BusyPaths | null>(null);
+  if (!ownBusy.current) ownBusy.current = new BusyPaths(ci);
+  const registry = sharedBusy ?? ownBusy.current;
+  const editingRef = useRef(false);
+  const blockedRef = useRef(false);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -187,7 +194,7 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
       try {
         const list = await ipc.sftpList(server, p);
         if (pathRef.current !== p) return;
-        if (memory && tabId) memory.write(tabId, key, { explorer: { path: p, ...histRef.current } });
+        if (aliveRef.current && memory && tabId) memory.write(tabId, key, { explorer: { path: p, ...histRef.current } });
         setEntries(list);
         setState("ready");
         setDirCache((c) => ({
@@ -207,6 +214,7 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
 
   const go = useCallback(
     (p: string, pushHist = true) => {
+      navSeq.current++;
       setPath(p);
       setSelected({});
       setPreview(null);
@@ -249,6 +257,10 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
   }, []);
 
   const uploadFiles = async (paths: string[]) => {
+    if (editingRef.current) {
+      toast(t("Завершите ввод адреса"), true);
+      return;
+    }
     const dir = pathRef.current;
     for (const local of paths) {
       if (!aliveRef.current) return;
@@ -258,14 +270,13 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
           fresh: () => ipc.sftpList(server, dir),
           pick: (entries) => pick(name, entries, false, false),
           claim: (n) => {
-            if (busyRef.current.has(joinPath(dir, n))) {
+            if (!registry.claim("remote", server.id, joinPath(dir, n))) {
               toast(t("Эта передача уже выполняется"), true);
               return false;
             }
-            busyRef.current.add(joinPath(dir, n));
             return true;
           },
-          release: (n) => busyRef.current.delete(joinPath(dir, n)),
+          release: (n) => registry.release("remote", server.id, joinPath(dir, n)),
           confirmDirect,
           alive: () => aliveRef.current,
           run: (plan, allow) => ipc.sftpUpload(server, local, joinPath(dir, plan.name), plan.replace ? "replace" : "create", allow),
@@ -285,15 +296,21 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
   const submitPath = async (text: string): Promise<string | null> => {
     const raw = text.trim();
     if (!raw) return null;
-    const target = remotePaths.resolve(pathRef.current, raw);
+    let target: string;
+    try {
+      target = remotePaths.resolve(pathRef.current, raw);
+    } catch (e) {
+      return e instanceof PathError ? t(e.message) : errText(e, t);
+    }
     const mine = ++navSeq.current;
     try {
       await ipc.sftpList(server, target);
     } catch (e) {
-      if (mine !== navSeq.current) return null;
+      if (mine !== navSeq.current) return t("Переход отменён");
       return errText(e, t);
     }
-    if (mine !== navSeq.current || !aliveRef.current) return null;
+    if (!aliveRef.current) return null;
+    if (mine !== navSeq.current) return t("Переход отменён");
     if (target === pathRef.current) void load(target);
     else go(target);
     return null;
@@ -301,8 +318,7 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-      if (e.key.toLowerCase() !== "l" && e.code !== "KeyL") return;
+      if (!isAddressShortcut(e, blockedRef.current)) return;
       e.preventDefault();
       setOpenReq((n) => n + 1);
     };
@@ -478,6 +494,8 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
     }
   };
 
+  blockedRef.current = !!(editor || modal || menu);
+
   const crumbs = path === "/" ? [""] : path.split("/");
   const arw = (k: SortKey) => (sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : "");
   const clickSort = (k: SortKey) =>
@@ -577,6 +595,7 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
             <PathField
               path={path}
               openRequest={openReq}
+              onOpenChange={(open) => (editingRef.current = open)}
               onSubmit={submitPath}
               onCancel={() => void navSeq.current++}
               display={

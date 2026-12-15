@@ -9,9 +9,10 @@ import { useConflict } from "./Conflict";
 import { writeLoop, type Plan } from "./transfer";
 import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
-import { useDirPane, type OpenResult } from "./useDirPane";
+import { useDirPane, CANCELLED, type OpenResult } from "./useDirPane";
+import { isAddressShortcut } from "../addressShortcut";
 import { PathField } from "./PathField";
-import { localPaths, remotePaths, type PathOps } from "../paths";
+import { localPaths, remotePaths, PathError, type PathOps } from "../paths";
 import { connKey } from "../pollState";
 import { BusyPaths } from "../busyPaths";
 import type { PaneMemory } from "../paneMemory";
@@ -30,7 +31,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const [saved] = useState(() => (memory && tabId ? memory.read(tabId, key) : null));
   const remember = useCallback(
     (patch: { local: string } | { remote: string }) => {
-      if (memory && tabId) memory.write(tabId, key, patch);
+      if (!memory || !tabId) return;
+      if ("local" in patch ? !localPaths.isAbsolute(patch.local) : !remotePaths.isAbsolute(patch.remote)) return;
+      memory.write(tabId, key, patch);
     },
     [memory, tabId, key]
   );
@@ -55,6 +58,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const [editing, setEditing] = useState(false);
   const [openReq, setOpenReq] = useState({ L: 0, R: 0 });
   const activeSide = useRef<"L" | "R">("L");
+  const dialogOpen = useRef(false);
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
@@ -74,9 +78,18 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     };
   }, []);
 
+  const initLocal = async () => {
+    try {
+      const h = await ipc.homeDir();
+      if (aliveRef.current) await local.restore(h);
+    } catch (e) {
+      if (aliveRef.current) local.fail(e);
+    }
+  };
+
   useEffect(() => {
     if (saved?.local) void local.restore(saved.local);
-    else void ipc.homeDir().then((h) => local.go(h));
+    else void initLocal();
     if (saved?.remote) void remote.restore(saved.remote);
     else void remote.go("/");
   }, []);
@@ -233,6 +246,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     }
   };
 
+  dialogOpen.current = !!dialog;
+
   const up = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
   const localAtRoot = !local.path || localPaths.isRoot(local.path);
   const remoteAtRoot = remotePaths.isRoot(remote.path);
@@ -265,9 +280,14 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     let r: OpenResult;
     if (raw === "..") r = await goUp(side, true);
     else {
-      const home = raw.startsWith("~") && side === "L" ? await ipc.homeDir().catch(() => undefined) : undefined;
-      r = await pane.open(opsOf(side).resolve(pane.path, raw, home));
+      try {
+        const home = raw.startsWith("~") && side === "L" ? await ipc.homeDir().catch(() => undefined) : undefined;
+        r = await pane.open(opsOf(side).resolve(pane.path, raw, home));
+      } catch (e) {
+        return e instanceof PathError ? t(e.message) : errText(e, t);
+      }
     }
+    if (r.kind === "stale") return t("Переход отменён");
     return r.kind === "error" ? errText(r.error, t) : null;
   };
 
@@ -286,8 +306,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-      if (e.key.toLowerCase() !== "l" && e.code !== "KeyL") return;
+      if (!isAddressShortcut(e, dialogOpen.current)) return;
       e.preventDefault();
       const side = activeSide.current;
       setOpenReq((r) => ({ ...r, [side]: r[side] + 1 }));
@@ -312,12 +331,14 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const failure = (side: "L" | "R") => {
     const pane = side === "L" ? local : remote;
     if (!pane.failed) return null;
-    const retry = () => void pane.restore(pane.path);
+    const retry = () => void (side === "L" && !pane.path ? initLocal() : pane.restore(pane.path));
     const atRoot = !pane.path || opsOf(side).isRoot(pane.path);
     return (
       <div className="pane-failed">
         <div className="mono" style={{ fontSize: 12, color: "var(--muted)", wordBreak: "break-all" }}>{pane.path}</div>
-        <div style={{ fontSize: 12, color: "var(--red)" }}>{errText(pane.failed.error, t)}</div>
+        <div style={{ fontSize: 12, color: "var(--red)" }}>
+          {pane.failed.error === CANCELLED ? t("Переход отменён") : errText(pane.failed.error, t)}
+        </div>
         <div style={{ display: "flex", gap: 8 }}>
           <div className="btn-text" onClick={retry}>{t("Повторить")}</div>
           {!atRoot && <div className="btn-text" onClick={() => goUp(side)}>{t("На уровень вверх")}</div>}
@@ -351,11 +372,11 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       </div>
 
       <div className="files-panes">
-        <div className="pane" onMouseDown={() => (activeSide.current = "L")}>
+        <div className="pane" onMouseDown={() => (activeSide.current = "L")} onFocus={() => (activeSide.current = "L")}>
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Локально")}</div>
             <div className="pane-addr">
-              <div className={"nav-btn" + (localAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={localAtRoot} onClick={() => goUp("L")}>↑</div>
+              <div role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && void goUp("L")} className={"nav-btn" + (localAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={localAtRoot} onClick={() => goUp("L")}>↑</div>
               {fieldOf("L")}
             </div>
             <div className="pane-filter">
@@ -388,11 +409,11 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           </div>
         </div>
 
-        <div className="pane" onMouseDown={() => (activeSide.current = "R")}>
+        <div className="pane" onMouseDown={() => (activeSide.current = "R")} onFocus={() => (activeSide.current = "R")}>
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Удалённо")} · {server.name}</div>
             <div className="pane-addr">
-              <div className={"nav-btn" + (remoteAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={remoteAtRoot} onClick={() => goUp("R")}>↑</div>
+              <div role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && void goUp("R")} className={"nav-btn" + (remoteAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={remoteAtRoot} onClick={() => goUp("R")}>↑</div>
               {fieldOf("R")}
             </div>
             <div className="pane-filter">

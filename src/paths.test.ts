@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { localPaths, remotePaths } from "./paths";
+import { localPaths, PathError, remotePaths } from "./paths";
 
 describe("remotePaths", () => {
   it.each([
@@ -32,7 +32,6 @@ describe("remotePaths", () => {
     ["/a", "b c/д е", "/a/b c/д е"],
     ["/a", "./b//c/", "/a/b/c"],
     ["/a", "  /x y  ", "/x y"],
-    ["/a", "~", "/a/~"],
     ["/a", "C:\\x", "/a/C:\\x"],
   ])("resolve %s + %s", (b, i, r) => expect(remotePaths.resolve(b, i)).toBe(r));
 });
@@ -100,5 +99,48 @@ describe("localPaths UNC", () => {
   it("resolve stays inside share", () => {
     expect(localPaths.resolve("\\\\srv\\share\\dir", "..\\..\\..")).toBe("\\\\srv\\share\\");
     expect(localPaths.resolve("C:\\x", "\\\\srv\\share\\a\\")).toBe("\\\\srv\\share\\a");
+  });
+});
+
+describe("strict resolving", () => {
+  it("relative input without an absolute base is an error", () => {
+    expect(() => localPaths.resolve("", "docs")).toThrow(PathError);
+    expect(() => localPaths.resolve("docs", "x")).toThrow(PathError);
+    expect(() => localPaths.resolve("", "..")).toThrow(PathError);
+    expect(() => remotePaths.resolve("", "x")).toThrow(PathError);
+    expect(() => remotePaths.resolve("rel", "x")).toThrow(PathError);
+    expect(localPaths.resolve("", "/tmp/x")).toBe("/tmp/x");
+    expect(localPaths.resolve("", "C:\\x")).toBe("C:\\x");
+    expect(remotePaths.resolve("", "/etc")).toBe("/etc");
+  });
+
+  it("remote ~ is an error, not a folder name", () => {
+    expect(() => remotePaths.resolve("/var/log", "~")).toThrow(PathError);
+    expect(() => remotePaths.resolve("/var/log", "~/x")).toThrow(PathError);
+    expect(remotePaths.resolve("/var/log", "~x")).toBe("/var/log/~x");
+  });
+
+  it("POSIX: // is not UNC, a: and C:\\ are plain names", () => {
+    expect(localPaths.resolve("/home/me", "//tmp/x")).toBe("/tmp/x");
+    expect(localPaths.resolve("/home/me", "a:")).toBe("/home/me/a:");
+    expect(localPaths.resolve("/home/me", "C:\\x")).toBe("/home/me/C:\\x");
+    expect(localPaths.resolve("/home/me", "\\\\srv\\share")).toBe("/home/me/\\\\srv\\share");
+  });
+
+  it("Windows: C:foo is rejected, /tmp is the root of the current drive, UNC must be complete", () => {
+    expect(() => localPaths.resolve("C:\\Users", "C:foo")).toThrow(PathError);
+    expect(localPaths.resolve("C:\\Users", "C:")).toBe("C:\\");
+    expect(localPaths.resolve("D:\\Data\\x", "/tmp")).toBe("D:\\tmp");
+    expect(localPaths.resolve("C:\\Users", "\\\\srv")).toBe("C:\\srv");
+    expect(localPaths.resolve("C:\\Users", "\\\\srv\\share\\a")).toBe("\\\\srv\\share\\a");
+  });
+
+  it("isAbsolute", () => {
+    expect(localPaths.isAbsolute("/a")).toBe(true);
+    expect(localPaths.isAbsolute("C:\\")).toBe(true);
+    expect(localPaths.isAbsolute("")).toBe(false);
+    expect(localPaths.isAbsolute("docs")).toBe(false);
+    expect(remotePaths.isAbsolute("/")).toBe(true);
+    expect(remotePaths.isAbsolute("")).toBe(false);
   });
 });

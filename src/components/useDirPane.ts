@@ -9,6 +9,8 @@ export function sortEntries(list: FileEntry[]): FileEntry[] {
   });
 }
 
+export const CANCELLED = "cancelled";
+
 export type OpenResult = { kind: "ok" } | { kind: "error"; error: unknown } | { kind: "stale" };
 
 interface PaneState {
@@ -84,13 +86,21 @@ export function useDirPane(
   );
   const restore = useCallback(async (path: string): Promise<boolean> => (await open(path, true)).kind === "ok", [open]);
 
+  const fail = useCallback((error: unknown) => {
+    const next = { ...stateRef.current, ready: false, files: [], sel: null };
+    stateRef.current = next;
+    setState(next);
+    setFailed({ error });
+  }, []);
+
   const cancel = useCallback(() => {
     seq.current++;
     loadingRef.current = false;
     setLoading(false);
-  }, []);
+    if (!stateRef.current.ready) fail(CANCELLED);
+  }, [fail]);
 
   const select = useCallback((name: string | null) => setState((s) => ({ ...s, sel: name })), []);
 
-  return { ...state, failed, loading, go, open, restore, cancel, select, stateRef, loadingRef };
+  return { ...state, failed, loading, go, open, restore, cancel, fail, select, stateRef, loadingRef };
 }

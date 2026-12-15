@@ -46,3 +46,14 @@ describe("BusyPaths", () => {
     expect(b.claim("local", "s", "C:\\Users\\Romanov")).toBe(true);
   });
 });
+
+describe("BusyPaths separators", () => {
+  it("backslash is a regular character on POSIX and remote paths", () => {
+    const b = new BusyPaths(false);
+    expect(b.claim("remote", "s", "/a/b")).toBe(true);
+    expect(b.claim("remote", "s", "/a/b\\c")).toBe(true);
+    expect(b.claim("local", "s", "/home/x")).toBe(true);
+    expect(b.claim("local", "s", "/home/x\\y")).toBe(true);
+    expect(b.claim("local", "s", "/home/x/y")).toBe(false);
+  });
+});

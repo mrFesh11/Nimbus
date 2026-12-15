@@ -281,15 +281,15 @@ it("transfers are blocked while the field is open", async () => {
 it("Ctrl+L opens the last active pane, Cmd+L too, plain L does not", async () => {
   await start();
   await open(a.id, "files");
-  const plain = await pressKey({ key: "l" });
+  const plain = await pressKey({ key: "l", code: "KeyL" });
   expect(plain.preventDefault).not.toHaveBeenCalled();
   expect(fields()).toHaveLength(0);
-  const e = await pressKey({ ctrlKey: true, key: "l" });
+  const e = await pressKey({ ctrlKey: true, key: "l", code: "KeyL" });
   expect(fields()).toHaveLength(1);
   expect(fields()[0].props.value).toBe("/home");
   await escape();
   await step(() => by("pane")[1].props.onMouseDown());
-  await pressKey({ metaKey: true, key: "l" });
+  await pressKey({ metaKey: true, key: "l", code: "KeyL" });
   expect(fields()[0].props.value).toBe("/");
   await escape();
   await pressKey({ ctrlKey: true, code: "KeyL", key: "д" });
@@ -301,7 +301,7 @@ it("Ctrl+L is not intercepted in the terminal", async () => {
   await start();
   await open(a.id, "terminal");
   expect(keys.size).toBe(1);
-  await pressKey({ ctrlKey: true, key: "l" });
+  await pressKey({ ctrlKey: true, key: "l", code: "KeyL" });
   expect(fields()).toHaveLength(0);
 });
 
