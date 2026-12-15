@@ -23,7 +23,7 @@ interface Ctx {
 }
 
 type State =
-  | { phase: "confirm"; ctx: Ctx; permanent: boolean; consent: boolean; dirConsent: boolean; list: boolean }
+  | { phase: "confirm"; ctx: Ctx; permanent: boolean; consent: boolean; dirConsent: boolean; list: boolean; sources: string | null }
   | { phase: "running"; ctx: Ctx; opId: string; permanent: boolean; stopping: boolean }
   | { phase: "report"; ctx: Ctx; report: RemoveReport | null; error: string | null; permanent: boolean };
 
@@ -79,7 +79,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
     if (o.current.alive()) o.current.refresh(dir, null);
   };
 
-  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }): Promise<void> => {
+  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }, sources: string | null = null): Promise<void> => {
     const c = o.current;
     if (stateRef.current || requesting.current || targets.length === 0) return;
     const n = c.now();
@@ -110,13 +110,14 @@ export function useDeleteFlow(opts: DeleteOpts) {
       consent: false,
       dirConsent: false,
       list: false,
+      sources,
     });
   };
 
-  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false) =>
+  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false, opts?: { sources?: string; expect?: { dir: string; connKey: string } }) =>
     entries.some((e) => e.ftype === "other")
       ? void o.current.toast(t("Этот тип объекта нельзя удалить из панели"), true)
-      : requestTargets(toTargets(entries), [...order], permanent);
+      : requestTargets(toTargets(entries), [...order], permanent, opts?.expect, opts?.sources ?? null);
 
   const finish = (ctx: Ctx, permanent: boolean, report: RemoveReport | null, error: string | null) => {
     const prefix = ctx.side.kind === "remote" ? `${ctx.serverName}: ` : "";
@@ -308,9 +309,14 @@ export function useDeleteFlow(opts: DeleteOpts) {
     const single = ctx.items.length === 1 ? ctx.items[0] : null;
     return (
       <>
-        <div className="modal-head">{perm ? t("Удалить безвозвратно") : t("Переместить в корзину")}</div>
+        <div className="modal-head">{st.sources ? t("Удалить исходники?") : perm ? t("Удалить безвозвратно") : t("Переместить в корзину")}</div>
         <div style={{ padding: 18, fontSize: 12.5, color: "var(--body)", display: "flex", flexDirection: "column", gap: 10, maxHeight: "60vh", overflowY: "auto" }}>
           <div className="mono" style={{ color: "var(--muted)" }}>{where}</div>
+          {st.sources && (
+            <div role="status">
+              {t("Копирование завершено без ошибок. Объекты скопированы в:")} <span className="mono" style={{ wordBreak: "break-all" }}>{st.sources}</span>
+            </div>
+          )}
           {perm && (
             <div role="alert" style={{ color: "var(--red)" }}>
               {remote ? t("На сервере нет корзины: удалённое нельзя вернуть.") : t("Объекты не попадут в корзину и не будут восстановлены.")}

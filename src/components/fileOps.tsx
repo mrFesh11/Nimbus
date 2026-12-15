@@ -19,6 +19,8 @@ export function validateName(raw: string): string | null {
   return null;
 }
 
+let copySeq = 0;
+
 export interface FileOpsOpts {
   side: Side;
   serverId: string;
@@ -114,7 +116,7 @@ export function useFileOps(opts: FileOpsOpts) {
     }
   };
 
-  const moveInto = async (dir: string, entries: FileEntry[], destDir: string): Promise<number> => {
+  const moveInto = async (dir: string, entries: readonly Pick<FileEntry, "name" | "ftype">[], destDir: string): Promise<number> => {
     const { side, registry, serverId, toast } = o.current;
     if (side.paths.normalize(destDir) === side.paths.normalize(dir)) {
       toast(t("Это та же папка"), true);
@@ -152,6 +154,45 @@ export function useFileOps(opts: FileOpsOpts) {
       o.current.onChanged(dir, null);
     }
     return moved;
+  };
+
+  const copyInto = async (dir: string, entries: readonly Pick<FileEntry, "name" | "ftype">[], destDir: string): Promise<number> => {
+    const { side, toast } = o.current;
+    const fold = (s: string) => (side.ci ? s.toLowerCase() : s);
+    const same = fold(side.paths.normalize(destDir)) === fold(side.paths.normalize(dir));
+    let copied = 0;
+    const notes: string[] = [];
+    for (const e of entries) {
+      if (!o.current.alive()) break;
+      if (!claim(dir, e.name)) continue;
+      const opId = `cp-${Date.now().toString(36)}-${++copySeq}`;
+      try {
+        const done = await writeLoop({
+          fresh: () => side.list(destDir),
+          pick: (list) => o.current.pick(e.name, list, side.ci, e.ftype === "dir", !same),
+          claim: (n) => claim(destDir, n),
+          release: (n) => release(destDir, n),
+          confirmDirect: () => o.current.confirmDirect(),
+          alive: () => o.current.alive(),
+          run: (plan, allow) => side.copy(dir, e.name, destDir, plan.name, opId, plan.replace, allow),
+        });
+        if (!done) break;
+        copied++;
+        if (done.value.skipped?.length) notes.push(`${t("Пропущено")}: ${done.value.skipped.join(", ")}`);
+        if (done.value.warnings.length) notes.push(`${t("Временный файл не удалён")}: ${done.value.warnings.join(", ")}`);
+      } catch (err) {
+        toast(`${e.name}: ${errText(err, t)}`, true);
+        break;
+      } finally {
+        release(dir, e.name);
+      }
+    }
+    if (o.current.alive()) {
+      if (copied) toast(`${t("Скопировано в")} ${destDir}: ${copied}`);
+      for (const n of notes) toast(n);
+      o.current.onChanged(destDir, null);
+    }
+    return copied;
   };
 
   const dialogs: ReactNode = (() => {
@@ -201,6 +242,7 @@ export function useFileOps(opts: FileOpsOpts) {
     edit: (dir: string, name: string) => setDlg({ kind: "edit", dir, name }),
     props: (dir: string, name: string) => setDlg({ kind: "props", path: o.current.side.paths.join(dir, name) }),
     moveInto,
+    copyInto,
     dialogs,
   };
 }

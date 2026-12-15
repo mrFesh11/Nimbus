@@ -1,4 +1,4 @@
-export type FileKey = "rename" | "newFolder" | "open" | "selectAll" | "clear" | "prev" | "next" | "extendPrev" | "extendNext" | "delete" | "deletePermanent";
+export type FileKey = "rename" | "newFolder" | "open" | "selectAll" | "clear" | "prev" | "next" | "extendPrev" | "extendNext" | "delete" | "deletePermanent" | "copy" | "cut" | "paste";
 
 export interface KeyLike {
   key: string;
@@ -30,6 +30,11 @@ export function fileKey(e: KeyLike): FileKey | null {
   if (mod && !shift && (e.code === "KeyA" || e.key.toLowerCase() === "a")) return "selectAll";
   if (e.key === "Delete" && !mod) return shift ? "deletePermanent" : "delete";
   if (e.key === "Backspace" && e.metaKey && !e.ctrlKey && !shift) return "delete";
+  if (mod && !shift) {
+    if (e.code === "KeyC" || e.key.toLowerCase() === "c") return "copy";
+    if (e.code === "KeyX" || e.key.toLowerCase() === "x") return "cut";
+    if (e.code === "KeyV" || e.key.toLowerCase() === "v") return "paste";
+  }
   if (mod) return null;
   if (e.key === "Enter" && !shift) return "open";
   if (e.key === "Escape") return "clear";

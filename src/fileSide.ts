@@ -1,7 +1,7 @@
 import { ipc } from "./ipc";
 import { localPaths, remotePaths, type PathOps } from "./paths";
 import type { BusySide } from "./busyPaths";
-import type { FileEntry, FsInfo, RemoveReport, RemoveTarget, ServerCfg, TextRead, WriteInfo } from "./types";
+import type { DirResult, FileEntry, FsInfo, RemoveReport, RemoveTarget, ServerCfg, TextRead, WriteInfo } from "./types";
 
 export interface Side {
   kind: BusySide;
@@ -12,6 +12,7 @@ export interface Side {
   makeDir(dir: string, name: string): Promise<void>;
   createFile(dir: string, name: string): Promise<WriteInfo>;
   move(fromDir: string, fromName: string, toDir: string, toName: string): Promise<void>;
+  copy(fromDir: string, fromName: string, toDir: string, toName: string, opId: string, replace: boolean, allowDirect: boolean): Promise<DirResult>;
   readText(path: string): Promise<TextRead>;
   writeText(path: string, content: string, allowDirect: boolean): Promise<WriteInfo>;
   inspect(dir: string, names: string[]): Promise<FsInfo[]>;
@@ -30,6 +31,7 @@ export function localSide(ci: boolean): Side {
     makeDir: (dir, name) => ipc.localMakeDir(dir, name),
     createFile: (dir, name) => ipc.localCreateFile(dir, name),
     move: (fd, fn, td, tn) => ipc.localMove(fd, fn, td, tn),
+    copy: (fd, fn, td, tn, opId, replace, allow) => ipc.localCopy(fd, fn, td, tn, opId, replace ? "replace" : "create", allow),
     readText: (path) => ipc.localReadText(path),
     writeText: (path, content, allow) => ipc.localWriteText(path, content, allow),
     inspect: (dir, names) => ipc.localInspect(dir, names),
@@ -49,6 +51,7 @@ export function remoteSide(server: ServerCfg): Side {
     makeDir: (dir, name) => ipc.sftpMakeDir(server, dir, name),
     createFile: (dir, name) => ipc.sftpCreateFile(server, dir, name),
     move: (fd, fn, td, tn) => ipc.sftpMove(server, fd, fn, td, tn),
+    copy: (fd, fn, td, tn, opId, replace, allow) => ipc.sftpCopy(server, fd, fn, td, tn, opId, replace ? "replace" : "create", allow),
     readText: (path) => ipc.sftpReadText(server, path),
     writeText: (path, content, allow) => ipc.sftpWriteText(server, path, content, allow),
     inspect: (dir, names) => ipc.sftpInspect(server, dir, names),

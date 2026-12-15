@@ -3,11 +3,11 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
-import type { DirResult, FileEntry, ServerCfg, WriteInfo, WriteMode } from "../types";
+import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { useConflict } from "./Conflict";
-import { writeLoop, type Plan } from "./transfer";
-import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
+import { unitsOf, useTransfer, type JobPhase } from "./transferOps";
+import { errText } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
 import { useDirPane, CANCELLED, type OpenResult } from "./useDirPane";
 import { isAddressShortcut } from "../addressShortcut";
@@ -23,6 +23,7 @@ import { FileMenu, type MenuItem } from "./FileMenu";
 import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, stepSelect, type Selection } from "../selection";
 import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
 import { fileKey, isMacPlatform } from "../fileKeys";
+import { clearClip, clipFrom, getClip, insideSelf, sameDir, setClip, usable } from "../fileClipboard";
 
 interface Props {
   server: ServerCfg;
@@ -50,6 +51,14 @@ function usePaneUi(init?: PaneView) {
   return { sel, setSel, q, setQ, sort, setSort, showHidden, setShowHidden, menu, setMenu };
 }
 
+const PHASE_TEXT: Record<JobPhase, string> = {
+  running: "передаётся",
+  done: "готово",
+  partial: "частично",
+  failed: "ошибка",
+  stopped: "остановлено",
+};
+
 const UP_ENTRY = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
 
 export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Props) {
@@ -69,17 +78,17 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const local = useDirPane((p) => ipc.localList(p), onLocalError, "", (p) => remember({ local: p }));
   const remote = useDirPane((p) => ipc.sftpList(server, p), onRemoteError, "/", (p) => remember({ remote: p }));
   const ui = { L: usePaneUi(saved?.view?.local), R: usePaneUi(saved?.view?.remote) };
-  const [busy, setBusy] = useState<string | null>(null);
-  const [transfers, setTransfers] = useState(0);
   const [dragOver, setDragOver] = useState(false);
-  const [prog, setProg] = useState<{ done: number; total: number; name: string } | null>(null);
+  const [, setClipTick] = useState(0);
+  const osInflight = useRef(new Set<string>());
+  const serverRef = useRef(server);
+  serverRef.current = server;
   const { pick, confirmDirect, dialog } = useConflict();
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
   const ownBusy = useRef<BusyPaths | null>(null);
   if (!ownBusy.current) ownBusy.current = new BusyPaths(ci);
   const registry = sharedBusy ?? ownBusy.current;
-  const [, setBusyCount] = useState(0);
   const editRef = useRef({ L: false, R: false });
   const [editing, setEditing] = useState(false);
   const [openReq, setOpenReq] = useState({ L: 0, R: 0 });
@@ -93,15 +102,6 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const sides = useMemo<Record<SideId, Side>>(() => ({ L: localSide(ci), R: remoteSide(server) }), [ci, server]);
   const panes = { L: local, R: remote };
   const mac = useMemo(() => isMacPlatform(), []);
-
-  useEffect(() => {
-    const un = getCurrentWebview().listen<[number, number, string]>("transfer-progress", (e) => {
-      setProg({ done: e.payload[0], total: e.payload[1], name: e.payload[2] });
-    });
-    return () => {
-      void un.then((u) => u());
-    };
-  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -127,22 +127,6 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   }, []);
 
   const opsOf = (side: "L" | "R"): PathOps => (side === "L" ? localPaths : remotePaths);
-  const busySide = (side: "L" | "R") => (side === "L" ? "local" : "remote");
-
-  const claim = (side: "L" | "R", dir: string, name: string): boolean => {
-    if (!registry.claim(busySide(side), server.id, opsOf(side).join(dir, name))) {
-      toastRef.current(t("Эта передача уже выполняется"), true);
-      return false;
-    }
-    setBusyCount(registry.size);
-    return true;
-  };
-
-  const release = (side: "L" | "R", dir: string, name: string) => {
-    registry.release(busySide(side), server.id, opsOf(side).join(dir, name));
-    if (aliveRef.current) setBusyCount(registry.size);
-  };
-
   const changed = async (side: SideId, dir: string, name: string | null) => {
     const pane = panes[side];
     if (!aliveRef.current || pane.stateRef.current.path !== dir) return;
@@ -189,6 +173,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const delL = useDeleteFlow({ ...delCommon, side: sides.L, now: () => nowOf("L"), refresh: (d, n) => void changed("L", d, n) });
   const delR = useDeleteFlow({ ...delCommon, side: sides.R, now: () => nowOf("R"), refresh: (d, n) => void changed("R", d, n) });
   const del = { L: delL, R: delR };
+  const xfer = useTransfer({ registry, toast, alive: () => aliveRef.current, ci, pick, confirmDirect });
   const requestDelete = (side: SideId, names: string[], permanent = false) => {
     const entries = names.map((n) => entryOf(side, n)).filter((f): f is FileEntry => !!f);
     void del[side].request(entries, namesOf(side).filter((n) => n !== ".."), permanent);
@@ -205,137 +190,103 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     return ok;
   };
 
-  const uploadBlocked = (): boolean => {
-    const name = selName("L");
-    return editing || !!name && registry.has("remote", server.id, remotePaths.join(remote.path, name));
+  const sendNames = (side: SideId) => selNames(side).filter((n) => n !== "..");
+  const xferBusy = (side: SideId): boolean => {
+    if (editing) return true;
+    const to = side === "L" ? "R" : "L";
+    return sendNames(side).some((n) => registry.has(to === "R" ? "remote" : "local", server.id, opsOf(to).join(panes[to].path, n)));
   };
-  const downloadBlocked = (): boolean => {
-    const name = selName("R");
-    return editing || !!name && registry.has("local", server.id, localPaths.join(local.path, name));
+  const xferBlocked = (side: SideId): boolean => sendNames(side).length === 0 || xferBusy(side);
+
+  const startTransfer = async (entries: readonly { name: string; ftype: FileEntry["ftype"] }[], from: SideId, srcDir: string, dstDir: string, cut: boolean) => {
+    if (!canTransfer()) return;
+    const to: SideId = from === "L" ? "R" : "L";
+    const units = unitsOf(entries, srcDir, (d, n) => opsOf(from).join(d, n));
+    if (units.length === 0) return;
+    const srv = serverRef.current;
+    const k = connKey(srv);
+    const outcome = await xfer.run({ server: srv, from, to, dstDir, units });
+    if (aliveRef.current && panes[to].stateRef.current.path === dstDir) void panes[to].go(dstDir);
+    if (!cut) return;
+    const say = (m: string, err = false) => toastRef.current(aliveRef.current ? m : `${srv.name}: ${m}`, err);
+    if (!outcome.clean) return say(t("Исходники оставлены: копирование завершено не полностью"), true);
+    if (!aliveRef.current) return say(t("Исходники оставлены: вкладка была закрыта"));
+    const names = units.map((u) => u.name);
+    const found = names.map((n) => entryOf(from, n)).filter((f): f is FileEntry => !!f);
+    clearClip();
+    if (found.length !== names.length || panes[from].stateRef.current.path !== srcDir) return say(t("Исходники оставлены: папка изменилась"), true);
+    const target = to === "R" ? `${srv.name} · ${dstDir}` : dstDir;
+    void del[from].request(found, namesOf(from).filter((n) => n !== ".."), false, { sources: target, expect: { dir: srcDir, connKey: k } });
   };
 
-  const runWrite = <T,>(
-    side: "L" | "R",
-    dir: string,
-    name: string,
-    srcIsDir: boolean,
-    run: (plan: Plan, allow: boolean) => Promise<T>
-  ) =>
-    writeLoop<T>({
-      fresh: () => (side === "R" ? ipc.sftpList(server, dir) : ipc.localList(dir)),
-      pick: (entries) => pick(name, entries, side === "L" && ci, srcIsDir),
-      claim: (n) => claim(side, dir, n),
-      release: (n) => release(side, dir, n),
-      confirmDirect,
-      alive: () => aliveRef.current,
-      run,
-    });
-
-  const modeOf = (plan: Plan): WriteMode => (plan.replace ? "replace" : "create");
-
-  const afterWrite = (info: WriteInfo, head: string) => {
-    toastRef.current(`${head}${writeSuffix(info, t)}`);
-    const warn = writeWarning(info, t);
-    if (warn) toastRef.current(warn);
+  const sendSelected = (from: SideId, names: readonly string[] = sendNames(from)) => {
+    const entries = names.map((n) => entryOf(from, n)).filter((f): f is FileEntry => !!f);
+    if (entries.length) void startTransfer(entries, from, panes[from].stateRef.current.path, panes[from === "L" ? "R" : "L"].stateRef.current.path, false);
   };
+
+  const toClip = (side: SideId, op: "copy" | "cut", names: readonly string[]) => {
+    const entries = names.map((n) => entryOf(side, n)).filter((f): f is FileEntry => !!f);
+    const c = clipFrom(op, side, server.id, key, panes[side].stateRef.current.path, entries);
+    if (!c) return;
+    setClip(c);
+    setClipTick((n) => n + 1);
+    toast(`${op === "copy" ? t("Скопировано") : t("Вырезано")}: ${c.items.length}`);
+  };
+
+  const paste = async (side: SideId, into: string | null = null) => {
+    const c = getClip();
+    if (!c) return void toast(t("Нечего вставлять"), true);
+    if (!usable(c, key)) return void toast(t("Буфер относится к другому серверу"), true);
+    const pane = panes[side];
+    const st = pane.stateRef.current;
+    if (!st.ready || pane.loadingRef.current || pane.failed) return void toast(t("Дождитесь загрузки списка"), true);
+    if (editRef.current.L || editRef.current.R) return void toast(t("Завершите ввод адреса"), true);
+    if (into !== null && entryOf(side, into)?.ftype !== "dir") return;
+    const ps = sides[side].paths;
+    const dst = into === null ? st.path : ps.join(st.path, into);
+    if (c.side === side) {
+      const ci = sides[side].ci;
+      if (insideSelf(ps, c.dir, c.items.map((i) => i.name), dst, ci)) return void toast(t("Нельзя копировать или переносить папку внутрь себя"), true);
+      if (c.op === "cut") {
+        if (sameDir(ps, c.dir, dst, ci)) return;
+        const moved = await ops[side].moveInto(c.dir, c.items, dst);
+        if (moved === c.items.length) clearClip();
+      } else await ops[side].copyInto(c.dir, c.items, dst);
+      if (aliveRef.current) void changed(side, dst, null);
+      return;
+    }
+    await startTransfer(c.items, c.side, c.dir, dst, c.op === "cut");
+  };
+
+  const osDrop = (p: { type: string; paths?: string[] }) => {
+    if (p.type === "enter" || p.type === "over") return setDragOver(true);
+    setDragOver(false);
+    if (p.type !== "drop" || !p.paths?.length) return;
+    const sig = p.paths.join("\0");
+    if (osInflight.current.has(sig) || !canTransfer()) return;
+    osInflight.current.add(sig);
+    const units = p.paths.map((src) => ({ name: src.split(/[/\\]/).pop()!, isDir: false, srcPath: src }));
+    const dir = remote.stateRef.current.path;
+    void (async () => {
+      try {
+        await xfer.run({ server: serverRef.current, from: "L", to: "R", dstDir: dir, units });
+      } finally {
+        osInflight.current.delete(sig);
+      }
+      if (aliveRef.current && remote.stateRef.current.path === dir) void remote.go(dir);
+    })();
+  };
+  const osRef = useRef(osDrop);
+  osRef.current = osDrop;
 
   useEffect(() => {
-    let alive = true;
     const unlisten = getCurrentWebview().onDragDropEvent((ev) => {
-      if (!alive) return;
-      if (ev.payload.type === "over") setDragOver(true);
-      else if (ev.payload.type === "drop") {
-        setDragOver(false);
-        const paths = ev.payload.paths;
-        if (!canTransfer()) return;
-        void (async () => {
-          const dir = remote.stateRef.current.path;
-          for (const src of paths) {
-            if (!alive) return;
-            const name = src.split(/[/\\]/).pop()!;
-            try {
-              const done = await runWrite("R", dir, name, false, async (plan, allow) => {
-                setBusy(name);
-                return ipc.sftpUpload(server, src, remotePaths.join(dir, plan.name), modeOf(plan), allow);
-              });
-              if (!alive) return;
-              if (done) {
-                setTransfers((n) => n + 1);
-                afterWrite(done.value, `${t("Загружено:")} ${done.plan.name}`);
-              }
-            } catch (e) {
-              if (alive) toastRef.current(`${t("Ошибка:")} ${errText(e, t)}`, true);
-            } finally {
-              if (alive) setBusy(null);
-            }
-          }
-          if (alive && remote.stateRef.current.path === dir) void remote.go(dir);
-        })();
-      } else setDragOver(false);
+      if (aliveRef.current) osRef.current(ev.payload as Parameters<typeof osDrop>[0]);
     });
     return () => {
-      alive = false;
       void unlisten.then((u) => u());
     };
   }, []);
-
-  const upload = async () => {
-    const sel = selName("L");
-    if (!sel) return;
-    const f = local.files.find((x) => x.name === sel);
-    if (!f || !canTransfer()) return;
-    const dir = remote.path;
-    const isDir = f.ftype === "dir";
-    try {
-      const done = await runWrite("R", dir, f.name, isDir, async (plan, allow) => {
-        setBusy(f.name);
-        const mode = modeOf(plan);
-        if (isDir) return ipc.sftpUploadDir(server, localPaths.join(local.path, f.name), remotePaths.join(dir, plan.name), mode, allow);
-        return ipc.sftpUpload(server, localPaths.join(local.path, f.name), remotePaths.join(dir, plan.name), mode, allow);
-      });
-      if (!done || !aliveRef.current) return;
-      setTransfers((n) => n + 1);
-      if (isDir) toast(`${t("Загружено:")} ${done.plan.name} (${dirSummary(done.value as DirResult, t)})`);
-      else afterWrite(done.value as WriteInfo, `${t("Загружено:")} ${done.plan.name}`);
-      if (remote.stateRef.current.path === dir) void remote.go(dir);
-    } catch (e) {
-      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
-    } finally {
-      if (aliveRef.current) {
-        setBusy(null);
-        setProg(null);
-      }
-    }
-  };
-
-  const download = async () => {
-    const sel = selName("R");
-    if (!sel) return;
-    const f = remote.files.find((x) => x.name === sel);
-    if (!f || !canTransfer()) return;
-    const dir = local.path;
-    const isDir = f.ftype === "dir";
-    try {
-      const done = await runWrite("L", dir, f.name, isDir, async (plan, allow) => {
-        setBusy(f.name);
-        const mode = modeOf(plan);
-        if (isDir) return ipc.sftpDownloadDir(server, remotePaths.join(remote.path, f.name), localPaths.join(dir, plan.name), mode, allow);
-        return ipc.sftpDownload(server, remotePaths.join(remote.path, f.name), localPaths.join(dir, plan.name), mode, allow);
-      });
-      if (!done || !aliveRef.current) return;
-      setTransfers((n) => n + 1);
-      if (isDir) toast(`${t("Скачано:")} ${done.plan.name} (${dirSummary(done.value as DirResult, t)})`);
-      else afterWrite(done.value as WriteInfo, `${t("Скачано:")} ${done.plan.name} → ${dir}`);
-      if (local.stateRef.current.path === dir) void local.go(dir);
-    } catch (e) {
-      if (aliveRef.current) toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
-    } finally {
-      if (aliveRef.current) {
-        setBusy(null);
-        setProg(null);
-      }
-    }
-  };
 
   const anyDialog = !!dialog || opsL.open || opsR.open || delL.open || delR.open;
   dialogOpen.current = anyDialog;
@@ -549,7 +500,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       if (entry) void openEntry(side, entry);
     } else if (act === "delete" || act === "deletePermanent") {
       requestDelete(side, selNames(side), act === "deletePermanent");
-    } else if (act === "selectAll") u.setSel((s) => selectAll(names, s));
+    } else if (act === "copy" || act === "cut") toClip(side, act, selNames(side));
+    else if (act === "paste") void paste(side);
+    else if (act === "selectAll") u.setSel((s) => selectAll(names, s));
     else if (act === "clear") {
       if (u.menu) u.setMenu(null);
       else u.setSel(EMPTY_SELECTION);
@@ -575,7 +528,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     ];
     const hidden: MenuItem = { id: "hidden", label: t("Показать скрытые файлы"), checked: u.showHidden, onSelect: () => u.setShowHidden(!u.showHidden) };
     const reload: MenuItem = { id: "refresh", icon: "⟳", label: t("Обновить"), disabled: !dir, onSelect: () => refresh(side) };
-    if (m.kind === "blank") return { items: [...base, { id: "paste", label: t("Вставить"), hint: mod + "V", disabled: true, onSelect: () => {} }, reload, hidden] };
+    if (m.kind === "blank") return { items: [...base, { id: "paste", label: t("Вставить"), hint: mod + "V", disabled: !getClip() || !ready, onSelect: () => void paste(side) }, reload, hidden] };
     if (m.kind === "more") {
       const sorts: [SortKey, string][] = [["name", "Сортировать по имени"], ["size", "Сортировать по размеру"], ["mtime", "Сортировать по дате"]];
       return {
@@ -600,15 +553,15 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       { id: "open", icon: "↗", label: t("Открыть"), hint: "Enter", disabled: !one, onSelect: () => one && void openEntry(side, one) },
       { id: "edit", icon: "✎", label: t("Просмотреть / редактировать"), disabled: !one || one.ftype === "dir", onSelect: () => one && ops[side].edit(dir, one.name) },
       { id: "rename", icon: "✎", label: t("Переименовать"), hint: "F2", disabled: !one, onSelect: () => one && ops[side].rename(dir, one) },
-      { id: "copy", label: t("Копировать"), hint: mod + "C", disabled: true, divider: true, onSelect: () => {} },
-      { id: "cut", label: t("Вырезать"), hint: mod + "X", disabled: true, onSelect: () => {} },
-      { id: "paste", label: t("Вставить в папку"), hint: mod + "V", disabled: true, onSelect: () => {} },
+      { id: "copy", label: t("Копировать"), hint: mod + "C", disabled: entries.length === 0, divider: true, onSelect: () => toClip(side, "copy", m.names) },
+      { id: "cut", label: t("Вырезать"), hint: mod + "X", disabled: entries.length === 0, onSelect: () => toClip(side, "cut", m.names) },
+      { id: "paste", label: t("Вставить в папку"), hint: mod + "V", disabled: !getClip() || !ready || one?.ftype !== "dir" || one.name === "..", onSelect: () => one && void paste(side, one.name) },
       {
         id: "send",
         icon: side === "L" ? "→" : "←",
         label: side === "L" ? t("Передать на сервер") : t("Передать на ПК"),
-        disabled: !one || (side === "L" ? uploadBlocked() : downloadBlocked()),
-        onSelect: () => void (side === "L" ? upload() : download()),
+        disabled: entries.length === 0 || xferBlocked(side),
+        onSelect: () => sendSelected(side, m.names),
       },
       {
         id: "path",
@@ -655,7 +608,12 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       </div>
     );
     return (
-      <div className="pane" onMouseDown={() => (activeSide.current = side)} onFocus={() => (activeSide.current = side)}>
+      <div
+        className="pane"
+        data-drop={!isL && dragOver ? "true" : undefined}
+        onMouseDown={() => (activeSide.current = side)}
+        onFocus={() => (activeSide.current = side)}
+      >
         <div className="pane-head">
           <div className="sec-label" style={{ marginBottom: 5 }}>
             {isL ? t("Локально") : <>{t("Удалённо")} · {server.name}</>}
@@ -761,19 +719,23 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
         <span className="sep">·</span>
         <span style={{ color: "var(--dim)" }}>{server.user}@{server.name}</span>
         <span style={{ flex: 1 }} />
-        <div className={"btn-ghost" + (uploadBlocked() ? " disabled" : "")} style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => !uploadBlocked() && void upload()}>
-          {t("Загрузить →")}
+        <div className={"btn-ghost" + (xferBusy("L") ? " disabled" : "")} aria-disabled={xferBlocked("L")} style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => !xferBlocked("L") && sendSelected("L")}>
+          {t("На сервер →")}
         </div>
-        <div className={"btn-ghost" + (downloadBlocked() ? " disabled" : "")} style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => !downloadBlocked() && void download()}>
-          {t("← Скачать")}
+        <div className={"btn-ghost" + (xferBusy("R") ? " disabled" : "")} aria-disabled={xferBlocked("R")} style={{ padding: "5px 12px", fontSize: 11.5 }} onClick={() => !xferBlocked("R") && sendSelected("R")}>
+          {t("← На ПК")}
         </div>
-        <span style={{ fontSize: 11, color: "var(--dim)", marginLeft: 8 }}>
-          {busy
-            ? prog
-              ? `${prog.done}/${prog.total} · ${prog.name}`
-              : `${t("передача:")} ${busy}…`
-            : transfers
-            ? `${transfers} ${t("передач завершено")}`
+        <span role="status" className="xfer-status" style={{ fontSize: 11, color: "var(--dim)", marginLeft: 8 }}>
+          {xfer.job
+            ? [
+                xfer.job.label,
+                xfer.job.from === "L" ? t("ПК → сервер") : t("сервер → ПК"),
+                t(PHASE_TEXT[xfer.job.phase]),
+                xfer.job.phase === "running" && xfer.job.current && xfer.job.current !== xfer.job.label ? xfer.job.current : null,
+                xfer.job.phase === "running" && xfer.job.prog ? `${xfer.job.prog.done}/${xfer.job.prog.total}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")
             : ""}
         </span>
       </div>

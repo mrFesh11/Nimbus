@@ -10,6 +10,11 @@ describe("fileKey", () => {
     expect(key({ key: "N", code: "KeyN", ctrlKey: true, shiftKey: true })).toBe("newFolder");
     expect(key({ key: "N", code: "KeyN", metaKey: true, shiftKey: true })).toBe("newFolder");
     expect(key({ key: "a", code: "KeyA", ctrlKey: true })).toBe("selectAll");
+    expect(key({ key: "c", code: "KeyC", ctrlKey: true })).toBe("copy");
+    expect(key({ key: "x", code: "KeyX", metaKey: true })).toBe("cut");
+    expect(key({ key: "v", code: "KeyV", ctrlKey: true })).toBe("paste");
+    expect(key({ key: "с", code: "KeyC", ctrlKey: true })).toBe("copy");
+    expect(key({ key: "C", code: "KeyC", ctrlKey: true, shiftKey: true })).toBeNull();
     expect(key({ key: "Enter" })).toBe("open");
     expect(key({ key: "Escape" })).toBe("clear");
     expect(key({ key: "ArrowDown", shiftKey: true })).toBe("extendNext");
@@ -34,7 +39,7 @@ describe("fileKey", () => {
   });
 
   it("does not take unrelated combinations", () => {
-    expect(key({ key: "c", code: "KeyC", ctrlKey: true })).toBeNull();
+    expect(key({ key: "z", code: "KeyZ", ctrlKey: true })).toBeNull();
     expect(key({ key: "F2", altKey: true })).toBeNull();
     expect(key({ key: "x" })).toBeNull();
   });

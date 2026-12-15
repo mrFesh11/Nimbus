@@ -12,6 +12,7 @@ const FILES = [
   "components/Explorer.tsx",
   "components/Conflict.tsx",
   "components/deleteOps.tsx",
+  "components/transferOps.tsx",
 ];
 
 const DYNAMIC = [
@@ -38,6 +39,11 @@ const DYNAMIC = [
   "Бинарный файл — редактирование недоступно",
   "Это не обычный файл — редактирование недоступно",
   "Windows удалила безвозвратно (не поместилось в корзину)",
+  "передаётся",
+  "готово",
+  "частично",
+  "ошибка",
+  "остановлено",
 ];
 
 describe("file operation texts", () => {
