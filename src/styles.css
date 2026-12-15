@@ -620,3 +620,19 @@ input[type="checkbox"] { width: auto; padding: 0; margin: 0; accent-color: var(-
 .srv-mode:hover, .srv-mode:focus-visible { background: rgba(255, 255, 255, 0.1); color: var(--text); outline: none; }
 .rail-item { position: relative; }
 .pal-item .pal-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.drag-handle {
+  position: absolute; left: 0; top: 50%; transform: translateY(-50%); font-size: 11px; line-height: 1;
+  color: var(--dimmer); opacity: 0; cursor: grab; user-select: none;
+}
+.srv-row:hover .drag-handle, .srv-row:focus-visible .drag-handle, .card:hover .drag-handle { opacity: 1; }
+.srv-row.dragging, .card.dragging { opacity: 0.45; }
+.srv-row.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
+.srv-row.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
+.card.drop-before { box-shadow: -3px 0 0 0 var(--accent); }
+.card.drop-after { box-shadow: 3px 0 0 0 var(--accent); }
+.card { position: relative; }
+.card:hover .card-grip { opacity: 1; }
+.card-grip { position: absolute; top: 6px; right: 8px; font-size: 11px; color: var(--dimmer); opacity: 0; user-select: none; }
+.srv-row, .card { touch-action: none; }
+.srv-row.dragging, .card.dragging { cursor: grabbing; }

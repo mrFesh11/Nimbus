@@ -219,6 +219,7 @@ export const RU_EN: Record<string, string> = {
   "Сервер недоступен": "Server unreachable",
   "Повторить": "Retry",
   "На уровень вверх": "Up one level",
+  "Перетащите, чтобы изменить порядок": "Drag to reorder",
   "Нажмите, чтобы ввести путь": "Click to type a path",
   "Проверка пути…": "Checking path…",
   "Завершите ввод адреса": "Finish entering the address first",

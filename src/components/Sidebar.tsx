@@ -3,6 +3,7 @@ import { useLang, useT } from "../i18n";
 import { fmtPct } from "../metrics";
 import type { Runtime, ServerCfg, Snippet, Status, TabMode } from "../types";
 import { SERVER_MODES } from "../modes";
+import { useReorder } from "../useReorder";
 
 export const statusColor = (s: Status) =>
   s === "online" ? "var(--green)" : s === "offline" ? "var(--red)" : "var(--yellow)";
@@ -17,6 +18,7 @@ interface SidebarProps {
   activeServerId: string | null;
   onCollapse: () => void;
   onOpenTab: (serverId: string | null, mode: TabMode) => void;
+  onReorder: (ids: string[]) => void;
   onAdd: () => void;
   onImport: () => void;
   onEdit: (s: ServerCfg) => void;
@@ -31,6 +33,11 @@ export function Sidebar(p: SidebarProps) {
   const t = useT();
   const { lang, setLang } = useLang();
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const reorder = useReorder(
+    p.servers.map((s) => s.id),
+    "list",
+    p.onReorder
+  );
   const online = p.servers.filter((s) => p.runtimes[s.id]?.status === "online").length;
 
   return (
@@ -71,25 +78,34 @@ export function Sidebar(p: SidebarProps) {
         </span>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "0 8px 8px" }}>
+      <div ref={reorder.rootRef} style={{ flex: 1, overflowY: "auto", padding: "0 8px 8px" }}>
         {p.servers.map((s) => {
           const rt = p.runtimes[s.id];
           const st = rt?.status ?? "unknown";
           const m = rt?.metrics;
+          const rp = reorder.itemProps(s.id);
           return (
             <div
               key={s.id}
               className={
                 "srv-row" +
                 (p.activeServerId === s.id ? " active" : "") +
-                (st === "offline" ? " offline" : "")
+                (st === "offline" ? " offline" : "") +
+                reorder.cls(s.id)
               }
+              {...rp}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                rp.onKeyDown(e);
+                if (e.key === "Enter" && e.target === e.currentTarget) p.onOpenTab(s.id, "terminal");
+              }}
               onClick={() => p.onOpenTab(s.id, "terminal")}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setMenu({ id: s.id, x: e.clientX, y: e.clientY });
               }}
             >
+              <span className="drag-handle" aria-hidden title={t("Перетащите, чтобы изменить порядок")}>⠿</span>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 {st === "connecting" ? (
                   <span className="spin" />

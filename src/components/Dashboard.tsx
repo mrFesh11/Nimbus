@@ -3,17 +3,25 @@ import { fmtBytes, fmtPct, fmtUptime } from "../metrics";
 import type { Runtime, ServerCfg } from "../types";
 import { StaleBadge } from "./StaleBadge";
 import { statusColor, barColor } from "./Sidebar";
+import { useReorder } from "../useReorder";
 
 export function Dashboard({
   servers,
   runtimes,
   onOpen,
+  onReorder,
 }: {
   servers: ServerCfg[];
   runtimes: Record<string, Runtime>;
   onOpen: (serverId: string) => void;
+  onReorder: (ids: string[]) => void;
 }) {
   const t = useT();
+  const reorder = useReorder(
+    servers.map((s) => s.id),
+    "grid",
+    onReorder
+  );
   const online = servers.filter((s) => runtimes[s.id]?.status === "online").length;
 
   return (
@@ -24,13 +32,21 @@ export function Dashboard({
           {online} / {servers.length} online
         </span>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 12 }}>
+      <div ref={reorder.rootRef} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 12 }}>
         {servers.map((s) => {
           const rt = runtimes[s.id];
           const st = rt?.status ?? "unknown";
           const m = rt?.metrics;
           return (
-            <div key={s.id} className="card" style={{ cursor: "pointer", gap: 11 }} onClick={() => onOpen(s.id)}>
+            <div
+              key={s.id}
+              className={"card" + reorder.cls(s.id)}
+              style={{ cursor: "pointer", gap: 11 }}
+              {...reorder.itemProps(s.id)}
+              tabIndex={0}
+              onClick={() => onOpen(s.id)}
+            >
+              <span className="card-grip" aria-hidden title={t("Перетащите, чтобы изменить порядок")}>⠿</span>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 {st === "connecting" ? <span className="spin" /> : <span className="dot" style={{ background: statusColor(st) }} />}
                 <span style={{ fontSize: 14, fontWeight: 600, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

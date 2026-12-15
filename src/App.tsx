@@ -10,6 +10,7 @@ import { Sidebar, Rail } from "./components/Sidebar";
 import { TabBar } from "./components/TabBar";
 import { ModeBar } from "./components/ModeBar";
 import { isServerMode } from "./modes";
+import { ordered } from "./serverOrder";
 import { TerminalPane } from "./components/TerminalPane";
 import { Overview } from "./components/Overview";
 import { Explorer } from "./components/Explorer";
@@ -76,6 +77,7 @@ function AppInner() {
   const t = useT();
   const [servers, setServers] = useState<ServerCfg[]>([]);
   const [snippets, setSnippets] = useState<Snippet[]>([]);
+  const [serverOrder, setServerOrder] = useState<string[]>([]);
   const [runtimes, setRuntimes] = useState<Record<string, Runtime>>({});
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -155,6 +157,7 @@ function AppInner() {
     ipc.loadConfig().then((cfg) => {
       const srv = cfg?.servers ?? [];
       setServers(srv);
+      setServerOrder(Array.isArray(cfg?.serverOrder) ? cfg.serverOrder : []);
       const saved = cfg?.snippets ?? [];
       const ids = new Set(saved.map((s) => s.id));
       setSnippets([...saved, ...DEFAULT_SNIPPETS.filter((s) => !ids.has(s.id))]);
@@ -181,9 +184,9 @@ function AppInner() {
   useEffect(() => {
     if (loaded)
       ipc
-        .saveConfig({ servers, snippets, settings })
+        .saveConfig({ servers, snippets, settings, serverOrder })
         .catch((e) => toastThrottled(`${t("Не удалось сохранить настройки")}: ${String(e)}`));
-  }, [servers, snippets, settings, loaded, toastThrottled, t]);
+  }, [servers, snippets, settings, serverOrder, loaded, toastThrottled, t]);
 
   useEffect(() => {
     if (loaded) ipc.connLogSetEnabled(settings.connLog !== false).catch(() => {});
@@ -338,6 +341,7 @@ function AppInner() {
 
   const deleteServer = useCallback((id: string) => {
     setServers((ss) => ss.filter((s) => s.id !== id));
+    setServerOrder((o) => o.filter((x) => x !== id));
     const r = removeServerTabs(tabsRef.current, activeTabIdRef.current, id);
     setTabs(r.tabs);
     setActiveTabId(r.activeId);
@@ -401,6 +405,8 @@ function AppInner() {
     return () => window.removeEventListener("keydown", onKey);
   }, [tabs]);
 
+  const shownServers = useMemo(() => ordered(servers, serverOrder), [servers, serverOrder]);
+
   const serverOf = (t: Tab | null) => servers.find((s) => s.id === t?.serverId) ?? null;
   const terminalTabs = tabs.filter((t) => t.mode === "terminal");
   const view = activeTab?.mode;
@@ -409,7 +415,12 @@ function AppInner() {
   const content = useMemo(() => {
     if (!activeTab) return null;
     if (view === "dashboard")
-      return <Dashboard servers={servers} runtimes={runtimes} onOpen={(id) => openTab(id, "overview")} />;
+      return <Dashboard
+          servers={shownServers}
+          runtimes={runtimes}
+          onOpen={(id) => openTab(id, "overview")}
+          onReorder={setServerOrder}
+        />;
     if (view === "health") return <HealthView toast={toast} />;
     if (activeTab.mode !== "terminal" && !viewServer && activeTab.mode !== "snippets") return null;
     switch (view) {
@@ -447,14 +458,14 @@ function AppInner() {
       default:
         return null;
     }
-  }, [activeTab?.id, view, viewServer, runtimes, snippets, servers, pollServer, toast, openTab]);
+  }, [activeTab?.id, view, viewServer, runtimes, snippets, servers, shownServers, pollServer, toast, openTab]);
 
   return (
     <div className="app">
       <UpdateBanner />
       {collapsed ? (
         <Rail
-          servers={servers}
+          servers={shownServers}
           runtimes={runtimes}
           onExpand={() => setCollapsed(false)}
           onServer={(s) => openTab(s.id, "terminal")}
@@ -464,12 +475,13 @@ function AppInner() {
         />
       ) : (
         <Sidebar
-          servers={servers}
+          servers={shownServers}
           runtimes={runtimes}
           snippets={snippets}
           activeServerId={activeTab?.serverId ?? null}
           onCollapse={() => setCollapsed(true)}
           onOpenTab={openTab}
+          onReorder={setServerOrder}
           onAdd={() => setServerModal("new")}
           onImport={() => setImportOpen(true)}
           onEdit={(s) => setServerModal(s)}
@@ -532,7 +544,7 @@ function AppInner() {
 
       {palette && (
         <Palette
-          servers={servers}
+          servers={shownServers}
           runtimes={runtimes}
           onClose={() => setPalette(false)}
           onServer={(s, mode) => openTab(s.id, mode)}

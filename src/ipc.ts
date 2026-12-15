@@ -6,6 +6,7 @@ export interface AppConfig {
   servers: ServerCfg[];
   snippets: Snippet[];
   settings?: Settings;
+  serverOrder?: string[];
 }
 
 export interface ServiceUnit {
