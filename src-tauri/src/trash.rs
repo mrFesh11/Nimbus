@@ -58,6 +58,7 @@ pub fn trash_with(
                 r.status = Status::Changed;
                 r.code = Some("CHANGED".into());
             }
+            Ok(m) if !fsops::guard_state(t, &path, it, &m, &mut r, &mut report) => {}
             Ok(_) => match backend(&path) {
                 Ok(d) => {
                     r.removed = 1;
@@ -101,7 +102,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn tgt(name: &str, ftype: &str) -> Target {
-        Target { name: name.into(), ftype: ftype.into(), recursive: true }
+        Target { name: name.into(), ftype: ftype.into(), recursive: true, expect: None, manifest: None }
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -290,5 +291,25 @@ mod tests {
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }
+    }
+
+    #[test]
+    fn a_changed_file_is_not_sent_to_the_trash() {
+        let d = tmp("expect");
+        std::fs::write(d.join("a"), b"one").unwrap();
+        let m = fsops::LocalFs.lstat(&s(&d.join("a"))).unwrap();
+        let want = fsops::Expect { size: m.size, mtime: m.mtime, mtime_ns: Some(m.mtime_ns) };
+        std::fs::write(d.join("a"), b"longer").unwrap();
+        let called = RefCell::new(false);
+        let backend = |_: &str| {
+            *called.borrow_mut() = true;
+            Ok(Disposition::Trashed)
+        };
+        let items = [Target { expect: Some(want), ..tgt("a", "file") }];
+        let r = trash_with(&fsops::LocalFs, &s(&d), &items, &AtomicBool::new(false), &no_progress, &backend).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert!(!*called.borrow());
+        assert!(d.join("a").exists());
+        std::fs::remove_dir_all(&d).ok();
     }
 }

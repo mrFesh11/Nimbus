@@ -814,6 +814,23 @@ async fn sftp_stat(state: State<'_, AppState>, cfg: ServerCfg, path: String, fol
 }
 
 #[tauri::command]
+async fn sftp_tree_manifest(state: State<'_, AppState>, cfg: ServerCfg, dir: String, name: String) -> Result<Vec<fsops::ManifestEntry>, String> {
+    let controls = state.controls.clone();
+    blocking(move || {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            fsops::tree_manifest(&fsops::RemoteTree(&sftp), false, &dir, &name)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_tree_manifest(dir: String, name: String) -> Result<Vec<fsops::ManifestEntry>, String> {
+    blocking(move || fsops::tree_manifest(&fsops::LocalFs, true, &dir, &name)).await
+}
+
+#[tauri::command]
 async fn local_inspect(dir: String, names: Vec<String>) -> Result<Vec<fsops::Info>, String> {
     blocking(move || fsops::inspect(&fsops::LocalFs, true, &dir, &names, &|u| u.map(|x| x.to_string()).unwrap_or_default())).await
 }
@@ -1285,6 +1302,8 @@ fn main() {
             sftp_chmod,
             sftp_mkdir,
             sftp_inspect,
+            sftp_tree_manifest,
+            local_tree_manifest,
             sftp_stat,
             sftp_remove,
             sftp_make_dir,

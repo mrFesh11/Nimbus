@@ -19,7 +19,8 @@ import { BusyPaths } from "../busyPaths";
 import type { PaneMemory, PaneView } from "../paneMemory";
 import { localSide, remoteSide, type Side } from "../fileSide";
 import { useFileOps } from "./fileOps";
-import { useDeleteFlow } from "./deleteOps";
+import { useDeleteFlow, type MoveCheck } from "./deleteOps";
+import { REASON_TEXT, guards, takeSnap, verifyAll, type MoveUnit, type Reason, type Snap } from "../moveCheck";
 import { FileMenu, type MenuItem } from "./FileMenu";
 import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, stepSelect, type Selection } from "../selection";
 import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
@@ -220,6 +221,15 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     const srv = serverRef.current;
     const k = connKey(srv);
     const loopback = cut && isLoopbackHost(srv.host);
+    const snaps = new Map<string, Snap>();
+    const unsnapped: { name: string; reason: Reason }[] = [];
+    if (cut) {
+      for (const u of units) {
+        const r = await takeSnap(sides[from], srcDir, u.name);
+        if (r.ok) snaps.set(u.name, r.snap);
+        else unsnapped.push({ name: u.name, reason: r.reason });
+      }
+    }
     const outcome = await xfer.run({ server: srv, from, to, dstDir, units });
     const refreshDst = () => {
       if (aliveRef.current && panes[to].stateRef.current.path === dstDir) void panes[to].go(dstDir);
@@ -234,11 +244,34 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     if (relation === "same") return say(t("Папка на сервере и на ПК — одно и то же место; исходники оставлены"), true);
     if (relation === "unknown") return say(t("Не удалось проверить, что папки на сервере и на ПК разные; исходники оставлены"), true);
     if (!aliveRef.current) return say(t("Исходники оставлены: вкладка была закрыта"));
-    const names = units.map((u) => u.name);
+    const moves: MoveUnit[] = [];
+    const kept: { name: string; reason: Reason }[] = [];
+    for (const p of outcome.placed) {
+      const snap = snaps.get(p.name);
+      if (snap) moves.push({ name: p.name, dstName: p.dstName, snap });
+      else kept.push(unsnapped.find((x) => x.name === p.name) ?? { name: p.name, reason: "unreadable" });
+    }
+    const checked = await verifyAll(sides[from], srcDir, sides[to], dstDir, moves);
+    kept.push(...checked.kept);
+    const copied = outcome.placed.length;
+    const reasons = (l: { name: string; reason: Reason }[]) => l.map((x) => `${x.name}: ${t(REASON_TEXT[x.reason])}`).join("; ");
+    if (!aliveRef.current) return say(t("Исходники оставлены: вкладка была закрыта"));
+    if (kept.length) say(`${t("Скопировано")}: ${copied}. ${t("Исходник оставлен")}: ${reasons(kept)}`, true);
+    if (checked.ok.length === 0) return;
+    const names = checked.ok.map((u) => u.name);
     const found = names.map((n) => entryOf(from, n)).filter((f): f is FileEntry => !!f);
     if (found.length !== names.length || panes[from].stateRef.current.path !== srcDir) return say(t("Исходники оставлены: папка изменилась"), true);
     const target = to === "R" ? `${srv.name} · ${dstDir}` : dstDir;
-    const asked = await del[from].request(found, namesOf(from).filter((n) => n !== ".."), false, { sources: target, expect: { dir: srcDir, connKey: k } });
+    const move: MoveCheck = {
+      copied,
+      kept,
+      states: guards(checked.ok),
+      recheck: async (ns) => {
+        const r = await verifyAll(sides[from], srcDir, sides[to], dstDir, checked.ok.filter((u) => ns.includes(u.name)));
+        return { ok: r.ok.map((u) => u.name), kept: r.kept };
+      },
+    };
+    const asked = await del[from].request(found, namesOf(from).filter((n) => n !== ".."), false, { sources: target, expect: { dir: srcDir, connKey: k }, move });
     if (asked === "opened") clearClip();
     else if (asked === "busy") say(t("Копирование выполнено; исходники не удалены — закройте окно удаления и удалите их вручную"), true);
   };

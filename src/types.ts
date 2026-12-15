@@ -231,10 +231,19 @@ export interface FsInfo {
   error: string | null;
 }
 
+export interface ManifestEntry {
+  path: string;
+  ftype: "dir" | "file" | "link" | "other";
+  size: number;
+  mtime: number;
+}
+
 export interface RemoveTarget {
   name: string;
   ftype: "dir" | "file" | "link";
   recursive?: boolean;
+  expect?: { size: number; mtime: number; mtimeNs?: number };
+  manifest?: ManifestEntry[];
 }
 
 export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing" | "unavailable" | "deleted_permanently" | "not_empty";

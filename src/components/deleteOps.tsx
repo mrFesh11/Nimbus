@@ -3,11 +3,19 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
 import { errText } from "../execNote";
+import { REASON_TEXT, type Reason } from "../moveCheck";
 import { checkInspect, itemLine, nearestRemaining, outcome, stillListed, toTargets, withRecursive } from "../deleteFlow";
 import type { Side } from "../fileSide";
 import type { BusyPaths } from "../busyPaths";
 import type { FileEntry, FsInfo, FsProgress, RemoveReport, RemoveTarget } from "../types";
 import type { ToastFn } from "./Toasts";
+
+export interface MoveCheck {
+  copied: number;
+  states: Map<string, Pick<RemoveTarget, "expect" | "manifest">>;
+  recheck: (names: string[]) => Promise<{ ok: string[]; kept: { name: string; reason: Reason }[] }>;
+  kept: { name: string; reason: Reason }[];
+}
 
 interface Ctx {
   side: Side;
@@ -20,6 +28,7 @@ interface Ctx {
   order: string[];
   infos: FsInfo[];
   nonEmpty: string[];
+  move?: MoveCheck;
 }
 
 type State =
@@ -81,7 +90,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
     if (o.current.alive()) o.current.refresh(dir, null);
   };
 
-  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }, sources: string | null = null): Promise<RequestResult> => {
+  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }, sources: string | null = null, move?: MoveCheck): Promise<RequestResult> => {
     const c = o.current;
     if (stateRef.current || requesting.current) return "busy";
     if (targets.length === 0) return "failed";
@@ -112,10 +121,11 @@ export function useDeleteFlow(opts: DeleteOpts) {
       stale(n.dir);
       return "failed";
     }
+    if (move) targets = targets.map((x) => ({ ...x, ...move.states.get(x.name) }));
     setProg(null);
     setState({
       phase: "confirm",
-      ctx: { side, serverId: c.serverId, serverName: c.serverName, userHost: c.userHost, connKey: n.connKey, dir: n.dir, items: targets, order, infos, nonEmpty: v.nonEmpty },
+      ctx: { side, serverId: c.serverId, serverName: c.serverName, userHost: c.userHost, connKey: n.connKey, dir: n.dir, items: targets, order, infos, nonEmpty: v.nonEmpty, move },
       permanent: side.trash === null || permanent,
       consent: false,
       dirConsent: false,
@@ -125,15 +135,26 @@ export function useDeleteFlow(opts: DeleteOpts) {
     return "opened";
   };
 
-  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false, opts?: { sources?: string; expect?: { dir: string; connKey: string } }): Promise<RequestResult> =>
+  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false, opts?: { sources?: string; expect?: { dir: string; connKey: string }; move?: MoveCheck }): Promise<RequestResult> =>
     entries.some((e) => e.ftype === "other")
       ? (o.current.toast(t("Этот тип объекта нельзя удалить из панели"), true), Promise.resolve<RequestResult>("failed"))
-      : requestTargets(toTargets(entries), [...order], permanent, opts?.expect, opts?.sources ?? null);
+      : requestTargets(toTargets(entries), [...order], permanent, opts?.expect, opts?.sources ?? null, opts?.move);
 
   const finish = (ctx: Ctx, permanent: boolean, report: RemoveReport | null, error: string | null) => {
     const prefix = ctx.side.kind === "remote" ? `${ctx.serverName}: ` : "";
     const names = ctx.items.map((i) => i.name);
-    if (report) {
+    if (report && ctx.move) {
+      const out = outcome(report);
+      const left = ctx.move.copied - out.gone;
+      const why = [
+        ...ctx.move.kept.map((k) => `${k.name}: ${t(REASON_TEXT[k.reason])}`),
+        ...out.problems.map((it) => `${it.name}: ${itemLine(it, t)}`),
+      ];
+      o.current.toast(
+        `${prefix}${t("Скопировано")}: ${ctx.move.copied}. ${t("Исходник удалён")}: ${out.gone} ${t("из")} ${ctx.move.copied}${left > 0 ? `. ${t("Исходник оставлен")}: ${why.join("; ")}` : ""}${out.unknown ? `. ${t("Результат неизвестен, обновите папку")}` : ""}`,
+        left > 0 || out.unknown
+      );
+    } else if (report) {
       const out = outcome(report);
       const clean = out.gone === out.total && !out.unknown;
       const verb = permanent || ctx.side.trash === null ? t("Удалено") : t("Перемещено в корзину");
@@ -151,7 +172,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
   const confirm = async () => {
     const st = stateRef.current;
     if (!st || st.phase !== "confirm" || confirming.current) return;
-    const { ctx } = st;
+    let { ctx } = st;
     const fresh = () => {
       const n = o.current.now();
       return n.connKey === ctx.connKey && n.dir === ctx.dir && n.ready && !n.editing && stillListed(ctx.items, n.files);
@@ -165,9 +186,11 @@ export function useDeleteFlow(opts: DeleteOpts) {
     if (st.permanent && local && !st.consent) return;
     if (st.permanent && ctx.nonEmpty.length > 0 && !st.dirConsent) return;
     let infos: FsInfo[];
+    let verdict: Awaited<ReturnType<MoveCheck["recheck"]>> | null = null;
     confirming.current = true;
     try {
       infos = await ctx.side.inspect(ctx.dir, ctx.items.map((x) => x.name));
+      if (ctx.move) verdict = await ctx.move.recheck(ctx.items.map((x) => x.name));
     } catch (e) {
       if (o.current.alive()) o.current.toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
       return;
@@ -184,6 +207,18 @@ export function useDeleteFlow(opts: DeleteOpts) {
     if (st.permanent && v.nonEmpty.some((x) => !ctx.nonEmpty.includes(x))) {
       setState({ ...st, ctx: { ...ctx, infos, nonEmpty: v.nonEmpty }, dirConsent: false });
       return void o.current.toast(t("Содержимое папки изменилось: подтвердите удаление вместе с содержимым"), true);
+    }
+    if (verdict && ctx.move) {
+      const okNames = new Set(verdict.ok);
+      const kept = [...ctx.move.kept, ...verdict.kept];
+      const items = ctx.items.filter((x) => okNames.has(x.name));
+      const move = { ...ctx.move, kept };
+      ctx = { ...ctx, items, move };
+      if (items.length === 0) {
+        setState(null);
+        const prefix = ctx.side.kind === "remote" ? `${ctx.serverName}: ` : "";
+        return void o.current.toast(`${prefix}${t("Скопировано")}: ${move.copied}. ${t("Исходник удалён")}: 0 ${t("из")} ${move.copied}. ${t("Исходник оставлен")}: ${kept.map((k) => `${k.name}: ${t(REASON_TEXT[k.reason])}`).join("; ")}`, true);
+      }
     }
     const final = withRecursive(ctx.items, v.nonEmpty, !st.permanent || st.dirConsent);
     const claimed: string[] = [];

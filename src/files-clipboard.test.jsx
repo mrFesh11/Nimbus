@@ -119,6 +119,8 @@ beforeEach(async () => {
       await add("R", td, tn);
       fsys.R[fd] = fsys.R[fd].filter((e) => e.name !== fn);
     }),
+    localTreeManifest: vi.fn(async () => []),
+    sftpTreeManifest: vi.fn(async () => []),
     localInspect: vi.fn(insp("L")),
     sftpInspect: vi.fn(async (_s, d, n) => insp("R")(d, n)),
     localTrash: vi.fn(async (d, items) => ((fsys.L[d] = fsys.L[d].filter((e) => !items.some((i) => i.name === e.name))), report(d, items))),
@@ -286,7 +288,7 @@ it("cut across sides: the sources are deleted only after a clean copy and a sepa
   expect(dlgText()).toContain("/home/a.txt");
   await step(() => btn("Переместить в корзину").props.onClick());
   expect(ipc.localTrash).toHaveBeenCalledTimes(1);
-  expect(ipc.localTrash.mock.calls[0].slice(0, 2)).toEqual(["/home", [{ name: "a.txt", ftype: "file", recursive: false }]]);
+  expect(ipc.localTrash.mock.calls[0].slice(0, 2)).toEqual(["/home", [{ name: "a.txt", ftype: "file", recursive: false, expect: { size: 1, mtime: 1, mtimeNs: 0 } }]]);
   expect(rows(0).map(nameOf)).not.toContain("a.txt");
 });
 
@@ -352,8 +354,13 @@ it("a folder copy with an unknown total keeps the sources and says so", async ()
   expect(toasts.some(([m]) => m.includes("Исходники оставлены"))).toBe(true);
 });
 
+const place = (dst) => {
+  const d = dst.slice(0, dst.lastIndexOf("/")) || "/";
+  fsys.R[d].push(entry(dst.split("/").pop(), "dir"));
+};
+
 it("an empty folder copy with no progress is clean", async () => {
-  ipc.sftpUploadDir = vi.fn(async () => dirRes(0));
+  ipc.sftpUploadDir = vi.fn(async (_s, _src, dst) => (place(dst), dirRes(0)));
   await mount();
   await click(0, "docs");
   await cutKey(0);
@@ -374,7 +381,8 @@ it("a folder copy whose count differs from the progress total keeps the sources"
   expect(dlgText()).toBe("");
 });
 
-const withProgress = (total) => async () => {
+const withProgress = (total) => async (_s, _src, dst) => {
+  place(dst);
   const id = ipc.sftpUploadDir.mock.calls[0][5];
   hooks.events["fs-progress"]({ payload: { opId: id, op: "transfer", done: total, total, name: "x" } });
   return dirRes(total);
@@ -526,7 +534,7 @@ it("a deletion dialog that is already open turns the sources step into a notice 
 
 it("two cut folder transfers at once judge each folder by its own total", async () => {
   const done = {};
-  ipc.sftpUploadDir = vi.fn((_s, _src, dst) => new Promise((r) => (done[dst] = r)));
+  ipc.sftpUploadDir = vi.fn((_s, _src, dst) => new Promise((r) => (done[dst] = (v) => (place(dst), r(v)))));
   await mount();
   await click(0, "proj");
   await cutKey(0);

@@ -21,7 +21,7 @@ pub const ERR_UTF8: &str = "NAME_NOT_UTF8";
 const NAME_MAX: usize = 255;
 const TEXT_MAX: u64 = 4 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Node {
     Dir,
@@ -252,11 +252,119 @@ pub fn cancel(op_id: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expect {
+    pub size: u64,
+    pub mtime: u64,
+    #[serde(default)]
+    pub mtime_ns: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestEntry {
+    pub path: String,
+    pub ftype: Node,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+pub const MANIFEST_MAX: usize = 20_000;
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct Target {
     pub name: String,
     pub ftype: String,
     #[serde(default)]
     pub recursive: bool,
+    #[serde(default)]
+    pub expect: Option<Expect>,
+    #[serde(default)]
+    pub manifest: Option<Vec<ManifestEntry>>,
+}
+
+fn manifest_walk(t: &dyn Tree, path: &str, rel: &str, depth: usize, out: &mut Vec<ManifestEntry>) -> Result<(), Fail> {
+    if depth > MAX_DEPTH {
+        return Err(Fail::Other(ERR_TOO_DEEP.into()));
+    }
+    let mut names = t.list(path)?;
+    names.sort();
+    for n in names {
+        let full = t.join(path, &n);
+        let r = if rel.is_empty() { n.clone() } else { format!("{rel}/{n}") };
+        let m = t.lstat(&full)?;
+        if out.len() >= MANIFEST_MAX {
+            return Err(Fail::Other(ERR_TOO_MANY.into()));
+        }
+        out.push(ManifestEntry { path: r.clone(), ftype: m.node, size: m.size, mtime: m.mtime });
+        if m.node == Node::Dir {
+            manifest_walk(t, &full, &r, depth + 1, out)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn tree_manifest_at(t: &dyn Tree, path: &str) -> Result<Vec<ManifestEntry>, Fail> {
+    let mut out = Vec::new();
+    manifest_walk(t, path, "", 0, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+pub fn tree_manifest(t: &dyn Tree, local: bool, dir: &str, name: &str) -> Result<Vec<ManifestEntry>, String> {
+    valid_dir(local, dir)?;
+    valid_name(local, name)?;
+    let path = t.join(dir, name);
+    match t.lstat(&path) {
+        Ok(m) if m.node == Node::Dir => {}
+        Ok(_) => return Err(ERR_PATH.into()),
+        Err(f) => return Err(f.msg().to_string()),
+    }
+    tree_manifest_at(t, &path).map_err(|f| match f {
+        Fail::Missing(_) => ERR_NOT_FOUND.to_string(),
+        f => f.msg().to_string(),
+    })
+}
+
+fn unchanged(t: &dyn Tree, path: &str, it: &Target, m: &Meta) -> Result<bool, Fail> {
+    if let Some(e) = &it.expect {
+        if m.node != Node::File || m.size != e.size || m.mtime != e.mtime || e.mtime_ns.is_some_and(|n| n != m.mtime_ns) {
+            return Ok(false);
+        }
+    }
+    if let Some(want) = &it.manifest {
+        if m.node != Node::Dir {
+            return Ok(false);
+        }
+        let mut want = want.clone();
+        want.sort_by(|a, b| a.path.cmp(&b.path));
+        return Ok(tree_manifest_at(t, path)? == want);
+    }
+    Ok(true)
+}
+
+pub fn guard_state(t: &dyn Tree, path: &str, it: &Target, m: &Meta, r: &mut ItemReport, report: &mut RemoveReport) -> bool {
+    match unchanged(t, path, it, m) {
+        Ok(true) => true,
+        Ok(false) => {
+            r.status = Status::Changed;
+            r.code = Some("CHANGED".into());
+            false
+        }
+        Err(Fail::Transport(msg)) => {
+            report.unknown = true;
+            r.status = Status::Unknown;
+            r.code = Some("UNKNOWN".into());
+            r.message = Some(msg);
+            false
+        }
+        Err(f) => {
+            r.status = Status::Failed;
+            r.code = Some(f.code().into());
+            r.message = Some(f.msg().to_string());
+            r.left.push(path.to_string());
+            false
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -638,6 +746,10 @@ pub fn remove_all(
         if !expected_ok(&it.ftype, meta.node) {
             r.status = Status::Changed;
             r.code = Some("CHANGED".into());
+            report.items.push(r);
+            continue;
+        }
+        if !guard_state(t, &path, it, &meta, &mut r, &mut report) {
             report.items.push(r);
             continue;
         }
@@ -1633,7 +1745,7 @@ mod tests {
     fn no_progress(_: &Progress) {}
 
     fn tgt(name: &str, ftype: &str) -> Target {
-        Target { name: name.into(), ftype: ftype.into(), recursive: true }
+        Target { name: name.into(), ftype: ftype.into(), recursive: true, expect: None, manifest: None }
     }
 
     #[derive(Default)]
@@ -1742,7 +1854,7 @@ mod tests {
     }
 
     fn flat(name: &str, ftype: &str) -> Target {
-        Target { name: name.into(), ftype: ftype.into(), recursive: false }
+        Target { name: name.into(), ftype: ftype.into(), recursive: false, expect: None, manifest: None }
     }
 
     struct Racy(Mem, Cell<bool>);
@@ -2580,5 +2692,162 @@ mod tests {
         assert!(outside.join("keep.txt").exists());
         std::fs::remove_dir_all(&d).ok();
         std::fs::remove_dir_all(&outside).ok();
+    }
+
+    fn file_expect(path: &Path) -> Expect {
+        let m = LocalFs.lstat(&s(path)).unwrap();
+        Expect { size: m.size, mtime: m.mtime, mtime_ns: Some(m.mtime_ns) }
+    }
+
+    fn with_expect(name: &str, ftype: &str, e: Expect) -> Target {
+        Target { expect: Some(e), ..tgt(name, ftype) }
+    }
+
+    #[test]
+    fn expected_state_removes_an_unchanged_file() {
+        let d = tmp("exp-same");
+        std::fs::write(d.join("a"), b"hello").unwrap();
+        let e = file_expect(&d.join("a"));
+        let r = remove_all(&LocalFs, true, &s(&d), &[with_expect("a", "file", e)], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert!(!d.join("a").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn expected_state_keeps_a_file_whose_size_changed() {
+        let d = tmp("exp-size");
+        std::fs::write(d.join("a"), b"hello").unwrap();
+        let e = file_expect(&d.join("a"));
+        std::fs::write(d.join("a"), b"hello world").unwrap();
+        let r = remove_all(&LocalFs, true, &s(&d), &[with_expect("a", "file", e)], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert_eq!(r.items[0].code.as_deref(), Some("CHANGED"));
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"hello world");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn expected_state_keeps_a_file_whose_mtime_changed() {
+        let d = tmp("exp-mtime");
+        std::fs::write(d.join("a"), b"hello").unwrap();
+        let e = file_expect(&d.join("a"));
+        let f = std::fs::OpenOptions::new().write(true).open(d.join("a")).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+        drop(f);
+        let r = remove_all(&LocalFs, true, &s(&d), &[with_expect("a", "file", e)], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert!(d.join("a").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn expected_state_without_a_snapshot_is_ignored() {
+        let d = tmp("exp-none");
+        std::fs::write(d.join("a"), b"hello").unwrap();
+        let r = remove_all(&LocalFs, true, &s(&d), &[tgt("a", "file")], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    fn tree_with_files(d: &Path) {
+        std::fs::create_dir_all(d.join("t/sub")).unwrap();
+        std::fs::write(d.join("t/a.txt"), b"aa").unwrap();
+        std::fs::write(d.join("t/sub/b.txt"), b"bbb").unwrap();
+    }
+
+    fn dir_target(d: &Path) -> Target {
+        Target { manifest: Some(tree_manifest(&LocalFs, true, &s(d), "t").unwrap()), ..tgt("t", "dir") }
+    }
+
+    #[test]
+    fn manifest_lists_relative_paths_types_and_sizes() {
+        let d = tmp("mf-list");
+        tree_with_files(&d);
+        let m = tree_manifest(&LocalFs, true, &s(&d), "t").unwrap();
+        let got: Vec<(&str, Node, u64)> = m.iter().map(|e| (e.path.as_str(), e.ftype, e.size)).collect();
+        assert_eq!(got, vec![("a.txt", Node::File, 2), ("sub", Node::Dir, m[1].size), ("sub/b.txt", Node::File, 3)]);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn manifest_of_a_file_is_refused() {
+        let d = tmp("mf-file");
+        std::fs::write(d.join("f"), b"x").unwrap();
+        assert_eq!(tree_manifest(&LocalFs, true, &s(&d), "f").unwrap_err(), ERR_PATH);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn manifest_refuses_trees_over_the_limit() {
+        let d = tmp("mf-limit");
+        std::fs::create_dir(d.join("t")).unwrap();
+        for i in 0..=MANIFEST_MAX {
+            std::fs::write(d.join("t").join(format!("f{i}")), b"").unwrap();
+        }
+        assert_eq!(tree_manifest(&LocalFs, true, &s(&d), "t").unwrap_err(), ERR_TOO_MANY);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_does_not_follow_links() {
+        let d = tmp("mf-link");
+        let outside = tmp("mf-link-out");
+        std::fs::write(outside.join("deep.txt"), b"deep").unwrap();
+        std::fs::create_dir(d.join("t")).unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("t/l")).unwrap();
+        let m = tree_manifest(&LocalFs, true, &s(&d), "t").unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].path.as_str(), m[0].ftype), ("l", Node::Link));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
+    fn manifest_removes_an_unchanged_folder() {
+        let d = tmp("mf-same");
+        tree_with_files(&d);
+        let r = remove_all(&LocalFs, true, &s(&d), &[dir_target(&d)], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert!(!d.join("t").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn manifest_keeps_everything_when_a_new_file_appeared() {
+        let d = tmp("mf-new");
+        tree_with_files(&d);
+        let t = dir_target(&d);
+        std::fs::write(d.join("t/sub/new.txt"), b"fresh").unwrap();
+        let r = remove_all(&LocalFs, true, &s(&d), &[t], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert_eq!(r.removed, 0);
+        assert!(d.join("t/a.txt").exists() && d.join("t/sub/b.txt").exists() && d.join("t/sub/new.txt").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn manifest_keeps_everything_when_a_file_was_modified() {
+        let d = tmp("mf-mod");
+        tree_with_files(&d);
+        let t = dir_target(&d);
+        std::fs::write(d.join("t/a.txt"), b"changed!").unwrap();
+        let r = remove_all(&LocalFs, true, &s(&d), &[t], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert!(d.join("t/sub/b.txt").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn manifest_keeps_everything_when_a_file_disappeared() {
+        let d = tmp("mf-gone");
+        tree_with_files(&d);
+        let t = dir_target(&d);
+        std::fs::remove_file(d.join("t/a.txt")).unwrap();
+        let r = remove_all(&LocalFs, true, &s(&d), &[t], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert!(d.join("t/sub/b.txt").exists());
+        std::fs::remove_dir_all(&d).ok();
     }
 }

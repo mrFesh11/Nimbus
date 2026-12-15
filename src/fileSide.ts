@@ -1,7 +1,7 @@
 import { ipc } from "./ipc";
 import { localPaths, remotePaths, type PathOps } from "./paths";
 import type { BusySide } from "./busyPaths";
-import type { DirResult, FileEntry, FsInfo, RemoveReport, RemoveTarget, ServerCfg, TextRead, WriteInfo } from "./types";
+import type { DirResult, FileEntry, FsInfo, ManifestEntry, RemoveReport, RemoveTarget, ServerCfg, TextRead, WriteInfo } from "./types";
 
 export interface Side {
   kind: BusySide;
@@ -16,6 +16,7 @@ export interface Side {
   readText(path: string): Promise<TextRead>;
   writeText(path: string, content: string, allowDirect: boolean): Promise<WriteInfo>;
   inspect(dir: string, names: string[]): Promise<FsInfo[]>;
+  manifest(dir: string, name: string): Promise<ManifestEntry[]>;
   remove(dir: string, items: RemoveTarget[], opId: string): Promise<RemoveReport>;
   trash: ((dir: string, items: RemoveTarget[], opId: string) => Promise<RemoveReport>) | null;
   chmod: ((path: string, mode: number) => Promise<void>) | null;
@@ -35,6 +36,7 @@ export function localSide(ci: boolean): Side {
     readText: (path) => ipc.localReadText(path),
     writeText: (path, content, allow) => ipc.localWriteText(path, content, allow),
     inspect: (dir, names) => ipc.localInspect(dir, names),
+    manifest: (dir, name) => ipc.localTreeManifest(dir, name),
     remove: (dir, items, opId) => ipc.localRemove(dir, items, opId),
     trash: (dir, items, opId) => ipc.localTrash(dir, items, opId),
     chmod: null,
@@ -55,6 +57,7 @@ export function remoteSide(server: ServerCfg): Side {
     readText: (path) => ipc.sftpReadText(server, path),
     writeText: (path, content, allow) => ipc.sftpWriteText(server, path, content, allow),
     inspect: (dir, names) => ipc.sftpInspect(server, dir, names),
+    manifest: (dir, name) => ipc.sftpTreeManifest(server, dir, name),
     remove: (dir, items, opId) => ipc.sftpRemove(server, dir, items, opId),
     trash: null,
     chmod: (path, mode) => ipc.sftpChmod(server, path, mode),

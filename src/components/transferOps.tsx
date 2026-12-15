@@ -26,10 +26,17 @@ export interface TransferBatch {
   units: TransferUnit[];
 }
 
+export interface Placed {
+  name: string;
+  dstName: string;
+  isDir: boolean;
+}
+
 export interface TransferOutcome {
   total: number;
   ok: number;
   clean: boolean;
+  placed: Placed[];
 }
 
 export type JobPhase = "running" | "done" | "partial" | "failed" | "stopped";
@@ -100,6 +107,7 @@ export function useTransfer(opts: TransferOpts) {
     const label = total === 1 ? b.units[0].name : `${total} ${t("объектов")}`;
     const base: Job = { label, from: b.from, phase: "running", current: null, prog: null };
     let ok = 0;
+    const placed: Placed[] = [];
     let clean = true;
     let failed = false;
     let stopped = false;
@@ -139,6 +147,7 @@ export function useTransfer(opts: TransferOpts) {
           break;
         }
         ok++;
+        placed.push({ name: u.name, dstName: done.plan.name, isDir: u.isDir });
         const where = toRemote ? "" : ` → ${b.dstDir}`;
         if (u.isDir) {
           const r = done.value as DirResult;
@@ -168,7 +177,7 @@ export function useTransfer(opts: TransferOpts) {
     if (total > 1) say(`${verb} ${ok} ${t("из")} ${total}`, ok < total);
     const complete = ok === total && clean && !stopped && !failed;
     live({ ...base, phase: complete ? "done" : failed ? "failed" : stopped ? "stopped" : ok ? "partial" : "failed" });
-    return { total, ok, clean: complete };
+    return { total, ok, clean: complete, placed };
   };
 
   const all = [...jobs.values()];

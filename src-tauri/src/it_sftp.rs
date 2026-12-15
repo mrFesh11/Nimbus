@@ -452,7 +452,7 @@ fn dstr() -> String {
 }
 
 fn tgt(name: &str, ftype: &str) -> crate::fsops::Target {
-    crate::fsops::Target { name: name.into(), ftype: ftype.into(), recursive: true }
+    crate::fsops::Target { name: name.into(), ftype: ftype.into(), recursive: true, expect: None, manifest: None }
 }
 
 fn remove(parent: &str, items: &[crate::fsops::Target]) -> Result<crate::fsops::RemoveReport, String> {
@@ -675,6 +675,45 @@ fn it_fsops_connection_drop_during_big_tree_removal_is_unknown_without_retry() {
 
 #[test]
 #[ignore]
+fn it_fsops_expected_state_keeps_a_remote_file_changed_after_the_snapshot() {
+    use crate::fsops::{Expect, Status, Target};
+    let hd = host_dir();
+    in_container(&format!("cd '{hd}' && rm -rf ex1 ex2 && echo 0123456789 > ex1 && echo 0123456789 > ex2"));
+    let snap = |n: &str| {
+        let m = on_tree(|t| crate::fsops::Tree::lstat(t, &at(n)).map_err(|f| f.msg().to_string())).unwrap();
+        Expect { size: m.size, mtime: m.mtime, mtime_ns: None }
+    };
+    let (e1, e2) = (snap("ex1"), snap("ex2"));
+    in_container(&format!("cd '{hd}' && echo appended-by-someone-else >> ex1"));
+    let items = [Target { expect: Some(e1), ..tgt("ex1", "file") }, Target { expect: Some(e2), ..tgt("ex2", "file") }];
+    let r = remove(&dstr(), &items).unwrap();
+    assert_eq!(r.items[0].status, Status::Changed);
+    assert_eq!(r.items[0].code.as_deref(), Some("CHANGED"));
+    assert_eq!(r.items[1].status, Status::Removed);
+    assert!(exists_remote("ex1"));
+    assert!(!exists_remote("ex2"));
+    in_container(&format!("rm -rf '{hd}/ex1' '{hd}/ex2'"));
+}
+
+#[test]
+#[ignore]
+fn it_fsops_manifest_keeps_a_remote_folder_that_got_a_new_file() {
+    use crate::fsops::{Status, Target};
+    let hd = host_dir();
+    in_container(&format!("cd '{hd}' && rm -rf mf1 && mkdir -p mf1/sub && echo a > mf1/a && echo b > mf1/sub/b"));
+    let manifest = on_tree(|t| crate::fsops::tree_manifest(t, false, &dstr(), "mf1")).unwrap();
+    assert_eq!(manifest.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["a", "sub", "sub/b"]);
+    in_container(&format!("cd '{hd}' && echo c > mf1/sub/new"));
+    let items = [Target { manifest: Some(manifest), ..tgt("mf1", "dir") }];
+    let r = remove(&dstr(), &items).unwrap();
+    assert_eq!(r.items[0].status, Status::Changed);
+    assert!(exists_remote("mf1"));
+    assert!(on_tree(|t| crate::fsops::Tree::lstat(t, &at("mf1/sub/new")).map_err(|f| f.msg().to_string())).is_ok());
+    in_container(&format!("rm -rf '{hd}/mf1'"));
+}
+
+#[test]
+#[ignore]
 fn it_fsops_cancel_by_op_id_stops_the_queue() {
     use crate::fsops::Status;
     let hd = host_dir();
@@ -821,7 +860,7 @@ fn it_fsops_non_recursive_dir_is_removed_only_when_empty() {
     on_tree(|t| crate::fsops::make_dir(t, &dstr(), "nr-full")).unwrap();
     upload(&dir().join("nr-full").join("f.txt"), b"keep").unwrap();
     on_tree(|t| crate::fsops::make_dir(t, &dstr(), "nr-empty")).unwrap();
-    let flat = |n: &str| Target { name: n.into(), ftype: "dir".into(), recursive: false };
+    let flat = |n: &str| Target { name: n.into(), ftype: "dir".into(), recursive: false, expect: None, manifest: None };
     let r = remove(&dstr(), &[flat("nr-full"), flat("nr-empty")]).unwrap();
     assert_eq!(r.items[0].status, Status::NotEmpty);
     assert_eq!(r.items[1].status, Status::Removed);
