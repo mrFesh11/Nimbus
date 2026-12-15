@@ -1471,6 +1471,9 @@ impl Tree for LocalFs {
         for e in std::fs::read_dir(p)? {
             let e = e?;
             let Ok(n) = e.file_name().into_string() else { return Err(Fail::Other(ERR_UTF8.into())) };
+            #[cfg(windows)]
+            out.push((n, None));
+            #[cfg(not(windows))]
             out.push((n, e.metadata().ok().map(|m| local_meta(&m))));
         }
         Ok(out)
