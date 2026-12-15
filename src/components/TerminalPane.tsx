@@ -6,6 +6,8 @@ import { listen } from "@tauri-apps/api/event";
 import { b64decode, b64encode, ipc } from "../ipc";
 import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Tab } from "../types";
+import type { ToastFn } from "./Toasts";
+import { copyText, forClipboard, isCopyShortcut, isMac, isWindows, osc52Payload } from "../termKeys";
 
 const FONT_KEY = "sd-term-font";
 const loadFont = () => {
@@ -19,6 +21,8 @@ interface Props {
   runtime: Runtime;
   visible: boolean;
   onAuthError: (server: ServerCfg, err: unknown) => string | null;
+  toast?: ToastFn;
+  osc52?: boolean;
 }
 
 export const TerminalPane = memo(
@@ -27,11 +31,31 @@ export const TerminalPane = memo(
     a.tab.id === b.tab.id &&
     a.visible === b.visible &&
     a.server === b.server &&
-    a.runtime.latency === b.runtime.latency
+    a.runtime.latency === b.runtime.latency &&
+    a.osc52 === b.osc52
 );
 
-function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props) {
+function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52 }: Props) {
   const t = useT();
+  const [hasSel, setHasSel] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const osc52Ref = useRef(osc52 === true);
+  osc52Ref.current = osc52 === true;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const copyToClipboard = async (text: string) => {
+    if (!text) return;
+    const ok = await copyText(forClipboard(text, isWindows()));
+    toastRef.current?.(ok ? tRef.current("Скопировано") : tRef.current("Не удалось скопировать"), !ok);
+  };
+  const copySelection = () => copyToClipboard(termRef.current?.getSelection() ?? "");
+  const copyRef = useRef(copySelection);
+  copyRef.current = copySelection;
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -72,6 +96,8 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 8000,
+      macOptionClickForcesSelection: true,
+      rightClickSelectsWord: false,
       theme: {
         background: "#0b0d10",
         foreground: "#c2c6cd",
@@ -107,6 +133,11 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props
 
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
+      if (isCopyShortcut(e, isMac())) {
+        e.preventDefault();
+        void copyRef.current();
+        return false;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === "=" || e.key === "+")) {
         setFont(loadFont() + 1);
         return false;
@@ -128,6 +159,16 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props
     });
 
     const unsubs: Array<() => void> = [];
+    const selSub = term.onSelectionChange?.(() => setHasSel(term.hasSelection()));
+    const oscSub = term.parser?.registerOscHandler?.(52, (data) => {
+      const b64 = osc52Payload(data);
+      if (b64 && osc52Ref.current && visibleRef.current) {
+        try {
+          void copyToClipboard(new TextDecoder().decode(b64decode(b64)));
+        } catch {}
+      }
+      return true;
+    });
     let disposed = false;
 
     ipc.termOpen(server, tab.id, term.cols, term.rows).catch((e) => {
@@ -171,6 +212,8 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props
       unsubs.forEach((u) => u());
       dataSub.dispose();
       resizeSub.dispose();
+      selSub?.dispose();
+      oscSub?.dispose();
       ro.disconnect();
       ipc.termClose(tab.id).catch(() => {});
       term.dispose();
@@ -243,7 +286,52 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props
           </span>
         </div>
       )}
-      <div className="term-wrap" ref={hostRef} />
+      <div
+        className="term-wrap"
+        ref={hostRef}
+        onContextMenu={(e) => {
+          const tracking = termRef.current?.modes?.mouseTrackingMode ?? "none";
+          const forced = e.shiftKey || (isMac() && e.altKey);
+          if (tracking !== "none" && !forced) return;
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
+      />
+      {menu && (
+        <>
+          <div style={{ position: "fixed", inset: 0, zIndex: 65 }} onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+          <div className="ctx-menu" style={{ left: menu.x, top: menu.y }}>
+            <div
+              className={"ctx-item" + (hasSel ? "" : " disabled")}
+              onClick={() => {
+                setMenu(null);
+                if (hasSel) void copySelection();
+              }}
+            >
+              <span>{t("Копировать")}</span>
+            </div>
+            <div
+              className="ctx-item"
+              onClick={() => {
+                setMenu(null);
+                termRef.current?.selectAll();
+              }}
+            >
+              <span>{t("Выделить всё")}</span>
+            </div>
+            <div
+              className="ctx-item"
+              onClick={() => {
+                setMenu(null);
+                setSearchOpen(true);
+                setTimeout(() => searchInputRef.current?.focus(), 0);
+              }}
+            >
+              <span>{t("Найти")}</span>
+            </div>
+          </div>
+        </>
+      )}
       {closed && (
         <div className="term-reconnect">
           <span style={{ color: "var(--muted)", fontSize: 12 }}>{t("Сессия закрыта")}</span>
@@ -266,6 +354,14 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError }: Props
           </>
         )}
         <span style={{ flex: 1 }} />
+        <div
+          className={"term-copy" + (hasSel ? "" : " disabled")}
+          title={t("Копировать выделенное. В tmux копируется то, что видно на экране; с мышью tmux выделяй с Shift (Option на macOS).")}
+          onClick={() => hasSel && void copySelection()}
+        >
+          {t("Копировать")}
+        </div>
+        <span className="sep">·</span>
         <span className="term-font-ctl" title={t("Размер шрифта (Ctrl +/−)")}>
           <span onClick={() => setFont(fontSize - 1)}>A−</span>
           <span style={{ color: "var(--dim)" }}>{fontSize}</span>

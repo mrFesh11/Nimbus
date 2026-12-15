@@ -30,6 +30,7 @@ export interface Settings {
   diskThreshold: number;
   accent: string;
   connLog: boolean;
+  osc52: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -41,6 +42,7 @@ export const DEFAULT_SETTINGS: Settings = {
   diskThreshold: 90,
   accent: "#46a86e",
   connLog: true,
+  osc52: false,
 };
 
 export function hexToRgba(hex: string, alpha: number): string {

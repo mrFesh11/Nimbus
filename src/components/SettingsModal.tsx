@@ -131,6 +131,10 @@ export function SettingsModal({
             <Toggle on={settings.notifyThresholds} onClick={() => setSettings((s) => ({ ...s, notifyThresholds: !s.notifyThresholds }))} />
           </Row>
 
+          <Row label={t("Разрешить серверу копировать в буфер (OSC 52)")}>
+            <Toggle on={settings.osc52 === true} onClick={() => setSettings((s) => ({ ...s, osc52: s.osc52 !== true }))} />
+          </Row>
+
           <div className="sec-label" style={{ margin: "16px 0 2px" }}>{t("Журнал подключений")}</div>
           <Row label={t("Вести журнал подключений")}>
             <Toggle on={settings.connLog !== false} onClick={() => setSettings((s) => ({ ...s, connLog: s.connLog === false }))} />

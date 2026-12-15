@@ -521,6 +521,8 @@ function AppInner() {
               runtime={runtimes[srv.id] ?? emptyRuntime()}
               visible={t.id === activeTabId}
               onAuthError={handleAuthError}
+              toast={toast}
+              osc52={settings.osc52 === true}
             />
           );
         })}
