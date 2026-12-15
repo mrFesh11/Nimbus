@@ -586,3 +586,37 @@ input[type="checkbox"] { width: auto; padding: 0; margin: 0; accent-color: var(-
 .path-err { font-size: 11px; color: var(--red); word-break: break-word; }
 .path-note { font-size: 11px; color: var(--dim); }
 .pane-path { cursor: text; }
+
+.modebar {
+  display: flex; align-items: center; gap: 12px; height: 36px; flex: none; padding: 0 12px;
+  background: var(--bg); border-bottom: 1px solid var(--border2);
+}
+.mb-id { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1; overflow: hidden; }
+.mb-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-host { font-family: var(--mono); font-size: 10.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-btns { display: flex; gap: 3px; flex: none; }
+.mb-btn {
+  display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 12px; font-family: inherit;
+}
+.mb-btn:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+.mb-btn:focus-visible { outline: 1px solid var(--accent); }
+.mb-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.mb-ic { font-family: var(--mono); font-size: 11px; }
+@media (max-width: 900px) {
+  .mb-lbl { display: none; }
+  .mb-host { display: none; }
+}
+.srv-row { position: relative; }
+.srv-modes {
+  position: absolute; top: 4px; right: 24px; display: flex; gap: 1px; padding: 1px 2px; border-radius: 5px;
+  background: var(--border2); opacity: 0; pointer-events: none;
+}
+.srv-row:hover .srv-modes, .srv-row:focus-within .srv-modes, .srv-row.active .srv-modes { opacity: 1; pointer-events: auto; }
+.srv-mode {
+  min-width: 18px; text-align: center; font-family: var(--mono); font-size: 10px; color: var(--muted);
+  cursor: pointer; border-radius: 4px; padding: 1px 2px;
+}
+.srv-mode:hover, .srv-mode:focus-visible { background: rgba(255, 255, 255, 0.1); color: var(--text); outline: none; }
+.rail-item { position: relative; }
+.pal-item .pal-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

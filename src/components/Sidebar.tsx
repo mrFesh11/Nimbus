@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useLang, useT } from "../i18n";
 import { fmtPct } from "../metrics";
 import type { Runtime, ServerCfg, Snippet, Status, TabMode } from "../types";
+import { SERVER_MODES } from "../modes";
 
 export const statusColor = (s: Status) =>
   s === "online" ? "var(--green)" : s === "offline" ? "var(--red)" : "var(--yellow)";
@@ -101,6 +102,30 @@ export function Sidebar(p: SidebarProps) {
                 {st === "offline" && (
                   <span className="mono" style={{ fontSize: 10, color: "var(--red)" }}>offline</span>
                 )}
+                <span className="srv-modes">
+                  {SERVER_MODES.map((m) => (
+                    <span
+                      key={m.mode}
+                      className="srv-mode"
+                      role="button"
+                      tabIndex={0}
+                      title={t(m.label)}
+                      aria-label={`${s.name}: ${t(m.label)}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        p.onOpenTab(s.id, m.mode);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" && e.key !== " ") return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        p.onOpenTab(s.id, m.mode);
+                      }}
+                    >
+                      {m.icon}
+                    </span>
+                  ))}
+                </span>
                 <span
                   className="srv-edit"
                   title={t("Настройки")}
@@ -166,47 +191,59 @@ export function Sidebar(p: SidebarProps) {
       </div>
 
       {menu && (
-        <>
-          <div style={{ position: "fixed", inset: 0, zIndex: 65 }} onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div className="ctx-menu" style={{ left: menu.x, top: menu.y }}>
-            {(
-              [
-                [t("Терминал"), "terminal"],
-                [t("Обзор"), "overview"],
-                [t("Проводник"), "explorer"],
-                [t("Файлы (SFTP)"), "files"],
-              ] as [string, TabMode][]
-            ).map(([label, mode]) => (
-              <div
-                key={mode}
-                className="ctx-item"
-                onClick={() => {
-                  p.onOpenTab(menu.id, mode);
-                  setMenu(null);
-                }}
-              >
-                <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>
-                  {mode === "terminal" ? ">_" : mode === "overview" ? "▤" : mode === "explorer" ? "▦" : "⇅"}
-                </span>
-                <span>{label}</span>
-              </div>
-            ))}
-            <div
-              className="ctx-item"
-              style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 9 }}
-              onClick={() => {
-                const s = p.servers.find((x) => x.id === menu.id);
-                if (s) p.onEdit(s);
-                setMenu(null);
-              }}
-            >
-              <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>✎</span>
-              <span>{t("Настройки сервера")}</span>
-            </div>
-          </div>
-        </>
+        <ModeMenu
+          servers={p.servers}
+          menu={menu}
+          onOpenTab={p.onOpenTab}
+          onEdit={p.onEdit}
+          onClose={() => setMenu(null)}
+        />
       )}
     </div>
+  );
+}
+
+interface MenuProps {
+  servers: ServerCfg[];
+  menu: { id: string; x: number; y: number };
+  onOpenTab: (serverId: string | null, mode: TabMode) => void;
+  onEdit: (s: ServerCfg) => void;
+  onClose: () => void;
+}
+
+export function ModeMenu({ servers, menu, onOpenTab, onEdit, onClose }: MenuProps) {
+  const t = useT();
+  return (
+    <>
+      <div style={{ position: "fixed", inset: 0, zIndex: 65 }} onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
+      <div className="ctx-menu" style={{ left: menu.x, top: menu.y }}>
+        {SERVER_MODES.map((m) => (
+          <div
+            key={m.mode}
+            className="ctx-item"
+            onClick={() => {
+              onOpenTab(menu.id, m.mode);
+              onClose();
+            }}
+          >
+            <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>{m.icon}</span>
+            <span>{t(m.label)}</span>
+          </div>
+        ))}
+        <div
+          className="ctx-item"
+          style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 9 }}
+          onClick={() => {
+            const s = servers.find((x) => x.id === menu.id);
+            if (s) onEdit(s);
+            onClose();
+          }}
+        >
+          <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>✎</span>
+          <span>{t("Настройки сервера")}</span>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -215,22 +252,35 @@ interface RailProps {
   runtimes: Record<string, Runtime>;
   onExpand: () => void;
   onServer: (s: ServerCfg) => void;
+  onOpenTab: (serverId: string | null, mode: TabMode) => void;
+  onEdit: (s: ServerCfg) => void;
   onAdd: () => void;
 }
 
 export function Rail(p: RailProps) {
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   return (
     <div className="rail">
       <div className="rail-logo" onClick={p.onExpand}>N</div>
       <div style={{ width: 20, height: 1, background: "var(--border)" }} />
       {p.servers.map((s) => (
-        <div key={s.id} className="rail-item" title={s.name} onClick={() => p.onServer(s)}>
+        <div
+          key={s.id}
+          className="rail-item"
+          title={s.name}
+          onClick={() => p.onServer(s)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu({ id: s.id, x: e.clientX, y: e.clientY });
+          }}
+        >
           <span>{s.name.slice(0, 2)}</span>
           <span className="rail-dot" style={{ background: statusColor(p.runtimes[s.id]?.status ?? "unknown") }} />
         </div>
       ))}
       <div style={{ flex: 1 }} />
       <div className="rail-item" style={{ fontSize: 18 }} onClick={p.onAdd}>+</div>
+      {menu && <ModeMenu servers={p.servers} menu={menu} onOpenTab={p.onOpenTab} onEdit={p.onEdit} onClose={() => setMenu(null)} />}
     </div>
   );
 }

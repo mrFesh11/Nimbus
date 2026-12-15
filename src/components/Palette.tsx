@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Runtime, ServerCfg, TabMode } from "../types";
 import { statusColor } from "./Sidebar";
 import { useT } from "../i18n";
+import { SERVER_MODES } from "../modes";
+import { matchesQuery } from "../paletteSearch";
 
 interface Item {
   kind: "server" | "action";
@@ -9,6 +11,7 @@ interface Item {
   sub?: string;
   dot?: string;
   icon?: string;
+  fields: string[];
   run: () => void;
 }
 
@@ -27,44 +30,41 @@ export function Palette(p: Props) {
   const [q, setQ] = useState("");
   const [hl, setHl] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
   const items = useMemo<Item[]>(() => {
-    const query = q.trim().toLowerCase();
+    const query = q.trim();
     const servers: Item[] = p.servers.flatMap((s) => {
       const st = p.runtimes[s.id]?.status ?? "unknown";
       const base = { dot: statusColor(st), sub: `${s.user}@${s.host}` };
-      const modes: [TabMode, string][] = [
-        ["terminal", t("терминал")],
-        ["overview", t("обзор")],
-        ["explorer", t("проводник")],
-      ];
-      return modes.map(([mode, label], i) => ({
+      return SERVER_MODES.map((m) => ({
         kind: "server" as const,
         label: s.name,
-        ...base,
-        sub: i === 0 ? base.sub : label,
-        icon: label,
-        run: () => p.onServer(s, mode),
+        dot: base.dot,
+        sub: base.sub,
+        icon: t(m.label),
+        fields: [s.name, s.host, s.user, base.sub, ...m.keywords, t(m.label)],
+        run: () => p.onServer(s, m.mode),
       }));
     });
     const actions: Item[] = [
-      { kind: "action", label: t("Добавить сервер"), icon: "+", run: p.onAdd },
-      { kind: "action", label: t("Открыть библиотеку сниппетов"), icon: "⌗", run: p.onSnippets },
-      { kind: "action", label: t("Демо: разбор инцидента"), icon: "♥", run: p.onHealth },
+      { kind: "action", label: t("Добавить сервер"), icon: "+", fields: [t("Добавить сервер"), "add server"], run: p.onAdd },
+      { kind: "action", label: t("Открыть библиотеку сниппетов"), icon: "⌗", fields: [t("Открыть библиотеку сниппетов"), "snippets"], run: p.onSnippets },
+      { kind: "action", label: t("Демо: разбор инцидента"), icon: "♥", fields: [t("Демо: разбор инцидента"), "demo"], run: p.onHealth },
     ];
-    let all = [...servers, ...actions];
-    if (query)
-      all = all.filter(
-        (i) => i.label.toLowerCase().includes(query) || (i.sub ?? "").toLowerCase().includes(query) || (i.icon ?? "").includes(query)
-      );
-    return all.slice(0, 14);
+    const all = [...servers, ...actions];
+    return query ? all.filter((i) => matchesQuery(i.fields, query)) : all;
   }, [q, p.servers, p.runtimes, t]);
 
   useEffect(() => setHl(0), [q]);
+
+  useEffect(() => {
+    itemRefs.current[hl]?.scrollIntoView?.({ block: "nearest" });
+  }, [hl]);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
@@ -101,10 +101,10 @@ export function Palette(p: Props) {
           {serverItems.map((i) => {
             const idx = items.indexOf(i);
             return (
-              <div key={idx} className={"pal-item" + (idx === hl ? " hl" : "")} onClick={i.run} onMouseEnter={() => setHl(idx)}>
+              <div key={idx} ref={(el) => { itemRefs.current[idx] = el; }} className={"pal-item" + (idx === hl ? " hl" : "")} onClick={i.run} onMouseEnter={() => setHl(idx)}>
                 <span className="dot" style={{ background: i.dot }} />
                 <span style={{ fontSize: 13 }}>{i.label}</span>
-                <span className="mono" style={{ fontSize: 11, color: "var(--dim)" }}>{i.sub}</span>
+                <span className="mono pal-sub" style={{ fontSize: 11, color: "var(--dim)" }}>{i.sub}</span>
                 <span style={{ flex: 1 }} />
                 <span className="mono" style={{ fontSize: 10, color: "var(--dim)" }}>{i.icon}</span>
               </div>
@@ -114,7 +114,7 @@ export function Palette(p: Props) {
           {actionItems.map((i) => {
             const idx = items.indexOf(i);
             return (
-              <div key={idx} className={"pal-item" + (idx === hl ? " hl" : "")} onClick={i.run} onMouseEnter={() => setHl(idx)}>
+              <div key={idx} ref={(el) => { itemRefs.current[idx] = el; }} className={"pal-item" + (idx === hl ? " hl" : "")} onClick={i.run} onMouseEnter={() => setHl(idx)}>
                 <span style={{ width: 20, textAlign: "center", color: "var(--muted)", fontSize: 14 }}>{i.icon}</span>
                 <span style={{ fontSize: 13 }}>{i.label}</span>
               </div>

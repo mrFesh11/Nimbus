@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Tab } from "../types";
 import { MODE_LABEL } from "../types";
@@ -15,6 +16,10 @@ interface Props {
 
 export function TabBar(p: Props) {
   const t = useT();
+  const activeRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    activeRef.current?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }, [p.activeTabId, p.tabs.length]);
   return (
     <div className="tabbar">
       {p.tabs.map((tab) => {
@@ -23,6 +28,7 @@ export function TabBar(p: Props) {
         return (
           <div
             key={tab.id}
+            ref={tab.id === p.activeTabId ? activeRef : undefined}
             className={"tab" + (tab.id === p.activeTabId ? " active" : "")}
             onClick={() => p.onSelect(tab.id)}
           >

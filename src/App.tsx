@@ -8,6 +8,8 @@ import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./type
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
 import { Sidebar, Rail } from "./components/Sidebar";
 import { TabBar } from "./components/TabBar";
+import { ModeBar } from "./components/ModeBar";
+import { isServerMode } from "./modes";
 import { TerminalPane } from "./components/TerminalPane";
 import { Overview } from "./components/Overview";
 import { Explorer } from "./components/Explorer";
@@ -456,6 +458,8 @@ function AppInner() {
           runtimes={runtimes}
           onExpand={() => setCollapsed(false)}
           onServer={(s) => openTab(s.id, "terminal")}
+          onOpenTab={openTab}
+          onEdit={(s) => setServerModal(s)}
           onAdd={() => setServerModal("new")}
         />
       ) : (
@@ -488,6 +492,10 @@ function AppInner() {
             onClose={closeTab}
             onPlus={() => setPalette(true)}
           />
+        )}
+
+        {activeTab && viewServer && isServerMode(activeTab.mode) && (
+          <ModeBar server={viewServer} mode={activeTab.mode} onOpen={openTab} />
         )}
 
         {terminalTabs.map((t) => {
