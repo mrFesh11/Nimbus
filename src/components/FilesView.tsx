@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
@@ -24,6 +24,7 @@ import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, step
 import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
 import { fileKey, isMacPlatform } from "../fileKeys";
 import { clearClip, clipFrom, getClip, insideSelf, sameDir, setClip, usable } from "../fileClipboard";
+import { dragPast, osDropTarget, paneAt, type Box } from "../transferFlow";
 
 interface Props {
   server: ServerCfg;
@@ -59,6 +60,11 @@ const PHASE_TEXT: Record<JobPhase, string> = {
   stopped: "остановлено",
 };
 
+const boxOf = (el: HTMLElement | null): Box | null => {
+  const r = el?.getBoundingClientRect?.();
+  return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
+};
+
 const UP_ENTRY = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
 
 export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Props) {
@@ -79,7 +85,13 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const remote = useDirPane((p) => ipc.sftpList(server, p), onRemoteError, "/", (p) => remember({ remote: p }));
   const ui = { L: usePaneUi(saved?.view?.local), R: usePaneUi(saved?.view?.remote) };
   const [dragOver, setDragOver] = useState(false);
+  const [drag, setDrag] = useState<{ from: SideId; names: string[]; x: number; y: number; over: SideId | null } | null>(null);
   const [, setClipTick] = useState(0);
+  const dragRef = useRef<{ from: SideId; names: string[]; x0: number; y0: number; active: boolean } | null>(null);
+  const stopDrag = useRef<(() => void) | null>(null);
+  const suppressClick = useRef(false);
+  const paneEls = useRef<Record<SideId, HTMLElement | null>>({ L: null, R: null });
+  const zoneEl = useRef<HTMLElement | null>(null);
   const osInflight = useRef(new Set<string>());
   const serverRef = useRef(server);
   serverRef.current = server;
@@ -258,10 +270,13 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     await startTransfer(c.items, c.side, c.dir, dst, c.op === "cut");
   };
 
-  const osDrop = (p: { type: string; paths?: string[] }) => {
-    if (p.type === "enter" || p.type === "over") return setDragOver(true);
+  const osDrop = (p: { type: string; paths?: string[]; position?: { x: number; y: number } }) => {
+    if (dragRef.current?.active) return;
+    const target = osDropTarget(p.position, window.devicePixelRatio || 1, { local: boxOf(paneEls.current.L), remote: boxOf(paneEls.current.R), zone: boxOf(zoneEl.current) });
+    if (p.type === "enter" || p.type === "over") return setDragOver(target === "remote");
     setDragOver(false);
-    if (p.type !== "drop" || !p.paths?.length) return;
+    if (p.type !== "drop" || !p.paths?.length || target === "none") return;
+    if (target === "local") return void toastRef.current(t("Файлы из ОС загружаются только на сервер: бросьте их на правую панель"), true);
     const sig = p.paths.join("\0");
     if (osInflight.current.has(sig) || !canTransfer()) return;
     osInflight.current.add(sig);
@@ -287,6 +302,62 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       void unlisten.then((u) => u());
     };
   }, []);
+
+  const finishDrag = (go: boolean, x: number, y: number) => {
+    const s = dragRef.current;
+    dragRef.current = null;
+    stopDrag.current?.();
+    stopDrag.current = null;
+    setDrag(null);
+    if (!s?.active) return;
+    suppressClick.current = true;
+    setTimeout(() => (suppressClick.current = false), 0);
+    if (!go) return;
+    const over = paneAt({ L: boxOf(paneEls.current.L), R: boxOf(paneEls.current.R) }, x, y);
+    if (over && over !== s.from) sendSelected(s.from, s.names);
+  };
+
+  const beginDrag = (side: SideId, f: FileEntry, e: ReactPointerEvent) => {
+    if (f.name === ".." || (e.button ?? 0) !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    const inSel = selNames(side).includes(f.name);
+    const names = (inSel ? sendNames(side) : [f.name]).filter((n) => n !== "..");
+    if (names.length === 0) return;
+    stopDrag.current?.();
+    dragRef.current = { from: side, names, x0: e.clientX, y0: e.clientY, active: false };
+    const move = (ev: PointerEvent) => {
+      const s = dragRef.current;
+      if (!s) return;
+      if (!s.active) {
+        if (!dragPast(s.x0, s.y0, ev.clientX, ev.clientY)) return;
+        s.active = true;
+      }
+      const over = paneAt({ L: boxOf(paneEls.current.L), R: boxOf(paneEls.current.R) }, ev.clientX, ev.clientY);
+      setDrag({ from: s.from, names: s.names, x: ev.clientX, y: ev.clientY, over: over && over !== s.from ? over : null });
+    };
+    const up = (ev: PointerEvent) => finishDrag(true, ev.clientX, ev.clientY);
+    const cancel = () => finishDrag(false, 0, 0);
+    const onEsc = (ev: KeyboardEvent) => ev.key === "Escape" && cancel();
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", onEsc);
+    window.addEventListener("blur", cancel);
+    stopDrag.current = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", onEsc);
+      window.removeEventListener("blur", cancel);
+    };
+  };
+
+  useEffect(
+    () => () => {
+      dragRef.current = null;
+      stopDrag.current?.();
+    },
+    []
+  );
 
   const anyDialog = !!dialog || opsL.open || opsR.open || delL.open || delR.open;
   dialogOpen.current = anyDialog;
@@ -464,6 +535,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   };
 
   const rowClick = (side: SideId, f: FileEntry, e?: ReactMouseEvent) => {
+    if (suppressClick.current) return;
     ui[side].setMenu(null);
     const mods = { ctrl: !!(e?.ctrlKey || e?.metaKey), shift: !!e?.shiftKey };
     ui[side].setSel((cur) => clickSelect(cur, namesOf(side), f.name, mods));
@@ -610,7 +682,11 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     return (
       <div
         className="pane"
-        data-drop={!isL && dragOver ? "true" : undefined}
+        data-side={side}
+        data-drop={drag?.over === side || (!isL && dragOver) ? "true" : undefined}
+        ref={(el) => {
+          paneEls.current[side] = el;
+        }}
         onMouseDown={() => (activeSide.current = side)}
         onFocus={() => (activeSide.current = side)}
       >
@@ -691,6 +767,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
               className={"frow" + (picked.has(f.name) ? " selected" : "")}
               style={{ gridTemplateColumns: cols }}
               onClick={(e) => rowClick(side, f, e)}
+              onPointerDown={(e) => beginDrag(side, f, e)}
               onDoubleClick={() => void openEntry(side, f)}
               onContextMenu={(e) => rowContext(side, f, e)}
             >
@@ -750,7 +827,17 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       {delL.dialog}
       {delR.dialog}
       {dialog}
-      <div className={"dropzone" + (dragOver ? " over" : "")}>
+      {drag?.over && (
+        <div className="drag-label mono" style={{ left: drag.x + 14, top: drag.y + 14 }}>
+          {drag.names.length === 1 ? drag.names[0] : `${drag.names.length} ${t("объектов")}`} → {panes[drag.over].path}
+        </div>
+      )}
+      <div
+        className={"dropzone" + (dragOver ? " over" : "")}
+        ref={(el) => {
+          zoneEl.current = el;
+        }}
+      >
         <span style={{ fontSize: 15 }}>↥</span>
         <span>
           {t("Перетащите файлы сюда для загрузки в")}{" "}
