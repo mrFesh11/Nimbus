@@ -8,7 +8,7 @@ export const isLoopbackHost = (host: string): boolean => {
 };
 
 const PROBE_RE = /^\.nimbus-probe-([0-9a-z]+)-[a-z0-9]{8}$/;
-const PROBE_TTL_MS = 24 * 3600 * 1000;
+const PROBE_TTL_MS = 7 * 24 * 3600 * 1000;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 export const probeName = (now: number = Date.now()): string => {

@@ -27,14 +27,14 @@ const B = ".nimbus-probe-bbbb-bbbbbbbb";
 const rm = (n: string) => [{ name: n, ftype: "file", recursive: false }];
 const NOW = Date.parse("2026-12-15T12:00:00Z");
 const old = (ms: number, tail = "abcd1234") => `.nimbus-probe-${(NOW - ms).toString(36)}-${tail}`;
-const H = 3600 * 1000;
+const H = 7 * 3600 * 1000;
 
 describe("probe names", () => {
   it("strict format with base36 time and 8 chars", () => {
     for (let i = 0; i < 50; i++) expect(probeName(NOW)).toMatch(/^\.nimbus-probe-[0-9a-z]+-[a-z0-9]{8}$/);
     expect(probeName(NOW)).not.toBe(probeName(NOW));
   });
-  it("stale only strictly older than 24 h and only in the exact format", () => {
+  it("stale only strictly older than 7 days and only in the exact format", () => {
     expect(isStaleProbeName(old(24 * H + 1), NOW)).toBe(true);
     expect(isStaleProbeName(old(24 * H), NOW)).toBe(false);
     expect(isStaleProbeName(old(H), NOW)).toBe(false);
@@ -143,7 +143,7 @@ describe("folderRelation leftovers", () => {
   const staleOk = old(25 * H);
   const staleOk2 = old(72 * H, "zzzz9999");
 
-  it("removes strictly-formatted regular files older than 24 h in both folders, by the PC clock", async () => {
+  it("removes strictly-formatted regular files older than 7 days in both folders, by the PC clock", async () => {
     const dst = mk({ list: vi.fn(async () => [entry(staleOk)]) });
     const src = mk({ list: vi.fn(async () => [entry(staleOk2)]) }, "remote");
     await folderRelation(dst, "/d", src, "/s", [A, B], NOW);

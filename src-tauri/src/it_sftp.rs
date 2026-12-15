@@ -749,21 +749,21 @@ fn it_first_list_time_and_owner_wait() {
 fn it_list_does_not_touch_probe_files() {
     let hd = host_dir();
     in_container(&format!(
-        "cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new keep-old.txt && t=$(date -d @$(($(date +%s)-7200)) +%Y%m%d%H%M.%S) && touch -t $t .nimbus-probe-old keep-old.txt && touch .nimbus-probe-new"
+        "cd '{hd}' && rm -f .nimbus-probe-1-abcdefgh .nimbus-probe-zzzzzzzz-abcdefgh keep-old.txt && t=$(date -d @$(($(date +%s)-7200)) +%Y%m%d%H%M.%S) && touch -t $t .nimbus-probe-1-abcdefgh keep-old.txt && touch .nimbus-probe-zzzzzzzz-abcdefgh"
     ));
     let owners: ssh::OwnersMap = Arc::new(Mutex::new(HashMap::new()));
     let c = cfg();
     let key = ssh::pool_key(&c);
     let path = dstr();
     let listed: Vec<String> = ssh::with_session(&fresh(), &c, Retry::Safe, |sess| crate::list_remote(&owners, sess, &key, &path)).unwrap().into_iter().map(|e| e.name).collect();
-    for n in [".nimbus-probe-old", ".nimbus-probe-new", "keep-old.txt"] {
+    for n in [".nimbus-probe-1-abcdefgh", ".nimbus-probe-zzzzzzzz-abcdefgh", "keep-old.txt"] {
         assert!(listed.iter().any(|x| x == n), "{n} hidden: {listed:?}");
     }
     let after = names();
-    for n in [".nimbus-probe-old", ".nimbus-probe-new", "keep-old.txt"] {
+    for n in [".nimbus-probe-1-abcdefgh", ".nimbus-probe-zzzzzzzz-abcdefgh", "keep-old.txt"] {
         assert!(after.iter().any(|x| x == n), "{n} deleted");
     }
-    in_container(&format!("cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new keep-old.txt"));
+    in_container(&format!("cd '{hd}' && rm -f .nimbus-probe-1-abcdefgh .nimbus-probe-zzzzzzzz-abcdefgh keep-old.txt"));
 }
 
 #[test]
