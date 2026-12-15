@@ -14,7 +14,7 @@ export function setCloseNotice(fn: ((text: string) => void) | null): void {
 
 export const CLOSE_REPEAT_MS = 10_000;
 
-let lastCloseBusy: number | null = null;
+let lastCloseBusy: { at: number; busy: Busy } | null = null;
 
 export function busyNotice(kind: "close" | "quit", busy: Busy, mac: boolean = isMacPlatform()): string {
   if (kind === "close") return busy === "saving" ? "Идёт сохранение…" : "В редакторе открыт вопрос — ответьте на него";
@@ -46,12 +46,12 @@ export function handleWindowEvent(id: unknown, kind: "close" | "quit"): void {
         }
         if (kind === "close") {
           const now = Date.now();
-          if (lastCloseBusy !== null && now - lastCloseBusy < CLOSE_REPEAT_MS) {
+          if (lastCloseBusy !== null && now - lastCloseBusy.at < CLOSE_REPEAT_MS && lastCloseBusy.busy === busy) {
             lastCloseBusy = null;
             void ipc.hideWindow().catch(swallow);
             return;
           }
-          lastCloseBusy = now;
+          lastCloseBusy = { at: now, busy };
         }
         notice?.(busyNotice(kind, busy));
       },

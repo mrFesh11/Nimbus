@@ -746,22 +746,24 @@ fn it_first_list_time_and_owner_wait() {
 
 #[test]
 #[ignore]
-fn it_list_sweeps_only_stale_probe_files() {
+fn it_list_does_not_touch_probe_files() {
     let hd = host_dir();
     in_container(&format!(
-        "cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new .nimbus-probe-lnk keep-old.txt && t=$(date -d @$(($(date +%s)-7200)) +%Y%m%d%H%M.%S) && touch -t $t .nimbus-probe-old keep-old.txt && touch .nimbus-probe-new && ln -s keep-old.txt .nimbus-probe-lnk && touch -h -t $t .nimbus-probe-lnk"
+        "cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new keep-old.txt && t=$(date -d @$(($(date +%s)-7200)) +%Y%m%d%H%M.%S) && touch -t $t .nimbus-probe-old keep-old.txt && touch .nimbus-probe-new"
     ));
     let owners: ssh::OwnersMap = Arc::new(Mutex::new(HashMap::new()));
     let c = cfg();
     let key = ssh::pool_key(&c);
     let path = dstr();
     let listed: Vec<String> = ssh::with_session(&fresh(), &c, Retry::Safe, |sess| crate::list_remote(&owners, sess, &key, &path)).unwrap().into_iter().map(|e| e.name).collect();
-    assert!(!listed.iter().any(|n| n == ".nimbus-probe-old"), "{listed:?}");
-    assert!(listed.iter().any(|n| n == ".nimbus-probe-new") && listed.iter().any(|n| n == ".nimbus-probe-lnk") && listed.iter().any(|n| n == "keep-old.txt"));
+    for n in [".nimbus-probe-old", ".nimbus-probe-new", "keep-old.txt"] {
+        assert!(listed.iter().any(|x| x == n), "{n} hidden: {listed:?}");
+    }
     let after = names();
-    assert!(!after.iter().any(|n| n == ".nimbus-probe-old"));
-    assert!(after.iter().any(|n| n == ".nimbus-probe-new") && after.iter().any(|n| n == ".nimbus-probe-lnk") && after.iter().any(|n| n == "keep-old.txt"));
-    in_container(&format!("cd '{hd}' && rm -f .nimbus-probe-new .nimbus-probe-lnk keep-old.txt"));
+    for n in [".nimbus-probe-old", ".nimbus-probe-new", "keep-old.txt"] {
+        assert!(after.iter().any(|x| x == n), "{n} deleted");
+    }
+    in_container(&format!("cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new keep-old.txt"));
 }
 
 #[test]

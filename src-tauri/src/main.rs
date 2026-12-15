@@ -326,22 +326,7 @@ fn list_remote(owners: &OwnersMap, sess: &ssh2::Session, key: &str, path: &str) 
     let names = ssh::owners_for(owners, sess, key);
     let sftp = sess.sftp().map_err(|e| e.to_string())?;
     let list = sftp.readdir(Path::new(path)).map_err(|e| e.to_string())?;
-    let now = atomic::now_secs();
-    Ok(list
-        .into_iter()
-        .map(|(p, st)| {
-            let e = stat_entry(p_name(&p), &st, &names);
-            (p, e)
-        })
-        .filter(|(p, e)| {
-            let stale = atomic::is_stale_probe(&e.name, &e.ftype, e.mtime, now);
-            if stale {
-                let _ = sftp.unlink(p);
-            }
-            !stale
-        })
-        .map(|(_, e)| e)
-        .collect())
+    Ok(list.into_iter().map(|(p, st)| stat_entry(p_name(&p), &st, &names)).collect())
 }
 
 #[tauri::command]
@@ -1053,9 +1038,6 @@ fn local_list(path: String) -> Result<Vec<FileEntry>, String> {
         } else {
             "other".into()
         };
-        if atomic::is_stale_probe(&name, &ftype, mtime, atomic::now_secs()) && std::fs::remove_file(entry.path()).is_ok() {
-            continue;
-        }
         out.push(FileEntry {
             ftype,
             size: md.len(),
@@ -1352,33 +1334,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_list_sweeps_only_stale_probe_files() {
-        let d = scratch("sweep");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
-        let mk = |n: &str, aged: bool| {
-            let f = std::fs::File::create(d.join(n)).unwrap();
-            if aged {
-                f.set_modified(old).unwrap();
-            }
-        };
-        mk(".nimbus-probe-old", true);
-        mk(".nimbus-probe-new", false);
-        mk("keep-old.txt", true);
-        std::os::unix::fs::symlink("keep-old.txt", d.join(".nimbus-probe-lnk")).unwrap();
-        std::fs::create_dir(d.join(".nimbus-probe-dir")).unwrap();
-        std::fs::File::open(d.join(".nimbus-probe-dir")).unwrap().set_modified(old).unwrap();
-        let listed: Vec<String> = local_list(d.to_string_lossy().into_owned()).unwrap().into_iter().map(|e| e.name).collect();
-        assert!(!listed.contains(&".nimbus-probe-old".to_string()));
-        for n in [".nimbus-probe-new", "keep-old.txt", ".nimbus-probe-lnk", ".nimbus-probe-dir"] {
-            assert!(listed.contains(&n.to_string()), "{n} missing");
-            assert!(d.join(n).symlink_metadata().is_ok(), "{n} deleted");
-        }
-        assert!(!d.join(".nimbus-probe-old").exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -296,11 +296,12 @@ it("cut from the server to the computer removes the server sources after confirm
   await cutKey(1);
   await pasteKey(0);
   expect(ipc.sftpDownload).toHaveBeenCalledTimes(1);
-  expect(ipc.sftpRemove).not.toHaveBeenCalled();
+  const sources = () => ipc.sftpRemove.mock.calls.filter((c) => c[2].some((i) => !i.name.startsWith(".nimbus-probe-")));
+  expect(sources()).toHaveLength(0);
   expect(dlgText()).toContain("Удалить исходники?");
   await step(() => btn("Удалить безвозвратно").props.onClick());
-  expect(ipc.sftpRemove).toHaveBeenCalledTimes(1);
-  expect(ipc.sftpRemove.mock.calls[0][1]).toBe("/");
+  expect(sources()).toHaveLength(1);
+  expect(sources()[0][1]).toBe("/");
 });
 
 it("declining the sources dialog keeps them", async () => {
@@ -429,12 +430,17 @@ it("cut asks about deletion only after a probe that proves the folders differ, a
   await cutKey(0);
   await pasteKey(1);
   expect(ipc.localCreateFile).toHaveBeenCalledTimes(1);
-  expect(ipc.sftpCreateFile).not.toHaveBeenCalled();
+  expect(ipc.sftpCreateFile).toHaveBeenCalledTimes(1);
   const name = ipc.localCreateFile.mock.calls[0][1];
-  expect(name).toMatch(/^\.nimbus-probe-[a-z0-9]+$/);
+  const nameB = ipc.sftpCreateFile.mock.calls[0][2];
+  expect(name).toMatch(/^\.nimbus-probe-[0-9a-z]+-[a-z0-9]{8}$/);
+  expect(nameB).toMatch(/^\.nimbus-probe-[0-9a-z]+-[a-z0-9]{8}$/);
   expect(ipc.localRemove).toHaveBeenCalledTimes(1);
   expect(ipc.localRemove.mock.calls[0][1]).toEqual([{ name, ftype: "file", recursive: false }]);
+  expect(ipc.sftpRemove).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpRemove.mock.calls[0][2]).toEqual([{ name: nameB, ftype: "file", recursive: false }]);
   expect(fsys.L["/home"].some((e) => e.name === name)).toBe(false);
+  expect(fsys.R["/"].some((e) => e.name === nameB)).toBe(false);
   expect(dlgText()).toContain("Удалить исходники?");
 });
 
@@ -444,7 +450,7 @@ it("a probe from the server side to the computer is created locally and checked 
   await cutKey(1);
   await pasteKey(0);
   expect(ipc.localCreateFile).toHaveBeenCalledTimes(1);
-  expect(ipc.sftpCreateFile).not.toHaveBeenCalled();
+  expect(ipc.sftpCreateFile).toHaveBeenCalledTimes(1);
   expect(dlgText()).toContain("Удалить исходники?");
 });
 
@@ -457,7 +463,7 @@ it("when the marker is visible in the source folder the sources are kept and the
   expect(dlgText()).toBe("");
   expect(ipc.localTrash).not.toHaveBeenCalled();
   expect(toasts.some(([m, e]) => m.includes("одно и то же место") && e)).toBe(true);
-  expect(ipc.sftpRemove).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpRemove).toHaveBeenCalledTimes(2);
   expect(ipc.localRemove).toHaveBeenCalledTimes(1);
 });
 

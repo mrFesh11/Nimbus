@@ -112,17 +112,6 @@ pub fn tmp_name(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{}.nimbus-{}.part", &base[..cut], hex))
 }
 
-pub const PROBE_PREFIX: &str = ".nimbus-probe-";
-pub const PROBE_TTL_SECS: u64 = 3600;
-
-pub fn is_stale_probe(name: &str, ftype: &str, mtime: u64, now: u64) -> bool {
-    ftype == "file" && name.starts_with(PROBE_PREFIX) && mtime > 0 && now.saturating_sub(mtime) >= PROBE_TTL_SECS
-}
-
-pub fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Missing,
@@ -448,19 +437,6 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with('.') && n.contains(".nimbus-") && n.ends_with(".part"))
             .collect()
-    }
-
-    #[test]
-    fn stale_probe_rule() {
-        let now = 100_000;
-        let old = now - PROBE_TTL_SECS;
-        assert!(is_stale_probe(".nimbus-probe-abc", "file", old, now));
-        assert!(!is_stale_probe(".nimbus-probe-abc", "file", old + 1, now));
-        assert!(!is_stale_probe(".nimbus-probe-abc", "link", old, now));
-        assert!(!is_stale_probe(".nimbus-probe-abc", "dir", old, now));
-        assert!(!is_stale_probe(".nimbus-probe-abc", "file", 0, now));
-        assert!(!is_stale_probe("nimbus-probe-abc", "file", old, now));
-        assert!(!is_stale_probe(".other", "file", old, now));
     }
 
     #[test]

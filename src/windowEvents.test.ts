@@ -103,6 +103,32 @@ describe("window events and the editor guard", () => {
       vi.useRealTimers();
     }
   });
+  it("a close with a changed reason shows the new text instead of hiding, and the new reason then arms the repeat", async () => {
+    const base = Date.now() + 7_200_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(base);
+      const notice = vi.fn();
+      setCloseNotice(notice);
+      setNavGuard(async () => "saving");
+      handleWindowEvent(40, "close");
+      await flush();
+      setNavGuard(async () => "asking");
+      vi.setSystemTime(base + 2_000);
+      handleWindowEvent(41, "close");
+      await flush();
+      expect(ipc.hideWindow).not.toHaveBeenCalled();
+      expect(notice).toHaveBeenNthCalledWith(1, busyNotice("close", "saving", false));
+      expect(notice).toHaveBeenNthCalledWith(2, busyNotice("close", "asking", false));
+      vi.setSystemTime(base + 4_000);
+      handleWindowEvent(42, "close");
+      await flush();
+      expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
+      expect(notice).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("a busy quit never hides the window on repeat", async () => {
     setNavGuard(async () => "saving");
     handleWindowEvent(30, "quit");
