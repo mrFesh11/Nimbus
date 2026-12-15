@@ -1,12 +1,19 @@
+import type { SortSpec } from "./fileSort";
+
 export interface ExplorerMemory {
   path: string;
   hist: string[];
   histIdx: number;
 }
 
-export interface ViewMemory {
-  sort: string;
+export interface PaneView {
+  sort: SortSpec;
   showHidden: boolean;
+}
+
+export interface ViewMemory {
+  local: PaneView;
+  remote: PaneView;
 }
 
 export interface TabMemory {

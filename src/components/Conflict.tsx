@@ -6,7 +6,7 @@ import type { Plan } from "./transfer";
 
 export type ConflictChoice = { kind: "replace" } | { kind: "copy"; name: string } | { kind: "cancel" };
 
-type Pending = { kind: "conflict"; name: string; copy: string; canReplace: boolean } | { kind: "direct" };
+type Pending = { kind: "conflict"; name: string; copy: string; canReplace: boolean; exclusive: boolean } | { kind: "direct" };
 
 export function useConflict() {
   const t = useT();
@@ -47,7 +47,7 @@ export function useConflict() {
   };
 
   const pick = useCallback(
-    async (name: string, entries: FileEntry[], ci: boolean, srcIsDir: boolean | null): Promise<Plan | null> => {
+    async (name: string, entries: FileEntry[], ci: boolean, srcIsDir: boolean | null, allowReplace = true): Promise<Plan | null> => {
       const hit = findEntry(entries, name, ci);
       if (!hit) return { name, replace: false };
       const taken = entries.map((e) => e.name);
@@ -55,7 +55,8 @@ export function useConflict() {
         kind: "conflict",
         name,
         copy: copyName(name, taken, ci),
-        canReplace: replaceAllowed(hit, srcIsDir),
+        canReplace: allowReplace && replaceAllowed(hit, srcIsDir),
+        exclusive: !allowReplace,
       }));
       if (choice.kind === "cancel") return null;
       return choice.kind === "copy" ? { name: choice.name, replace: false } : { name: hit.name, replace: true };
@@ -88,7 +89,7 @@ export function useConflict() {
             <div className="modal-head">{t("Такое имя уже есть")}</div>
             <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
               <span className="mono">{pending.name}</span>
-              {!pending.canReplace && <div style={{ marginTop: 8 }}>{t("Заменить нельзя: тип не совпадает")}</div>}
+              {!pending.canReplace && !pending.exclusive && <div style={{ marginTop: 8 }}>{t("Заменить нельзя: тип не совпадает")}</div>}
               {pending.canReplace && (
                 <div style={{ marginTop: 8 }}>
                   {t("При обрыве связи во время замены файл может остаться записанным частично — полная новая версия сохранится рядом во временном файле")}
@@ -99,7 +100,7 @@ export function useConflict() {
               <span style={{ flex: 1 }} />
               <div className="btn-text" onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</div>
               <div className="btn-text" onClick={() => finish({ kind: "copy", name: pending.copy })}>
-                {t("Сохранить как")} {pending.copy}
+                {pending.exclusive ? t("Сохранить под другим именем") : t("Сохранить как")} {pending.copy}
               </div>
               {pending.canReplace && <div className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Заменить")}</div>}
             </div>

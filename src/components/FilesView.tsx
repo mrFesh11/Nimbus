@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
@@ -15,7 +15,13 @@ import { PathField } from "./PathField";
 import { localPaths, remotePaths, PathError, type PathOps } from "../paths";
 import { connKey } from "../pollState";
 import { BusyPaths } from "../busyPaths";
-import type { PaneMemory } from "../paneMemory";
+import type { PaneMemory, PaneView } from "../paneMemory";
+import { localSide, remoteSide, type Side } from "../fileSide";
+import { useFileOps } from "./fileOps";
+import { FileMenu, type MenuItem } from "./FileMenu";
+import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, stepSelect, type Selection } from "../selection";
+import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
+import { fileKey, isMacPlatform } from "../fileKeys";
 
 interface Props {
   server: ServerCfg;
@@ -24,6 +30,26 @@ interface Props {
   tabId?: string;
   busy?: BusyPaths;
 }
+
+type SideId = "L" | "R";
+
+interface MenuState {
+  x: number;
+  y: number;
+  kind: "row" | "blank" | "more";
+  names: string[];
+}
+
+function usePaneUi(init?: PaneView) {
+  const [sel, setSel] = useState<Selection>(EMPTY_SELECTION);
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState(init?.sort ?? DEFAULT_SORT);
+  const [showHidden, setShowHidden] = useState(init?.showHidden ?? true);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  return { sel, setSel, q, setQ, sort, setSort, showHidden, setShowHidden, menu, setMenu };
+}
+
+const UP_ENTRY = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
 
 export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Props) {
   const t = useT();
@@ -41,8 +67,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const onRemoteError = useCallback((e: unknown) => toast(`SFTP: ${e}`, true), [toast]);
   const local = useDirPane((p) => ipc.localList(p), onLocalError, "", (p) => remember({ local: p }));
   const remote = useDirPane((p) => ipc.sftpList(server, p), onRemoteError, "/", (p) => remember({ remote: p }));
-  const [localQ, setLocalQ] = useState("");
-  const [remoteQ, setRemoteQ] = useState("");
+  const ui = { L: usePaneUi(saved?.view?.local), R: usePaneUi(saved?.view?.remote) };
   const [busy, setBusy] = useState<string | null>(null);
   const [transfers, setTransfers] = useState(0);
   const [dragOver, setDragOver] = useState(false);
@@ -61,6 +86,12 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const dialogOpen = useRef(false);
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  const listEls = useRef<Record<SideId, HTMLDivElement | null>>({ L: null, R: null });
+  const rowEls = useRef<Record<SideId, Map<string, HTMLElement>>>({ L: new Map(), R: new Map() });
+  const reveal = useRef<{ side: SideId; name: string } | null>(null);
+  const sides = useMemo<Record<SideId, Side>>(() => ({ L: localSide(ci), R: remoteSide(server) }), [ci, server]);
+  const panes = { L: local, R: remote };
+  const mac = useMemo(() => isMacPlatform(), []);
 
   useEffect(() => {
     const un = getCurrentWebview().listen<[number, number, string]>("transfer-progress", (e) => {
@@ -111,6 +142,30 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     if (aliveRef.current) setBusyCount(registry.size);
   };
 
+  const changed = async (side: SideId, dir: string, name: string | null) => {
+    const pane = panes[side];
+    if (!aliveRef.current || pane.stateRef.current.path !== dir) return;
+    const ok = await pane.go(dir);
+    if (!aliveRef.current || !ok || pane.stateRef.current.path !== dir || !name) return;
+    const u = ui[side];
+    const why = hiddenReason(pane.stateRef.current.files, name, u.q, u.showHidden);
+    u.setSel({ names: [name], anchor: name });
+    if (why) toastRef.current(`${why === "filter" ? t("Фильтр скрывает") : t("Скрытые файлы не показаны:")} «${name}»`);
+    else reveal.current = { side, name };
+  };
+
+  const opsCommon = {
+    serverId: server.id,
+    registry,
+    toast,
+    alive: () => aliveRef.current,
+    pick,
+    confirmDirect,
+  };
+  const opsL = useFileOps({ ...opsCommon, side: sides.L, onChanged: (d, n) => void changed("L", d, n) });
+  const opsR = useFileOps({ ...opsCommon, side: sides.R, onChanged: (d, n) => void changed("R", d, n) });
+  const ops = { L: opsL, R: opsR };
+
   const canTransfer = (): boolean => {
     if (editRef.current.L || editRef.current.R) {
       toastRef.current(t("Завершите ввод адреса"), true);
@@ -122,8 +177,14 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     return ok;
   };
 
-  const uploadBlocked = (): boolean => editing || !!local.sel && registry.has("remote", server.id, remotePaths.join(remote.path, local.sel));
-  const downloadBlocked = (): boolean => editing || !!remote.sel && registry.has("local", server.id, localPaths.join(local.path, remote.sel));
+  const uploadBlocked = (): boolean => {
+    const name = selName("L");
+    return editing || !!name && registry.has("remote", server.id, remotePaths.join(remote.path, name));
+  };
+  const downloadBlocked = (): boolean => {
+    const name = selName("R");
+    return editing || !!name && registry.has("local", server.id, localPaths.join(local.path, name));
+  };
 
   const runWrite = <T,>(
     side: "L" | "R",
@@ -191,8 +252,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   }, []);
 
   const upload = async () => {
-    if (!local.sel) return;
-    const f = local.files.find((x) => x.name === local.sel);
+    const sel = selName("L");
+    if (!sel) return;
+    const f = local.files.find((x) => x.name === sel);
     if (!f || !canTransfer()) return;
     const dir = remote.path;
     const isDir = f.ftype === "dir";
@@ -219,8 +281,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   };
 
   const download = async () => {
-    if (!remote.sel) return;
-    const f = remote.files.find((x) => x.name === remote.sel);
+    const sel = selName("R");
+    if (!sel) return;
+    const f = remote.files.find((x) => x.name === sel);
     if (!f || !canTransfer()) return;
     const dir = local.path;
     const isDir = f.ftype === "dir";
@@ -248,26 +311,63 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
 
   dialogOpen.current = !!dialog;
 
-  const up = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
   const localAtRoot = !local.path || localPaths.isRoot(local.path);
   const remoteAtRoot = remotePaths.isRoot(remote.path);
+  const atRoot = { L: localAtRoot, R: remoteAtRoot };
   const localRows = useMemo(() => {
-    const q = localQ.trim().toLowerCase();
-    const list = q ? local.files.filter((f) => f.name.toLowerCase().includes(q)) : local.files;
-    return localAtRoot ? list : [up, ...list];
-  }, [local.files, localQ, localAtRoot]);
+    const list = visibleRows(local.files, ui.L.q, ui.L.showHidden, ui.L.sort);
+    return localAtRoot ? list : [UP_ENTRY, ...list];
+  }, [local.files, ui.L.q, ui.L.showHidden, ui.L.sort, localAtRoot]);
   const remoteRows = useMemo(() => {
-    const q = remoteQ.trim().toLowerCase();
-    const list = q ? remote.files.filter((f) => f.name.toLowerCase().includes(q)) : remote.files;
-    return remoteAtRoot ? list : [up, ...list];
-  }, [remote.files, remoteQ, remoteAtRoot]);
+    const list = visibleRows(remote.files, ui.R.q, ui.R.showHidden, ui.R.sort);
+    return remoteAtRoot ? list : [UP_ENTRY, ...list];
+  }, [remote.files, ui.R.q, ui.R.showHidden, ui.R.sort, remoteAtRoot]);
+  const rows = { L: localRows, R: remoteRows };
+  const namesOf = (side: SideId) => rows[side].map((f) => f.name);
+  const selNames = (side: SideId) => effective(ui[side].sel, namesOf(side));
+  const selName = (side: SideId): string | null => {
+    const n = selNames(side);
+    return n.length === 1 ? n[0] : null;
+  };
+
+  useEffect(() => {
+    if (!memory || !tabId) return;
+    memory.write(tabId, key, {
+      view: {
+        local: { sort: ui.L.sort, showHidden: ui.L.showHidden },
+        remote: { sort: ui.R.sort, showHidden: ui.R.showHidden },
+      },
+    });
+  }, [ui.L.sort, ui.L.showHidden, ui.R.sort, ui.R.showHidden]);
+
+  useEffect(() => {
+    ui.L.setSel(EMPTY_SELECTION);
+    ui.L.setMenu(null);
+    if (listEls.current.L) listEls.current.L.scrollTop = 0;
+  }, [local.path]);
+  useEffect(() => {
+    ui.R.setSel(EMPTY_SELECTION);
+    ui.R.setMenu(null);
+    if (listEls.current.R) listEls.current.R.scrollTop = 0;
+  }, [remote.path]);
+  useEffect(() => {
+    ui.L.setSel((s) => (s.names.length ? { ...s, names: s.names.filter((n) => local.files.some((f) => f.name === n)) } : s));
+  }, [local.files]);
+  useEffect(() => {
+    ui.R.setSel((s) => (s.names.length ? { ...s, names: s.names.filter((n) => remote.files.some((f) => f.name === n)) } : s));
+  }, [remote.files]);
+  useEffect(() => {
+    const r = reveal.current;
+    if (!r) return;
+    reveal.current = null;
+    rowEls.current[r.side].get(r.name)?.scrollIntoView?.({ block: "nearest" });
+  }, [ui.L.sel, ui.R.sel]);
 
   const goUp = async (side: "L" | "R", quiet = false): Promise<OpenResult> => {
     const pane = side === "L" ? local : remote;
     const ops = opsOf(side);
     if (!pane.path || ops.isRoot(pane.path)) return { kind: "ok" };
-    if (side === "L") setLocalQ("");
-    else setRemoteQ("");
+    ui[side].setQ("");
     const r = await pane.open(ops.parent(pane.path), !!pane.failed);
     if (r.kind === "error" && !quiet && !pane.failed) (side === "L" ? onLocalError : onRemoteError)(r.error);
     return r;
@@ -315,19 +415,6 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const openLocal = (f: FileEntry) => {
-    if (f.ftype !== "dir") return;
-    if (f.name === "..") return void goUp("L");
-    setLocalQ("");
-    void local.go(localPaths.join(local.path, f.name));
-  };
-  const openRemote = (f: FileEntry) => {
-    if (f.ftype !== "dir") return;
-    if (f.name === "..") return void goUp("R");
-    setRemoteQ("");
-    void remote.go(remotePaths.join(remote.path, f.name));
-  };
-
   const failure = (side: "L" | "R") => {
     const pane = side === "L" ? local : remote;
     if (!pane.failed) return null;
@@ -343,6 +430,268 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           <div className="btn-text" onClick={retry}>{t("Повторить")}</div>
           {!atRoot && <div className="btn-text" onClick={() => goUp(side)}>{t("На уровень вверх")}</div>}
         </div>
+      </div>
+    );
+  };
+
+  const entryOf = (side: SideId, name: string) => panes[side].files.find((f) => f.name === name);
+  const joinIn = (side: SideId, name: string) => sides[side].paths.join(panes[side].path, name);
+
+  const refresh = (side: SideId) => {
+    const pane = panes[side];
+    if (pane.path) void pane.go(pane.path);
+  };
+
+  const openEntry = async (side: SideId, f: FileEntry) => {
+    if (f.name === "..") return void goUp(side);
+    const pane = panes[side];
+    const dir = pane.path;
+    if (f.ftype === "dir") {
+      ui[side].setQ("");
+      void pane.go(sides[side].paths.join(dir, f.name));
+      return;
+    }
+    if (f.ftype === "link") {
+      ui[side].setQ("");
+      const r = await pane.open(sides[side].paths.join(dir, f.name));
+      if (r.kind === "error" && aliveRef.current) ops[side].edit(dir, f.name);
+      return;
+    }
+    ops[side].edit(dir, f.name);
+  };
+
+  const rowClick = (side: SideId, f: FileEntry, e?: ReactMouseEvent) => {
+    ui[side].setMenu(null);
+    const mods = { ctrl: !!(e?.ctrlKey || e?.metaKey), shift: !!e?.shiftKey };
+    ui[side].setSel((cur) => clickSelect(cur, namesOf(side), f.name, mods));
+  };
+
+  const rowContext = (side: SideId, f: FileEntry, e?: ReactMouseEvent) => {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    if (f.name === "..") return;
+    const next = contextSelect(ui[side].sel, f.name);
+    ui[side].setSel(next);
+    ui[side].setMenu({ x: e?.clientX ?? 0, y: e?.clientY ?? 0, kind: "row", names: effective(next, namesOf(side)) });
+  };
+
+  const blankContext = (side: SideId, e?: ReactMouseEvent) => {
+    e?.preventDefault?.();
+    ui[side].setMenu({ x: e?.clientX ?? 0, y: e?.clientY ?? 0, kind: "blank", names: [] });
+  };
+
+  const listKeys = (side: SideId, e: React.KeyboardEvent) => {
+    const act = fileKey(e);
+    if (!act) return;
+    const u = ui[side];
+    const names = namesOf(side);
+    const dir = panes[side].path;
+    const one = selName(side);
+    const entry = one ? entryOf(side, one) : undefined;
+    e.preventDefault();
+    if (act === "rename") {
+      if (entry) ops[side].rename(dir, entry);
+    } else if (act === "newFolder") {
+      if (panes[side].stateRef.current.ready) ops[side].newFolder(dir);
+    } else if (act === "open") {
+      if (entry) void openEntry(side, entry);
+    } else if (act === "selectAll") u.setSel((s) => selectAll(names, s));
+    else if (act === "clear") {
+      if (u.menu) u.setMenu(null);
+      else u.setSel(EMPTY_SELECTION);
+    } else {
+      const next = stepSelect(u.sel, names, act === "prev" || act === "extendPrev" ? -1 : 1, act === "extendPrev" || act === "extendNext");
+      u.setSel(next);
+      const last = next.names[next.names.length - 1];
+      if (last) reveal.current = { side, name: last };
+    }
+  };
+
+  const buildMenu = (side: SideId): { title?: string; items: MenuItem[] } | null => {
+    const u = ui[side];
+    const m = u.menu;
+    if (!m) return null;
+    const pane = panes[side];
+    const dir = pane.path;
+    const ready = pane.ready && !pane.failed;
+    const mod = mac ? "⌘" : "Ctrl+";
+    const base: MenuItem[] = [
+      { id: "folder", icon: "+", label: t("Новая папка"), hint: mac ? "⌘⇧N" : "Ctrl+Shift+N", disabled: !ready, onSelect: () => ops[side].newFolder(dir) },
+      { id: "file", icon: "+", label: t("Новый пустой файл"), disabled: !ready, onSelect: () => ops[side].newFile(dir) },
+    ];
+    const hidden: MenuItem = { id: "hidden", label: t("Показать скрытые файлы"), checked: u.showHidden, onSelect: () => u.setShowHidden(!u.showHidden) };
+    const reload: MenuItem = { id: "refresh", icon: "⟳", label: t("Обновить"), disabled: !dir, onSelect: () => refresh(side) };
+    if (m.kind === "blank") return { items: [...base, { id: "paste", label: t("Вставить"), hint: mod + "V", disabled: true, onSelect: () => {} }, reload, hidden] };
+    if (m.kind === "more") {
+      const sorts: [SortKey, string][] = [["name", "Сортировать по имени"], ["size", "Сортировать по размеру"], ["mtime", "Сортировать по дате"]];
+      return {
+        items: [
+          ...base,
+          reload,
+          hidden,
+          ...sorts.map(([k, label], i): MenuItem => ({
+            id: "sort-" + k,
+            label: t(label),
+            checked: u.sort.key === k,
+            divider: i === 0,
+            onSelect: () => u.setSort(toggleSort(u.sort, k)),
+          })),
+          { id: "clear", label: t("Снять выделение"), divider: true, disabled: selNames(side).length === 0, onSelect: () => u.setSel(EMPTY_SELECTION) },
+        ],
+      };
+    }
+    const entries = m.names.map((n) => entryOf(side, n)).filter((f): f is FileEntry => !!f);
+    const one = entries.length === 1 ? entries[0] : null;
+    const items: MenuItem[] = [
+      { id: "open", icon: "↗", label: t("Открыть"), hint: "Enter", disabled: !one, onSelect: () => one && void openEntry(side, one) },
+      { id: "edit", icon: "✎", label: t("Просмотреть / редактировать"), disabled: !one || one.ftype === "dir", onSelect: () => one && ops[side].edit(dir, one.name) },
+      { id: "rename", icon: "✎", label: t("Переименовать"), hint: "F2", disabled: !one, onSelect: () => one && ops[side].rename(dir, one) },
+      { id: "copy", label: t("Копировать"), hint: mod + "C", disabled: true, divider: true, onSelect: () => {} },
+      { id: "cut", label: t("Вырезать"), hint: mod + "X", disabled: true, onSelect: () => {} },
+      { id: "paste", label: t("Вставить в папку"), hint: mod + "V", disabled: true, onSelect: () => {} },
+      {
+        id: "send",
+        icon: side === "L" ? "→" : "←",
+        label: side === "L" ? t("Передать на сервер") : t("Передать на ПК"),
+        disabled: !one || (side === "L" ? uploadBlocked() : downloadBlocked()),
+        onSelect: () => void (side === "L" ? upload() : download()),
+      },
+      {
+        id: "path",
+        icon: "⧉",
+        label: t("Копировать полный путь"),
+        disabled: entries.length === 0,
+        onSelect: () => {
+          const text = entries.map((f) => joinIn(side, f.name)).join("\n");
+          navigator.clipboard?.writeText(text).catch(() => {});
+          toast(t("Путь скопирован"));
+        },
+      },
+      { id: "props", icon: "ⓘ", label: t("Свойства"), disabled: !one, onSelect: () => one && ops[side].props(dir, one.name) },
+      { id: "delete", icon: "✕", label: t("Удалить"), hint: mac ? "⌘⌫" : "Del", danger: true, disabled: true, divider: true, onSelect: () => {} },
+    ];
+    return { title: one ? one.name : `${entries.length} ${t("объектов")}`, items };
+  };
+
+  const renderPane = (side: SideId) => {
+    const isL = side === "L";
+    const pane = panes[side];
+    const u = ui[side];
+    const root = atRoot[side];
+    const picked = new Set(selNames(side));
+    const count = picked.size;
+    const one = selName(side);
+    const oneEntry = one ? entryOf(side, one) : undefined;
+    const ready = pane.ready && !pane.failed;
+    const cols = isL ? "1fr 70px 110px" : "1fr 70px 100px 110px";
+    const arrow = (k: SortKey) => (u.sort.key === k ? (u.sort.dir === 1 ? " ↑" : " ↓") : "");
+    const menu = buildMenu(side);
+    const btn = (title: string, glyph: string, onClick: () => void, off = false) => (
+      <div
+        role="button"
+        tabIndex={0}
+        className={"nav-btn" + (off ? " disabled" : "")}
+        title={title}
+        aria-label={title}
+        aria-disabled={off}
+        onKeyDown={(e) => e.key === "Enter" && !off && onClick()}
+        onClick={() => !off && onClick()}
+      >
+        {glyph}
+      </div>
+    );
+    return (
+      <div className="pane" onMouseDown={() => (activeSide.current = side)} onFocus={() => (activeSide.current = side)}>
+        <div className="pane-head">
+          <div className="sec-label" style={{ marginBottom: 5 }}>
+            {isL ? t("Локально") : <>{t("Удалённо")} · {server.name}</>}
+          </div>
+          <div className="pane-addr">
+            <div role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && void goUp(side)} className={"nav-btn" + (root ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={root} onClick={() => goUp(side)}>↑</div>
+            {fieldOf(side)}
+            {btn(t("Обновить"), "⟳", () => refresh(side), !pane.path)}
+            {btn(t("Новая папка"), "+", () => ops[side].newFolder(pane.path), !ready)}
+            <div
+              role="button"
+              tabIndex={0}
+              className="nav-btn"
+              title={t("Ещё")}
+              aria-label={t("Ещё")}
+              onClick={(e) => u.setMenu({ x: e?.clientX ?? 0, y: e?.clientY ?? 0, kind: "more", names: [] })}
+            >
+              ⋯
+            </div>
+          </div>
+          <div className="pane-filter">
+            <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
+            <input
+              placeholder={t("Фильтр…")}
+              value={u.q}
+              onChange={(e) => u.setQ(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && u.setQ("")}
+            />
+          </div>
+          {count > 0 && (
+            <div className="pane-sel">
+              <span><b>{count}</b> {t("выбрано")}</span>
+              <span style={{ flex: 1 }} />
+              {oneEntry && <span className="link" onClick={() => ops[side].rename(pane.path, oneEntry)}>{t("Переименовать")}</span>}
+              {oneEntry && <span className="link" onClick={() => ops[side].props(pane.path, oneEntry.name)}>{t("Свойства")}</span>}
+              <span className="link" onClick={() => u.setSel(EMPTY_SELECTION)}>{t("Снять")}</span>
+            </div>
+          )}
+        </div>
+        {!pane.failed && (
+          <div className="pane-cols" style={{ gridTemplateColumns: cols }}>
+            <span className="pane-th" onClick={() => u.setSort(toggleSort(u.sort, "name"))}>{t("Имя")}{arrow("name")}</span>
+            <span className="pane-th" style={{ textAlign: "right" }} onClick={() => u.setSort(toggleSort(u.sort, "size"))}>{t("Размер")}{arrow("size")}</span>
+            {!isL && <span>{t("Права")}</span>}
+            <span className="pane-th" style={{ textAlign: "right" }} onClick={() => u.setSort(toggleSort(u.sort, "mtime"))}>{t("Изменён")}{arrow("mtime")}</span>
+          </div>
+        )}
+        <div
+          className="pane-list"
+          ref={(el) => {
+            listEls.current[side] = el;
+          }}
+          tabIndex={0}
+          role="listbox"
+          aria-multiselectable="true"
+          onKeyDown={(e) => listKeys(side, e)}
+          onClick={(e) => e && e.target === e.currentTarget && u.setSel(EMPTY_SELECTION)}
+          onContextMenu={(e) => blankContext(side, e)}
+        >
+          {failure(side)}
+          {!pane.failed && rows[side].map((f) => (
+            <div
+              key={f.name}
+              role="option"
+              aria-selected={picked.has(f.name)}
+              ref={(el) => {
+                const m = rowEls.current[side];
+                if (el) m.set(f.name, el);
+                else m.delete(f.name);
+              }}
+              className={"frow" + (picked.has(f.name) ? " selected" : "")}
+              style={{ gridTemplateColumns: cols }}
+              onClick={(e) => rowClick(side, f, e)}
+              onDoubleClick={() => void openEntry(side, f)}
+              onContextMenu={(e) => rowContext(side, f, e)}
+            >
+              <span className="fname" style={{ color: f.ftype === "dir" ? "#a3cdb4" : "var(--body)" }}>
+                <span style={f.ftype === "dir" ? { width: 11, height: 9, borderRadius: 2, background: "var(--accent)", opacity: 0.85, flex: "none" } : { width: 10, height: 12, borderRadius: 2, border: "1px solid #4a4f58", flex: "none" }} />
+                <span>{f.ftype === "dir" && f.name !== ".." ? f.name + "/" : f.name}</span>
+              </span>
+              <span className="fmeta" style={{ textAlign: "right" }}>{f.ftype === "dir" ? "—" : fmtBytes(f.size)}</span>
+              {!isL && <span className="fmeta">{f.perms}</span>}
+              <span className="fmeta" style={{ textAlign: "right" }}>{fmtMtime(f.mtime)}</span>
+            </div>
+          ))}
+          {ready && rows[side].every((f) => f.name === "..") && (
+            <div className="pane-empty">{u.q.trim() ? t("Ничего не найдено") : t("Папка пуста")}</div>
+          )}
+        </div>
+        {menu && <FileMenu x={u.menu!.x} y={u.menu!.y} title={menu.title} items={menu.items} onClose={() => u.setMenu(null)} />}
       </div>
     );
   };
@@ -372,93 +721,12 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       </div>
 
       <div className="files-panes">
-        <div className="pane" onMouseDown={() => (activeSide.current = "L")} onFocus={() => (activeSide.current = "L")}>
-          <div className="pane-head">
-            <div className="sec-label" style={{ marginBottom: 5 }}>{t("Локально")}</div>
-            <div className="pane-addr">
-              <div role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && void goUp("L")} className={"nav-btn" + (localAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={localAtRoot} onClick={() => goUp("L")}>↑</div>
-              {fieldOf("L")}
-            </div>
-            <div className="pane-filter">
-              <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
-              <input
-                placeholder={t("Фильтр…")}
-                value={localQ}
-                onChange={(e) => setLocalQ(e.target.value)}
-                onKeyDown={(e) => e.key === "Escape" && setLocalQ("")}
-              />
-            </div>
-          </div>
-          <div style={{ flex: 1, overflowY: "auto", padding: "4px 6px" }}>
-            {failure("L")}
-            {!local.failed && localRows.map((f) => (
-              <div
-                key={f.name}
-                className={"frow" + (local.sel === f.name ? " selected" : "")}
-                style={{ gridTemplateColumns: "1fr 70px" }}
-                onClick={() => local.select(f.name === ".." ? null : f.name)}
-                onDoubleClick={() => openLocal(f)}
-              >
-                <span className="fname" style={{ color: f.ftype === "dir" ? "#a3cdb4" : "var(--body)" }}>
-                  <span style={f.ftype === "dir" ? { width: 11, height: 9, borderRadius: 2, background: "var(--accent)", opacity: 0.85, flex: "none" } : { width: 10, height: 12, borderRadius: 2, border: "1px solid #4a4f58", flex: "none" }} />
-                  <span>{f.ftype === "dir" && f.name !== ".." ? f.name + "/" : f.name}</span>
-                </span>
-                <span className="fmeta" style={{ textAlign: "right" }}>{f.ftype === "dir" ? "—" : fmtBytes(f.size)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="pane" onMouseDown={() => (activeSide.current = "R")} onFocus={() => (activeSide.current = "R")}>
-          <div className="pane-head">
-            <div className="sec-label" style={{ marginBottom: 5 }}>{t("Удалённо")} · {server.name}</div>
-            <div className="pane-addr">
-              <div role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && void goUp("R")} className={"nav-btn" + (remoteAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={remoteAtRoot} onClick={() => goUp("R")}>↑</div>
-              {fieldOf("R")}
-            </div>
-            <div className="pane-filter">
-              <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
-              <input
-                placeholder={t("Фильтр…")}
-                value={remoteQ}
-                onChange={(e) => setRemoteQ(e.target.value)}
-                onKeyDown={(e) => e.key === "Escape" && setRemoteQ("")}
-              />
-            </div>
-          </div>
-          <div style={{ flex: 1, overflowY: "auto", padding: "4px 6px" }}>
-            {failure("R")}
-            {!remote.failed && (
-            <>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 70px 100px 110px", gap: 8, padding: "3px 8px 5px", fontSize: 9.5, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--dimmer)" }}>
-              <span>{t("Имя")}</span>
-              <span style={{ textAlign: "right" }}>{t("Размер")}</span>
-              <span>{t("Права")}</span>
-              <span style={{ textAlign: "right" }}>{t("Изменён")}</span>
-            </div>
-            {remoteRows.map((f) => (
-              <div
-                key={f.name}
-                className={"frow" + (remote.sel === f.name ? " selected" : "")}
-                style={{ gridTemplateColumns: "1fr 70px 100px 110px" }}
-                onClick={() => remote.select(f.name === ".." ? null : f.name)}
-                onDoubleClick={() => openRemote(f)}
-              >
-                <span className="fname" style={{ color: f.ftype === "dir" ? "#a3cdb4" : "var(--body)" }}>
-                  <span style={f.ftype === "dir" ? { width: 11, height: 9, borderRadius: 2, background: "var(--accent)", opacity: 0.85, flex: "none" } : { width: 10, height: 12, borderRadius: 2, border: "1px solid #4a4f58", flex: "none" }} />
-                  <span>{f.ftype === "dir" && f.name !== ".." ? f.name + "/" : f.name}</span>
-                </span>
-                <span className="fmeta" style={{ textAlign: "right" }}>{f.ftype === "dir" ? "—" : fmtBytes(f.size)}</span>
-                <span className="fmeta">{f.perms}</span>
-                <span className="fmeta" style={{ textAlign: "right" }}>{fmtMtime(f.mtime)}</span>
-              </div>
-            ))}
-            </>
-            )}
-          </div>
-        </div>
+        {renderPane("L")}
+        {renderPane("R")}
       </div>
 
+      {opsL.dialogs}
+      {opsR.dialogs}
       {dialog}
       <div className={"dropzone" + (dragOver ? " over" : "")}>
         <span style={{ fontSize: 15 }}>↥</span>

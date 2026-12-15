@@ -3,6 +3,8 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
+import { remoteSide } from "../fileSide";
+import { useFileOps } from "./fileOps";
 import { useConflict } from "./Conflict";
 import { errCode, writeLoop } from "./transfer";
 import { localCaseInsensitive, splitDest } from "../fileNames";
@@ -74,7 +76,7 @@ type SortKey = "name" | "size" | "perms" | "owner" | "mtime";
 type ExState = "loading" | "ready" | "denied" | "error";
 
 interface Modal {
-  kind: "rename" | "chmod" | "delete" | "move" | "mkdir";
+  kind: "chmod" | "delete" | "move";
   files: FileEntry[];
   value: string;
 }
@@ -114,7 +116,6 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
   const [deepResults, setDeepResults] = useState<{ type: string; size: number; path: string }[] | null>(null);
   const [deepPartial, setDeepPartial] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [editor, setEditor] = useState<{ name: string; path: string; content: string; original: string; loading: boolean; saving: boolean } | null>(null);
   const [vScroll, setVScroll] = useState(0);
   const [vHeight, setVHeight] = useState(600);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -142,6 +143,29 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
   const [openReq, setOpenReq] = useState(0);
   const histRef = useRef({ hist, histIdx });
   histRef.current = { hist, histIdx };
+  const side = useMemo(() => remoteSide(server), [server]);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const hiddenRef = useRef(showHidden);
+  hiddenRef.current = showHidden;
+  const ops = useFileOps({
+    side,
+    serverId: server.id,
+    registry,
+    toast,
+    alive: () => aliveRef.current,
+    pick,
+    confirmDirect,
+    onChanged: (dir, name) => {
+      if (!aliveRef.current || pathRef.current !== dir) return;
+      void load(dir);
+      if (!name) return;
+      setSelected({ [name]: true });
+      const q = queryRef.current.trim().toLowerCase();
+      if (!hiddenRef.current && name.startsWith(".")) toast(`${t("Скрытые файлы не показаны:")} «${name}»`);
+      else if (q && !name.toLowerCase().includes(q)) toast(`${t("Фильтр скрывает")} «${name}»`);
+    },
+  });
 
   useEffect(() => {
     const el = scrollBodyRef.current;
@@ -151,41 +175,6 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
     setVHeight(el.clientHeight);
     return () => ro.disconnect();
   }, [state, view]);
-
-  const openEditor = async (f: FileEntry) => {
-    setMenu(null);
-    const full = joinPath(path, f.name);
-    setEditor({ name: f.name, path: full, content: "", original: "", loading: true, saving: false });
-    try {
-      const text = await ipc.sftpReadText(server, full);
-      setEditor({ name: f.name, path: full, content: text, original: text, loading: false, saving: false });
-    } catch (e) {
-      setEditor(null);
-      toast(`${t("Ошибка:")} ${e}`, true);
-    }
-  };
-
-  const saveEditor = async () => {
-    if (!editor || editor.saving) return;
-    setEditor({ ...editor, saving: true });
-    try {
-      let info;
-      try {
-        info = await ipc.sftpWriteText(server, editor.path, editor.content);
-      } catch (e) {
-        if (errCode(e) !== "NEED_DIRECT" || !(await confirmDirect())) throw e;
-        info = await ipc.sftpWriteText(server, editor.path, editor.content, true);
-      }
-      toast(`${t("Сохранено")}${writeSuffix(info, t)}`);
-      const warn = writeWarning(info, t);
-      if (warn) toast(warn);
-      setEditor(null);
-      void load(pathRef.current);
-    } catch (e) {
-      setEditor((ed) => (ed ? { ...ed, saving: false } : ed));
-      toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
-    }
-  };
 
   const load = useCallback(
     async (p: string) => {
@@ -471,11 +460,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
     if (!modal) return;
     setBusy(true);
     try {
-      if (modal.kind === "rename") {
-        const f = modal.files[0];
-        await ipc.sftpRename(server, joinPath(path, f.name), joinPath(path, modal.value.trim()));
-        toast(t("Переименовано"));
-      } else if (modal.kind === "chmod") {
+      if (modal.kind === "chmod") {
         const mode = parseInt(modal.value.trim(), 8);
         if (isNaN(mode)) throw new Error(t("некорректный режим"));
         for (const f of modal.files) await ipc.sftpChmod(server, joinPath(path, f.name), mode);
@@ -485,25 +470,24 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
           await ipc.sftpDelete(server, joinPath(path, f.name), f.ftype === "dir");
         toast(`${t("Удалено:")} ${modal.files.length}`);
       } else if (modal.kind === "move") {
-        const dest = modal.value.trim().replace(/\/+$/, "") || "/";
-        for (const f of modal.files)
-          await ipc.sftpRename(server, joinPath(path, f.name), joinPath(dest, f.name));
-        toast(`${t("Перемещено в")} ${dest}`);
-      } else if (modal.kind === "mkdir") {
-        await ipc.sftpMkdir(server, joinPath(path, modal.value.trim()));
-        toast(t("Директория создана"));
+        const dest = remotePaths.resolve(path, modal.value);
+        const files = modal.files;
+        setModal(null);
+        await ops.moveInto(path, files, dest);
+        setSelected({});
+        return;
       }
       setModal(null);
       setSelected({});
       void load(path);
     } catch (e) {
-      toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
+      toast(`${t("Ошибка:")} ${e instanceof PathError ? t(e.message) : errText(e, t)}`, true);
     } finally {
       setBusy(false);
     }
   };
 
-  blockedRef.current = !!(editor || modal || menu);
+  blockedRef.current = !!(ops.open || modal || menu);
 
   const crumbs = path === "/" ? [""] : path.split("/");
   const arw = (k: SortKey) => (sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : "");
@@ -661,7 +645,8 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
               <span className="tool-dot" />
               <span>{t("Скрытые")}</span>
             </div>
-            <div className="tool-toggle" title={t("Новая папка")} onClick={() => setModal({ kind: "mkdir", files: [], value: "" })}>+ 🗀</div>
+            <div className="tool-toggle" title={t("Новая папка")} onClick={() => ops.newFolder(path)}>+ 🗀</div>
+            <div className="tool-toggle" title={t("Новый пустой файл")} onClick={() => ops.newFile(path)}>+ 📄</div>
             <div
               className={"tool-toggle" + (previewOpen ? " on" : "")}
               style={{ padding: "6px 9px" }}
@@ -899,11 +884,11 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
                 </div>
                 <div style={{ flex: "none", padding: "12px 14px", borderTop: "1px solid var(--border2)", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   {preview.ftype === "file" && (
-                    <div className="btn-primary" onClick={() => void openEditor(preview)}>✎ {t("Редактировать")}</div>
+                    <div className="btn-primary" onClick={() => ops.edit(path, preview.name)}>✎ {t("Редактировать")}</div>
                   )}
                   <div className="btn-ghost" onClick={() => void download([preview])}>{t("↓ Скачать")}</div>
                   <div className="btn-ghost" onClick={() => setModal({ kind: "chmod", files: [preview], value: preview.perms.slice(1).replace(/[^rwx-]/g, "") ? octalOf(preview.perms) : "644" })}>chmod</div>
-                  <div className="btn-ghost" onClick={() => setModal({ kind: "rename", files: [preview], value: preview.name })}>{t("Переименовать")}</div>
+                  <div className="btn-ghost" onClick={() => ops.rename(path, preview)}>{t("Переименовать")}</div>
                   <div className="btn-danger" onClick={() => setModal({ kind: "delete", files: [preview], value: "" })}>{t("Удалить")}</div>
                 </div>
               </>
@@ -963,15 +948,19 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
               <span>{t("Скачать")}</span>
             </div>
             {menu.f.ftype === "file" && (
-              <div className="ctx-item" onClick={() => void openEditor(menu.f)}>
+              <div className="ctx-item" onClick={() => { setMenu(null); ops.edit(path, menu.f.name); }}>
                 <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>✎</span>
                 <span>{t("Редактировать")}</span>
               </div>
             )}
-            <div className="ctx-item" onClick={() => { setModal({ kind: "rename", files: [menu.f], value: menu.f.name }); setMenu(null); }}>
+            <div className="ctx-item" onClick={() => { ops.rename(path, menu.f); setMenu(null); }}>
               <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>✎</span>
               <span>{t("Переименовать")}</span>
               <span className="ctx-hint">F2</span>
+            </div>
+            <div className="ctx-item" onClick={() => { ops.props(path, menu.f.name); setMenu(null); }}>
+              <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>ⓘ</span>
+              <span>{t("Свойства")}</span>
             </div>
             <div className="ctx-item" onClick={() => { setModal({ kind: "chmod", files: selFiles.length > 1 ? selFiles : [menu.f], value: octalOf(menu.f.perms) }); setMenu(null); }}>
               <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>⚙</span>
@@ -1001,63 +990,13 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
         </>
       )}
 
-      {editor && (
-        <div className="overlay" onClick={() => !editor.saving && setEditor(null)}>
-          <div
-            className="modal"
-            style={{ width: "min(900px, 88vw)", height: "82vh", display: "flex", flexDirection: "column" }}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-                e.preventDefault();
-                void saveEditor();
-              }
-            }}
-          >
-            <div className="modal-head">
-              <span className="mono" style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {editor.path}
-                {editor.content !== editor.original && <span style={{ color: "var(--yellow)" }}> ●</span>}
-              </span>
-              <span className="modal-x" onClick={() => !editor.saving && setEditor(null)}>×</span>
-            </div>
-            {editor.loading ? (
-              <div className="ex-state" style={{ flex: 1 }}>
-                <span className="spin" style={{ width: 16, height: 16 }} />
-                <span style={{ color: "var(--muted)" }}>{t("загрузка файла…")}</span>
-              </div>
-            ) : (
-              <textarea
-                className="mono editor-area"
-                autoFocus
-                spellCheck={false}
-                value={editor.content}
-                onChange={(e) => setEditor({ ...editor, content: e.target.value })}
-              />
-            )}
-            <div className="modal-foot">
-              <span style={{ flex: 1 }} />
-              <div className="btn-text" onClick={() => !editor.saving && setEditor(null)}>{t("Отмена")}</div>
-              <div
-                className={"btn-accent" + (editor.saving || editor.loading || editor.content === editor.original ? " disabled" : "")}
-                onClick={() => void saveEditor()}
-              >
-                {editor.saving ? "…" : t("Сохранить (Ctrl+S)")}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {modal && (
         <div className="overlay" onClick={() => !busy && setModal(null)}>
           <div className="modal" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              {modal.kind === "rename" && t("Переименовать")}
               {modal.kind === "chmod" && t("Права (chmod)")}
               {modal.kind === "delete" && t("Удалить")}
               {modal.kind === "move" && t("Переместить")}
-              {modal.kind === "mkdir" && t("Новая директория")}
               <span className="modal-x" onClick={() => setModal(null)}>×</span>
             </div>
             <div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1069,10 +1008,8 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
               ) : (
                 <div>
                   <div className="field-label">
-                    {modal.kind === "rename" && t("Новое имя")}
                     {modal.kind === "chmod" && `Режим (октально) для ${modal.files.length} объект(ов)`}
                     {modal.kind === "move" && t("Целевая директория")}
-                    {modal.kind === "mkdir" && t("Имя директории")}
                   </div>
                   <input
                     className="mono"
@@ -1101,6 +1038,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
         </div>
       )}
       {dialog}
+      {ops.dialogs}
     </div>
   );
 }
