@@ -52,6 +52,7 @@ export interface TransferOpts {
 }
 
 let seq = 0;
+let runSeq = 0;
 
 export function unitsOf(entries: readonly { name: string; ftype: FileEntry["ftype"] }[], dir: string, join: (d: string, n: string) => string): TransferUnit[] {
   return entries
@@ -63,15 +64,21 @@ export function useTransfer(opts: TransferOpts) {
   const t = useT();
   const o = useRef(opts);
   o.current = opts;
-  const [job, setJob] = useState<Job | null>(null);
-  const opRef = useRef<string | null>(null);
+  const [jobs, setJobs] = useState<Map<number, Job>>(new Map());
+  const ops = useRef(new Map<string, number>());
   const totals = useRef(new Map<string, number>());
 
   useEffect(() => {
     const un = getCurrentWebview().listen<FsProgress>("fs-progress", (e) => {
-      if (e.payload.opId !== opRef.current) return;
+      const rid = ops.current.get(e.payload.opId);
+      if (rid === undefined) return;
       totals.current.set(e.payload.opId, e.payload.total);
-      if (o.current.alive()) setJob((j) => (j ? { ...j, prog: { done: e.payload.done, total: e.payload.total } } : j));
+      if (o.current.alive()) {
+        setJobs((m) => {
+          const j = m.get(rid);
+          return j ? new Map(m).set(rid, { ...j, prog: { done: e.payload.done, total: e.payload.total } }) : m;
+        });
+      }
     });
     return () => {
       void un.then((u) => u());
@@ -84,8 +91,9 @@ export function useTransfer(opts: TransferOpts) {
     const srcKind = toRemote ? "local" : "remote";
     const dstKind = toRemote ? "remote" : "local";
     const say = (m: string, err = false) => o.current.toast(o.current.alive() ? m : `${b.server.name}: ${m}`, err);
+    const rid = ++runSeq;
     const live = (j: Job) => {
-      if (o.current.alive()) setJob(j);
+      if (o.current.alive()) setJobs((m) => new Map(j.phase === "running" && !m.has(rid) ? [...m].filter(([, x]) => x.phase === "running") : m).set(rid, j));
     };
     const verb = toRemote ? t("Загружено:") : t("Скачано:");
     const total = b.units.length;
@@ -104,7 +112,7 @@ export function useTransfer(opts: TransferOpts) {
         continue;
       }
       const opId = u.isDir ? `tx-${Date.now().toString(36)}-${++seq}` : null;
-      opRef.current = opId;
+      if (opId) ops.current.set(opId, rid);
       live({ ...base, current: u.name });
       try {
         const done = await writeLoop<WriteInfo | DirResult>({
@@ -134,7 +142,7 @@ export function useTransfer(opts: TransferOpts) {
         const where = toRemote ? "" : ` → ${b.dstDir}`;
         if (u.isDir) {
           const r = done.value as DirResult;
-          if (!dirClean(r, opId ? totals.current.get(opId) : undefined)) clean = false;
+          if (!dirClean(r, totals.current.get(opId!))) clean = false;
           if (total === 1) say(`${verb} ${done.plan.name} (${dirSummary(r, t)})${where}`);
           if (r.skipped?.length) say(`${t("Пропущено")}: ${r.skipped.join(", ")}`, true);
         } else {
@@ -151,8 +159,10 @@ export function useTransfer(opts: TransferOpts) {
         break;
       } finally {
         reg.release(srcKind, b.server.id, u.srcPath);
-        if (opId) totals.current.delete(opId);
-        opRef.current = null;
+        if (opId) {
+          totals.current.delete(opId);
+          ops.current.delete(opId);
+        }
       }
     }
     if (total > 1) say(`${verb} ${ok} ${t("из")} ${total}`, ok < total);
@@ -161,5 +171,8 @@ export function useTransfer(opts: TransferOpts) {
     return { total, ok, clean: complete };
   };
 
-  return { job, run };
+  const all = [...jobs.values()];
+  const running = all.filter((j) => j.phase === "running");
+  const job = running[running.length - 1] ?? all[all.length - 1] ?? null;
+  return { job, active: running.length, run };
 }

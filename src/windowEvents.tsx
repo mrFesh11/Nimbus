@@ -5,12 +5,26 @@ import { guarded } from "./navGuard";
 
 const swallow = () => {};
 
+let notice: ((text: string) => void) | null = null;
+
+export function setCloseNotice(fn: ((text: string) => void) | null): void {
+  notice = fn;
+}
+
+export const BUSY_NOTICE = "Идёт сохранение — нажмите «Выход» ещё раз, чтобы выйти без сохранения";
+
 export function handleWindowEvent(id: unknown, kind: "close" | "quit"): void {
   const num = typeof id === "number" ? id : null;
   if (num !== null) void ipc.closeAck(num).catch(swallow);
   guarded(
     () => void (kind === "quit" ? ipc.quitApp() : ipc.hideWindow()).catch(swallow),
-    { rank: kind === "quit" ? 1 : 0, cancelled: () => void ipc.closeDone().catch(swallow) }
+    {
+      rank: kind === "quit" ? 1 : 0,
+      cancelled: (busy) => {
+        if (busy) notice?.(BUSY_NOTICE);
+        else void ipc.closeDone().catch(swallow);
+      },
+    }
   );
 }
 

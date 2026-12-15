@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { guarded } from "./navGuard";
+import { setCloseNotice } from "./windowEvents";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
@@ -99,6 +100,10 @@ function AppInner() {
   const [secretPrompt, setSecretPrompt] = useState<(SecretReq & { serverId: string }) | null>(null);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<(HostKeyReq & { serverId: string }) | null>(null);
   const { toasts, toast } = useToasts();
+  useEffect(() => {
+    setCloseNotice((text) => toast(t(text), true));
+    return () => setCloseNotice(null);
+  }, [toast, t]);
   const errToastAt = useRef<Record<string, number>>({});
   const toastThrottled = useCallback((text: string) => {
     const now = Date.now();

@@ -485,15 +485,30 @@ impl DirResult {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LocalKind {
+    Dir,
+    File,
+    Link,
+}
+
+fn local_kind(p: &Path) -> LocalKind {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => LocalKind::Link,
+        Ok(m) if m.is_dir() => LocalKind::Dir,
+        _ => LocalKind::File,
+    }
+}
+
 fn count_local_files(dir: &Path) -> usize {
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() {
-                n += count_local_files(&p);
-            } else {
-                n += 1;
+            match local_kind(&p) {
+                LocalKind::Dir => n += count_local_files(&p),
+                LocalKind::File => n += 1,
+                LocalKind::Link => {}
             }
         }
     }
@@ -553,10 +568,14 @@ fn upload_dir_rec(
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), name);
-        if entry.path().is_dir() {
-            upload_dir_rec(app, op, fs, &entry.path(), &child_remote, total, agg, o)?;
+        let path = entry.path();
+        let kind = local_kind(&path);
+        if kind == LocalKind::Link {
+            agg.warnings.push(format!("{}: символическая ссылка пропущена", path.display()));
+        } else if kind == LocalKind::Dir {
+            upload_dir_rec(app, op, fs, &path, &child_remote, total, agg, o)?;
         } else {
-            let mut src = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
+            let mut src = std::fs::File::open(&path).map_err(|e| e.to_string())?;
             let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src, o).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
             emit_progress(app, op, agg.count, total, &name);
@@ -1306,4 +1325,51 @@ fn main() {
             tauri::RunEvent::Reopen { .. } => show_main(app),
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("nimbus-main-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn count_counts_files_in_nested_folders() {
+        let d = scratch("count");
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        std::fs::write(d.join("x"), b"1").unwrap();
+        std::fs::write(d.join("a/y"), b"2").unwrap();
+        std::fs::write(d.join("a/b/z"), b"3").unwrap();
+        assert_eq!(count_local_files(&d), 3);
+        assert_eq!(local_kind(&d.join("a")), LocalKind::Dir);
+        assert_eq!(local_kind(&d.join("x")), LocalKind::File);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn count_and_kind_do_not_follow_symlinks() {
+        let d = scratch("links");
+        let outside = scratch("outside");
+        std::fs::write(outside.join("big"), b"1").unwrap();
+        std::fs::write(outside.join("big2"), b"1").unwrap();
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::fs::write(d.join("real/f"), b"1").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("to-dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("big"), d.join("to-file")).unwrap();
+        std::os::unix::fs::symlink(&d, d.join("real/loop")).unwrap();
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("dangling")).unwrap();
+        assert_eq!(local_kind(&d.join("to-dir")), LocalKind::Link);
+        assert_eq!(local_kind(&d.join("to-file")), LocalKind::Link);
+        assert_eq!(local_kind(&d.join("dangling")), LocalKind::Link);
+        assert_eq!(local_kind(&d.join("real/loop")), LocalKind::Link);
+        assert_eq!(count_local_files(&d), 1);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
 }

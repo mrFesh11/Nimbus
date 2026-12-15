@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { errText, writeSuffix, writeWarning } from "../execNote";
 import { errCode } from "./transfer";
-import { clearNavGuard, setNavGuard } from "../navGuard";
+import { clearNavGuard, setNavGuard, type GuardAnswer } from "../navGuard";
 import { detectEol, hasMixedEol, toDisk, toDisplay, type Eol } from "../textEol";
 import type { FsInfo, TextRead } from "../types";
 import type { Side } from "../fileSide";
@@ -52,6 +52,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     setAskState(a);
   };
   const leaveRef = useRef<((go: boolean) => void) | null>(null);
+  const leaveP = useRef<Promise<boolean> | null>(null);
   const [mixed, setMixed] = useState(false);
   const mixedOk = useRef(false);
   const alive = useRef(true);
@@ -161,17 +162,23 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     }
   };
 
-  const askLeave = (resolve: (go: boolean) => void) => {
-    const settle = (go: boolean) => {
-      if (leaveRef.current !== settle) return;
-      leaveRef.current = null;
-      resolve(go);
-    };
-    leaveRef.current = settle;
-    setAsk({ kind: "leave", resolve: settle });
+  const askLeave = (): Promise<boolean> => {
+    if (leaveP.current) return leaveP.current;
+    const p = new Promise<boolean>((resolve) => {
+      const settle = (go: boolean) => {
+        if (leaveRef.current !== settle) return;
+        leaveRef.current = null;
+        leaveP.current = null;
+        resolve(go);
+      };
+      leaveRef.current = settle;
+      setAsk({ kind: "leave", resolve: settle });
+    });
+    leaveP.current = p;
+    return p;
   };
 
-  const guard = () => (askRef.current || savingRef.current ? Promise.resolve(false) : new Promise<boolean>((resolve) => askLeave(resolve)));
+  const guard = (): Promise<GuardAnswer> => (askRef.current || savingRef.current ? Promise.resolve("busy") : askLeave());
 
   useEffect(() => {
     if (!dirty) return;
@@ -180,8 +187,8 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
   }, [dirty]);
 
   const requestClose = () => {
-    if (savingRef.current || ask) return;
-    if (dirty) askLeave((go) => go && onClose());
+    if (savingRef.current || askRef.current) return;
+    if (dirty) void askLeave().then((go) => go && onClose());
     else onClose();
   };
 

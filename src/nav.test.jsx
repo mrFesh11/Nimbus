@@ -354,3 +354,45 @@ it("the update installation asks about unsaved text first", async () => {
   await step(() => btnText("Не сохранять").props.onClick());
   expect(install).toHaveBeenCalledTimes(1);
 });
+
+it("quit while the editor is saving is not a cancel: the exit state stays, a notice is shown, and the editor is not closed", async () => {
+  await start();
+  let release;
+  ipc.localWriteText = vi.fn(() => new Promise((r) => (release = () => r({ direct: false, warning: null }))));
+  await dirtyEditor();
+  await step(() => btnText("Сохранить (Ctrl+S)").props.onClick());
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+  await step(() => drag.on["app-quit"]({ payload: 11 }));
+  expect(ipc.closeAck).toHaveBeenCalledWith(11);
+  expect(ipc.closeDone).not.toHaveBeenCalled();
+  expect(ipc.quitApp).not.toHaveBeenCalled();
+  expect(textAll()).toContain("Идёт сохранение — нажмите «Выход» ещё раз, чтобы выйти без сохранения");
+  await step(() => drag.on["app-quit"]({ payload: 12 }));
+  expect(ipc.closeDone).not.toHaveBeenCalled();
+  await step(() => release());
+});
+
+it("quit while another editor question is open is busy and nothing reports a cancel", async () => {
+  await start();
+  await dirtyEditor();
+  await step(() => ui.root.findByProps({ className: "modal-x" }).props.onClick());
+  expect(textAll()).toContain("Есть несохранённые изменения");
+  await step(() => drag.on["app-quit"]({ payload: 13 }));
+  expect(ipc.closeDone).not.toHaveBeenCalled();
+  expect(textAll()).toContain("Идёт сохранение");
+  await step(() => btnText("Отмена").props.onClick());
+  expect(ipc.closeDone).not.toHaveBeenCalled();
+});
+
+it("closing the editor twice in the same tick opens one question and closes once", async () => {
+  await start();
+  await dirtyEditor();
+  const x = ui.root.findByProps({ className: "modal-x" });
+  await step(() => {
+    x.props.onClick();
+    x.props.onClick();
+  });
+  expect(ui.root.findAll((n) => n.props.role === "alertdialog" && n.type === "div")).toHaveLength(1);
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(ui.root.findAllByType("textarea")).toHaveLength(0);
+});

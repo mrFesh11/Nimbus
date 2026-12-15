@@ -27,6 +27,8 @@ type State =
   | { phase: "running"; ctx: Ctx; opId: string; permanent: boolean; stopping: boolean }
   | { phase: "report"; ctx: Ctx; report: RemoveReport | null; error: string | null; permanent: boolean };
 
+export type RequestResult = "opened" | "busy" | "failed";
+
 export interface DeleteNow {
   dir: string;
   ready: boolean;
@@ -79,13 +81,18 @@ export function useDeleteFlow(opts: DeleteOpts) {
     if (o.current.alive()) o.current.refresh(dir, null);
   };
 
-  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }, sources: string | null = null): Promise<void> => {
+  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }, sources: string | null = null): Promise<RequestResult> => {
     const c = o.current;
-    if (stateRef.current || requesting.current || targets.length === 0) return;
+    if (stateRef.current || requesting.current) return "busy";
+    if (targets.length === 0) return "failed";
+    const fail = (m: string): RequestResult => {
+      c.toast(m, true);
+      return "failed";
+    };
     const n = c.now();
-    if (expect && (n.dir !== expect.dir || n.connKey !== expect.connKey)) return void c.toast(t("Список устарел: папка обновлена, повторите действие"), true);
-    if (n.editing) return void c.toast(t("Завершите ввод адреса"), true);
-    if (!n.ready) return void c.toast(t("Дождитесь загрузки списка"), true);
+    if (expect && (n.dir !== expect.dir || n.connKey !== expect.connKey)) return fail(t("Список устарел: папка обновлена, повторите действие"));
+    if (n.editing) return fail(t("Завершите ввод адреса"));
+    if (!n.ready) return fail(t("Дождитесь загрузки списка"));
     const side = c.side;
     let infos: FsInfo[];
     requesting.current = true;
@@ -93,15 +100,18 @@ export function useDeleteFlow(opts: DeleteOpts) {
       infos = await side.inspect(n.dir, targets.map((x) => x.name));
     } catch (e) {
       if (o.current.alive()) o.current.toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
-      return;
+      return "failed";
     } finally {
       requesting.current = false;
     }
-    if (!o.current.alive()) return;
+    if (!o.current.alive()) return "failed";
     const n2 = o.current.now();
-    if (n2.dir !== n.dir || n2.connKey !== n.connKey || !n2.ready) return;
+    if (n2.dir !== n.dir || n2.connKey !== n.connKey || !n2.ready) return "failed";
     const v = checkInspect(targets, infos);
-    if (!v.ok) return stale(n.dir);
+    if (!v.ok) {
+      stale(n.dir);
+      return "failed";
+    }
     setProg(null);
     setState({
       phase: "confirm",
@@ -112,11 +122,12 @@ export function useDeleteFlow(opts: DeleteOpts) {
       list: false,
       sources,
     });
+    return "opened";
   };
 
-  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false, opts?: { sources?: string; expect?: { dir: string; connKey: string } }) =>
+  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false, opts?: { sources?: string; expect?: { dir: string; connKey: string } }): Promise<RequestResult> =>
     entries.some((e) => e.ftype === "other")
-      ? void o.current.toast(t("Этот тип объекта нельзя удалить из панели"), true)
+      ? (o.current.toast(t("Этот тип объекта нельзя удалить из панели"), true), Promise.resolve<RequestResult>("failed"))
       : requestTargets(toTargets(entries), [...order], permanent, opts?.expect, opts?.sources ?? null);
 
   const finish = (ctx: Ctx, permanent: boolean, report: RemoveReport | null, error: string | null) => {

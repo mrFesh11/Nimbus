@@ -11,14 +11,18 @@ export type DropTarget = "remote" | "local" | "none";
 
 const inside = (b: Box | null | undefined, x: number, y: number): boolean => !!b && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
 
+export function dropScale(dpr: number, platform: string): number {
+  return /win/i.test(platform) && !/darwin/i.test(platform) && dpr > 0 ? dpr : 1;
+}
+
 export function osDropTarget(
   pos: { x: number; y: number } | null | undefined,
-  dpr: number,
+  scale: number,
   boxes: { local?: Box | null; remote?: Box | null; zone?: Box | null }
 ): DropTarget {
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return "remote";
   if (!boxes.local && !boxes.remote && !boxes.zone) return "remote";
-  const k = dpr > 0 ? dpr : 1;
+  const k = scale > 0 ? scale : 1;
   const x = pos.x / k;
   const y = pos.y / k;
   if (inside(boxes.remote, x, y) || inside(boxes.zone, x, y)) return "remote";
@@ -40,5 +44,5 @@ export function fileClean(info: WriteInfo | undefined): boolean {
 export function dirClean(r: DirResult | undefined, expected: number | undefined): boolean {
   if (!r) return false;
   if (r.warnings?.length || r.skipped?.length) return false;
-  return expected === undefined || r.count === expected;
+  return r.count === (expected ?? 0);
 }

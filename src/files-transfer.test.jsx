@@ -352,3 +352,22 @@ it("the destination list is refreshed only while that folder is open", async () 
   expect(lists).not.toHaveBeenCalledWith(server, "/");
 });
 
+
+it("simultaneous folder transfers keep their own progress and the status line counts them", async () => {
+  const done = {};
+  ipc.sftpUploadDir = vi.fn((_s, _src, dst) => new Promise((r) => (done[dst] = r)));
+  await mount();
+  await dragTo(0, "proj", 600, 100);
+  await dragTo(0, "docs", 600, 100);
+  expect(ipc.sftpUploadDir).toHaveBeenCalledTimes(2);
+  const [idA, idB] = ipc.sftpUploadDir.mock.calls.map((c) => c[5]);
+  expect(idA).not.toBe(idB);
+  expect(status()).toBe("2 передач выполняется");
+  await step(() => hooks.events["fs-progress"]({ payload: { opId: idB, op: "transfer", done: 2, total: 5, name: "q" } }));
+  await step(() => done["/proj"](dirRes(3)));
+  expect(status()).toContain("docs");
+  expect(status()).toContain("2/5");
+  expect(status()).not.toContain("3/3");
+  await step(() => done["/docs"](dirRes(5)));
+  expect(status()).toContain("готово");
+});

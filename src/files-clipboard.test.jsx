@@ -122,7 +122,9 @@ beforeEach(async () => {
     localInspect: vi.fn(insp("L")),
     sftpInspect: vi.fn(async (_s, d, n) => insp("R")(d, n)),
     localTrash: vi.fn(async (d, items) => ((fsys.L[d] = fsys.L[d].filter((e) => !items.some((i) => i.name === e.name))), report(d, items))),
-    localRemove: vi.fn(async (d, items) => report(d, items)),
+    localRemove: vi.fn(async (d, items) => ((fsys.L[d] = fsys.L[d].filter((e) => !items.some((i) => i.name === e.name))), report(d, items))),
+    localCreateFile: vi.fn(async (d, n) => (await add("L", d, n), wr)),
+    sftpCreateFile: vi.fn(async (_s, d, n) => (await add("R", d, n), wr)),
     sftpRemove: vi.fn(async (_s, d, items) => ((fsys.R[d] = fsys.R[d].filter((e) => !items.some((i) => i.name === e.name))), report(d, items))),
     opCancel: vi.fn(async () => true),
   });
@@ -339,6 +341,25 @@ it.each([
   expect(ipc.localTrash).not.toHaveBeenCalled();
 });
 
+it("a folder copy with an unknown total keeps the sources and says so", async () => {
+  await mount();
+  await click(0, "proj");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(dlgText()).toBe("");
+  expect(ipc.localTrash).not.toHaveBeenCalled();
+  expect(toasts.some(([m]) => m.includes("Исходники оставлены"))).toBe(true);
+});
+
+it("an empty folder copy with no progress is clean", async () => {
+  ipc.sftpUploadDir = vi.fn(async () => dirRes(0));
+  await mount();
+  await click(0, "docs");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(dlgText()).toContain("Удалить исходники?");
+});
+
 it("a folder copy whose count differs from the progress total keeps the sources", async () => {
   ipc.sftpUploadDir = vi.fn(async () => {
     const id = ipc.sftpUploadDir.mock.calls[0][5];
@@ -352,7 +373,14 @@ it("a folder copy whose count differs from the progress total keeps the sources"
   expect(dlgText()).toBe("");
 });
 
+const withProgress = (total) => async () => {
+  const id = ipc.sftpUploadDir.mock.calls[0][5];
+  hooks.events["fs-progress"]({ payload: { opId: id, op: "transfer", done: total, total, name: "x" } });
+  return dirRes(total);
+};
+
 it("a clean folder copy offers the deletion", async () => {
+  ipc.sftpUploadDir = vi.fn(withProgress(3));
   await mount();
   await click(0, "proj");
   await cutKey(0);
@@ -393,4 +421,120 @@ it("a local buffer survives a tab switch and pastes to another server", async ()
   await mount(other);
   await pasteKey(1);
   expect(ipc.sftpUpload).toHaveBeenCalledWith(other, "/home/a.txt", "/a.txt", "create", false);
+});
+
+it("cut asks about deletion only after a probe that proves the folders differ, and the probe is removed", async () => {
+  await mount();
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(ipc.sftpCreateFile).toHaveBeenCalledTimes(1);
+  const name = ipc.sftpCreateFile.mock.calls[0][2];
+  expect(name).toMatch(/^\.nimbus-probe-[a-z0-9]+$/);
+  expect(ipc.sftpRemove).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpRemove.mock.calls[0][2]).toEqual([{ name, ftype: "file", recursive: false }]);
+  expect(fsys.R["/"].some((e) => e.name === name)).toBe(false);
+  expect(dlgText()).toContain("Удалить исходники?");
+});
+
+it("a probe from the server side to the computer is created locally and checked on the server", async () => {
+  await mount();
+  await click(1, "x.conf");
+  await cutKey(1);
+  await pasteKey(0);
+  expect(ipc.localCreateFile).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpCreateFile).not.toHaveBeenCalled();
+  expect(dlgText()).toContain("Удалить исходники?");
+});
+
+it("when the marker is visible in the source folder the sources are kept and the user is told", async () => {
+  ipc.sftpCreateFile = vi.fn(async (_s, d, n) => (fsys.L["/home"].push(entry(n)), fsys.R[d].push(entry(n)), wr));
+  await mount();
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(dlgText()).toBe("");
+  expect(ipc.localTrash).not.toHaveBeenCalled();
+  expect(toasts.some(([m, e]) => m.includes("одно и то же место") && e)).toBe(true);
+  expect(ipc.sftpRemove).toHaveBeenCalledTimes(1);
+  expect(ipc.localRemove).toHaveBeenCalledTimes(1);
+});
+
+it("a marker that cannot be created means no deletion offer", async () => {
+  ipc.sftpCreateFile = vi.fn(async () => Promise.reject("Permission denied"));
+  await mount();
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(dlgText()).toBe("");
+  expect(ipc.localTrash).not.toHaveBeenCalled();
+  expect(toasts.some(([m]) => m.includes("Не удалось проверить"))).toBe(true);
+});
+
+it("a loopback server host keeps the sources without a probe", async () => {
+  await mount({ ...server, host: "127.0.0.1" });
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(ipc.sftpCreateFile).not.toHaveBeenCalled();
+  expect(ipc.localCreateFile).not.toHaveBeenCalled();
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(1);
+  expect(dlgText()).toBe("");
+  expect(toasts.some(([m]) => m.includes("одно и то же место"))).toBe(true);
+});
+
+it("a plain copy never probes", async () => {
+  await mount();
+  await click(0, "a.txt");
+  await copyKey(0);
+  await pasteKey(1);
+  expect(ipc.sftpCreateFile).not.toHaveBeenCalled();
+  expect(ipc.localCreateFile).not.toHaveBeenCalled();
+});
+
+it("the buffer is cleared only once the deletion dialog is really open", async () => {
+  const { getClip } = await import("./fileClipboard");
+  await mount();
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(dlgText()).toContain("Удалить исходники?");
+  expect(getClip()).toBeNull();
+});
+
+it("a deletion dialog that is already open turns the sources step into a notice and keeps the buffer", async () => {
+  const { getClip } = await import("./fileClipboard");
+  await mount();
+  await click(0, "b.txt");
+  await keys(0, { key: "Delete", code: "Delete" });
+  expect(dlgText()).not.toBe("");
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  expect(ipc.sftpUpload).toHaveBeenCalledTimes(1);
+  expect(toasts.some(([m, e]) => m.includes("закройте окно удаления") && e)).toBe(true);
+  expect(getClip()).not.toBeNull();
+  expect(ipc.localTrash).not.toHaveBeenCalled();
+});
+
+it("two cut folder transfers at once judge each folder by its own total", async () => {
+  const done = {};
+  ipc.sftpUploadDir = vi.fn((_s, _src, dst) => new Promise((r) => (done[dst] = r)));
+  await mount();
+  await click(0, "proj");
+  await cutKey(0);
+  const first = pasteKey(1);
+  await first;
+  await click(0, "docs");
+  await cutKey(0);
+  await pasteKey(1);
+  const [idA, idB] = ipc.sftpUploadDir.mock.calls.map((c) => c[5]);
+  await step(() => hooks.events["fs-progress"]({ payload: { opId: idA, op: "transfer", done: 1, total: 1, name: "x" } }));
+  await step(() => hooks.events["fs-progress"]({ payload: { opId: idB, op: "transfer", done: 4, total: 4, name: "x" } }));
+  await step(() => done["/proj"](dirRes(1)));
+  expect(dlgText()).toContain("Удалить исходники?");
+  await step(() => btn("Отмена").props.onClick());
+  await step(() => done["/docs"](dirRes(3)));
+  expect(dlgText()).toBe("");
+  expect(toasts.some(([m]) => m.includes("Исходники оставлены"))).toBe(true);
 });

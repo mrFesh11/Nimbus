@@ -1,4 +1,5 @@
-export type NavGuard = () => Promise<boolean>;
+export type GuardAnswer = boolean | "busy";
+export type NavGuard = () => Promise<GuardAnswer>;
 
 let current: NavGuard | null = null;
 
@@ -13,12 +14,12 @@ export function clearNavGuard(g: NavGuard): void {
 interface Pending {
   rank: number;
   go: () => void;
-  cancels: (() => void)[];
+  cancels: ((busy: boolean) => void)[];
 }
 
 let pending: Pending | null = null;
 
-export function guarded(go: () => void, opts: { rank?: number; cancelled?: () => void } = {}): void {
+export function guarded(go: () => void, opts: { rank?: number; cancelled?: (busy: boolean) => void } = {}): void {
   const g = current;
   if (!g) return go();
   const rank = opts.rank ?? 0;
@@ -32,10 +33,10 @@ export function guarded(go: () => void, opts: { rank?: number; cancelled?: () =>
   }
   const p: Pending = { rank, go, cancels: opts.cancelled ? [opts.cancelled] : [] };
   pending = p;
-  const settle = (ok: boolean) => {
+  const settle = (answer: GuardAnswer) => {
     if (pending === p) pending = null;
-    if (ok) p.go();
-    else p.cancels.forEach((c) => c());
+    if (answer === true) p.go();
+    else p.cancels.forEach((c) => c(answer === "busy"));
   };
   void g().then(settle, () => settle(false));
 }

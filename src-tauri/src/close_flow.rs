@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-pub const ACK_WAIT: Duration = Duration::from_millis(1500);
+pub const ACK_WAIT: Duration = Duration::from_secs(5);
 pub const REPEAT_QUIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,6 +137,22 @@ mod tests {
         assert!(matches!(t.begin(Req::Quit, t0), Begin::Ask(_)));
         t.done();
         assert!(matches!(t.begin(Req::Quit, at(1_000, t0)), Begin::Ask(_)));
+    }
+
+    #[test]
+    fn the_ui_gets_five_seconds_to_acknowledge() {
+        assert_eq!(ACK_WAIT, Duration::from_secs(5));
+        assert!(ACK_WAIT < REPEAT_QUIT);
+    }
+
+    #[test]
+    fn a_busy_refusal_keeps_the_quit_window_so_a_repeat_forces_the_exit() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new();
+        let Begin::Ask(a) = t.begin(Req::Quit, t0) else { panic!() };
+        assert!(t.ack(a));
+        assert_eq!(t.expire(a), None);
+        assert_eq!(t.begin(Req::Quit, at(4_000, t0)), Begin::ForceExit);
     }
 
     #[test]

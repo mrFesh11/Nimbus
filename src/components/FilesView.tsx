@@ -23,8 +23,9 @@ import { FileMenu, type MenuItem } from "./FileMenu";
 import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, stepSelect, type Selection } from "../selection";
 import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
 import { fileKey, isMacPlatform } from "../fileKeys";
+import { folderRelation, isLoopbackHost } from "../sameFolder";
 import { clearClip, clipFrom, getClip, insideSelf, sameDir, setClip, usable } from "../fileClipboard";
-import { dragPast, osDropTarget, paneAt, type Box } from "../transferFlow";
+import { dragPast, dropScale, osDropTarget, paneAt, type Box } from "../transferFlow";
 
 interface Props {
   server: ServerCfg;
@@ -217,18 +218,28 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     if (units.length === 0) return;
     const srv = serverRef.current;
     const k = connKey(srv);
+    const loopback = cut && isLoopbackHost(srv.host);
     const outcome = await xfer.run({ server: srv, from, to, dstDir, units });
-    if (aliveRef.current && panes[to].stateRef.current.path === dstDir) void panes[to].go(dstDir);
+    const refreshDst = () => {
+      if (aliveRef.current && panes[to].stateRef.current.path === dstDir) void panes[to].go(dstDir);
+    };
+    refreshDst();
     if (!cut) return;
     const say = (m: string, err = false) => toastRef.current(aliveRef.current ? m : `${srv.name}: ${m}`, err);
     if (!outcome.clean) return say(t("Исходники оставлены: копирование завершено не полностью"), true);
     if (!aliveRef.current) return say(t("Исходники оставлены: вкладка была закрыта"));
+    const relation = loopback ? "same" : await folderRelation(sides[to], dstDir, sides[from], srcDir);
+    if (!loopback) refreshDst();
+    if (relation === "same") return say(t("Папка на сервере и на ПК — одно и то же место; исходники оставлены"), true);
+    if (relation === "unknown") return say(t("Не удалось проверить, что папки на сервере и на ПК разные; исходники оставлены"), true);
+    if (!aliveRef.current) return say(t("Исходники оставлены: вкладка была закрыта"));
     const names = units.map((u) => u.name);
     const found = names.map((n) => entryOf(from, n)).filter((f): f is FileEntry => !!f);
-    clearClip();
     if (found.length !== names.length || panes[from].stateRef.current.path !== srcDir) return say(t("Исходники оставлены: папка изменилась"), true);
     const target = to === "R" ? `${srv.name} · ${dstDir}` : dstDir;
-    void del[from].request(found, namesOf(from).filter((n) => n !== ".."), false, { sources: target, expect: { dir: srcDir, connKey: k } });
+    const asked = await del[from].request(found, namesOf(from).filter((n) => n !== ".."), false, { sources: target, expect: { dir: srcDir, connKey: k } });
+    if (asked === "opened") clearClip();
+    else if (asked === "busy") say(t("Копирование выполнено; исходники не удалены — закройте окно удаления и удалите их вручную"), true);
   };
 
   const sendSelected = (from: SideId, names: readonly string[] = sendNames(from)) => {
@@ -272,7 +283,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
 
   const osDrop = (p: { type: string; paths?: string[]; position?: { x: number; y: number } }) => {
     if (dragRef.current?.active) return;
-    const target = osDropTarget(p.position, window.devicePixelRatio || 1, { local: boxOf(paneEls.current.L), remote: boxOf(paneEls.current.R), zone: boxOf(zoneEl.current) });
+    const target = osDropTarget(p.position, dropScale(window.devicePixelRatio || 1, typeof navigator === "undefined" ? "" : `${navigator.platform ?? ""}`), { local: boxOf(paneEls.current.L), remote: boxOf(paneEls.current.R), zone: boxOf(zoneEl.current) });
     if (p.type === "enter" || p.type === "over") return setDragOver(target === "remote");
     setDragOver(false);
     if (p.type !== "drop" || !p.paths?.length || target === "none") return;
@@ -803,7 +814,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           {t("← На ПК")}
         </div>
         <span role="status" className="xfer-status" style={{ fontSize: 11, color: "var(--dim)", marginLeft: 8 }}>
-          {xfer.job
+          {xfer.active > 1
+            ? `${xfer.active} ${t("передач выполняется")}`
+            : xfer.job
             ? [
                 xfer.job.label,
                 xfer.job.from === "L" ? t("ПК → сервер") : t("сервер → ПК"),
