@@ -87,6 +87,29 @@ impl From<ssh2::Error> for Fail {
     }
 }
 
+pub struct TreeCtl<'a> {
+    pub cancel: &'a dyn Fn() -> bool,
+    pub tick: &'a dyn Fn(&str),
+    pub depth: usize,
+}
+
+#[derive(Default)]
+pub struct TreeOut {
+    pub removed: u64,
+    pub left: Vec<String>,
+    pub first: Option<(String, String)>,
+    pub cancelled: bool,
+}
+
+impl TreeOut {
+    fn fail(&mut self, path: &str, f: &Fail) {
+        self.left.push(path.to_string());
+        if self.first.is_none() {
+            self.first = Some((f.code().to_string(), format!("{path}: {}", f.msg())));
+        }
+    }
+}
+
 pub trait Tree {
     fn lstat(&self, p: &str) -> Result<Meta, Fail>;
     fn list(&self, p: &str) -> Result<Vec<String>, Fail>;
@@ -96,8 +119,8 @@ pub trait Tree {
     fn bulk(&self) -> bool {
         false
     }
-    fn remove_tree(&self, _p: &str) -> Result<(), Fail> {
-        Err(Fail::Other("unsupported".into()))
+    fn remove_tree(&self, _p: &str, _c: &TreeCtl) -> TreeOut {
+        TreeOut { first: Some(("FAILED".into(), "unsupported".into())), ..TreeOut::default() }
     }
     fn join(&self, dir: &str, name: &str) -> String {
         format!("{}/{}", dir.trim_end_matches('/'), name)
@@ -119,9 +142,9 @@ fn exists(t: &dyn Tree, p: &str) -> bool {
     !matches!(t.lstat(p), Err(Fail::Missing(_)))
 }
 
-const WIN_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-    "LPT7", "LPT8", "LPT9",
+const WIN_RESERVED: [&str; 32] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM\u{b9}",
+    "COM\u{b2}", "COM\u{b3}", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT\u{b9}", "LPT\u{b2}", "LPT\u{b3}",
 ];
 
 fn path_err(reason: &str) -> String {
@@ -323,35 +346,26 @@ impl Run<'_> {
         }
     }
 
-    fn bulk(&self, path: &str, depth: usize, w: &mut Walk) -> bool {
-        let mut n = 0usize;
-        let _ = scan(self.t, path, depth, &mut n);
-        match self.t.remove_tree(path) {
-            Ok(()) | Err(Fail::Missing(_)) => {
-                self.gone(w, n as u64, path);
-                true
+    fn bulk(&self, path: &str, depth: usize, w: &mut Walk) -> Result<bool, Stop> {
+        let cancel = || self.cancelled();
+        let tick = |name: &str| {
+            let d = self.done.get() + 1;
+            self.done.set(d);
+            if d % 20 == 0 {
+                (self.progress)(&Progress { done: d, total: self.total, name: name.to_string() });
             }
-            Err(f) => {
-                let mut left = Vec::new();
-                remaining(self.t, path, 0, &mut left);
-                self.gone(w, n.saturating_sub(left.len()) as u64, path);
-                if left.is_empty() {
-                    left.push(path.to_string());
-                }
-                if w.first.is_none() {
-                    w.first = Some((f.code().to_string(), format!("{path}: {}", f.msg())));
-                }
-                w.left.extend(left);
-                false
-            }
+        };
+        let out = self.t.remove_tree(path, &TreeCtl { cancel: &cancel, tick: &tick, depth });
+        w.removed += out.removed;
+        w.left.extend(out.left);
+        if w.first.is_none() {
+            w.first = out.first.clone();
         }
-    }
-
-    fn gone(&self, w: &mut Walk, n: u64, name: &str) {
-        w.removed += n;
-        let d = self.done.get() + n;
-        self.done.set(d);
-        (self.progress)(&Progress { done: d, total: self.total, name: name.to_string() });
+        (self.progress)(&Progress { done: self.done.get(), total: self.total, name: path.to_string() });
+        if out.cancelled {
+            return Err(Stop::Cancelled);
+        }
+        Ok(out.first.is_none())
     }
 
     fn entry(&self, path: &str, depth: usize, w: &mut Walk) -> Result<bool, Stop> {
@@ -387,7 +401,7 @@ impl Run<'_> {
             return Ok(false);
         }
         if self.t.bulk() {
-            return Ok(self.bulk(path, depth, w));
+            return self.bulk(path, depth, w);
         }
         let names = match self.t.list(path) {
             Ok(n) => n,
@@ -455,21 +469,6 @@ fn expected_ok(expect: &str, node: Node) -> bool {
         "link" => node == Node::Link,
         _ => node == Node::File || node == Node::Other,
     }
-}
-
-fn remaining(t: &dyn Tree, path: &str, depth: usize, out: &mut Vec<String>) {
-    if depth > MAX_DEPTH || out.len() > MAX_OBJECTS {
-        return;
-    }
-    let Ok(m) = t.lstat(path) else { return };
-    if m.node == Node::Dir {
-        if let Ok(names) = t.list(path) {
-            for n in names {
-                remaining(t, &t.join(path, &n), depth + 1, out);
-            }
-        }
-    }
-    out.push(path.to_string());
 }
 
 fn scan(t: &dyn Tree, path: &str, depth: usize, count: &mut usize) -> Result<(), String> {
@@ -996,10 +995,22 @@ fn rename_noreplace(from: &str, to: &str) -> Option<std::io::Result<()>> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn verbatim_path(p: &str) -> String {
+    let s = p.replace('/', "\\");
+    if s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\") {
+        s
+    } else if let Some(rest) = s.strip_prefix("\\\\") {
+        format!("\\\\?\\UNC\\{rest}")
+    } else {
+        format!("\\\\?\\{s}")
+    }
+}
+
 #[cfg(windows)]
 fn rename_noreplace(from: &str, to: &str) -> Option<std::io::Result<()>> {
     use std::os::windows::ffi::OsStrExt;
-    let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let wide = |s: &str| std::ffi::OsStr::new(&verbatim_path(s)).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (a, b) = (wide(from), wide(to));
     let ok = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(a.as_ptr(), b.as_ptr(), 0) };
     Some(if ok != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
@@ -1008,6 +1019,333 @@ fn rename_noreplace(from: &str, to: &str) -> Option<std::io::Result<()>> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn rename_noreplace(_: &str, _: &str) -> Option<std::io::Result<()>> {
     None
+}
+
+#[cfg(unix)]
+mod rmtree {
+    use super::*;
+    use std::ffi::{CStr, CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    struct Fd(libc::c_int);
+
+    impl Drop for Fd {
+        fn drop(&mut self) {
+            unsafe { libc::close(self.0) };
+        }
+    }
+
+    fn names(fd: libc::c_int) -> std::io::Result<Vec<CString>> {
+        let d = unsafe { libc::dup(fd) };
+        if d < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let dir = unsafe { libc::fdopendir(d) };
+        if dir.is_null() {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(d) };
+            return Err(e);
+        }
+        let mut out = Vec::new();
+        loop {
+            let ent = unsafe { libc::readdir(dir) };
+            if ent.is_null() {
+                break;
+            }
+            let n = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if n.to_bytes() != b"." && n.to_bytes() != b".." {
+                out.push(n.to_owned());
+            }
+        }
+        unsafe { libc::closedir(dir) };
+        Ok(out)
+    }
+
+    fn child(path: &Path, n: &CStr) -> PathBuf {
+        path.join(OsStr::from_bytes(n.to_bytes()))
+    }
+
+    fn text(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    struct W<'a, 'b> {
+        c: &'a TreeCtl<'b>,
+        out: TreeOut,
+    }
+
+    impl W<'_, '_> {
+        fn dir(&mut self, parent: libc::c_int, name: &CStr, path: &Path, depth: usize) -> bool {
+            let shown = text(path);
+            if depth > MAX_DEPTH {
+                self.out.fail(&shown, &Fail::Other(ERR_TOO_DEEP.into()));
+                return false;
+            }
+            let raw = unsafe { libc::openat(parent, name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+            if raw < 0 {
+                let e = std::io::Error::last_os_error();
+                match e.raw_os_error() {
+                    Some(libc::ENOENT) => return true,
+                    Some(libc::ELOOP) | Some(libc::ENOTDIR) => self.out.fail(&shown, &Fail::Other("CHANGED".into())),
+                    _ => self.out.fail(&shown, &Fail::from(e)),
+                }
+                return false;
+            }
+            let fd = Fd(raw);
+            let list = match names(fd.0) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.out.fail(&shown, &Fail::from(e));
+                    return false;
+                }
+            };
+            let mut clean = true;
+            for (i, n) in list.iter().enumerate() {
+                if (self.c.cancel)() {
+                    self.out.cancelled = true;
+                    self.out.left.extend(list[i..].iter().map(|r| text(&child(path, r))));
+                    self.out.left.push(shown);
+                    return false;
+                }
+                let cp = child(path, n);
+                let cs = text(&cp);
+                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstatat(fd.0, n.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ENOENT) {
+                        self.out.fail(&cs, &Fail::from(e));
+                        clean = false;
+                    }
+                    continue;
+                }
+                if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+                    if !self.dir(fd.0, n, &cp, depth + 1) {
+                        clean = false;
+                        if self.out.cancelled {
+                            self.out.left.extend(list[i + 1..].iter().map(|r| text(&child(path, r))));
+                            self.out.left.push(shown);
+                            return false;
+                        }
+                    }
+                } else if unsafe { libc::unlinkat(fd.0, n.as_ptr(), 0) } == 0 {
+                    self.out.removed += 1;
+                    (self.c.tick)(&cs);
+                } else {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ENOENT) {
+                        self.out.fail(&cs, &Fail::from(e));
+                        clean = false;
+                    }
+                }
+            }
+            if !clean {
+                self.out.left.push(shown);
+                return false;
+            }
+            if unsafe { libc::unlinkat(parent, name.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
+                self.out.removed += 1;
+                (self.c.tick)(&shown);
+                return true;
+            }
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+                return true;
+            }
+            self.out.fail(&shown, &Fail::from(e));
+            false
+        }
+    }
+
+    pub fn run(p: &str, c: &TreeCtl) -> TreeOut {
+        let mut w = W { c, out: TreeOut::default() };
+        let path = Path::new(p);
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            w.out.fail(p, &Fail::Other(ERR_PATH.into()));
+            return w.out;
+        };
+        let (Ok(pc), Ok(nc)) = (CString::new(parent.as_os_str().as_bytes()), CString::new(name.as_bytes())) else {
+            w.out.fail(p, &Fail::Other(ERR_PATH.into()));
+            return w.out;
+        };
+        let raw = unsafe { libc::open(pc.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if raw < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOENT) {
+                w.out.fail(p, &Fail::from(e));
+            }
+            return w.out;
+        }
+        let pfd = Fd(raw);
+        w.dir(pfd.0, &nc, path, c.depth);
+        w.out
+    }
+}
+
+#[cfg(not(unix))]
+mod rmtree {
+    use super::*;
+    use std::path::Path;
+
+    fn link_like(m: &std::fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            m.file_attributes() & 0x400 != 0
+        }
+        #[cfg(not(windows))]
+        {
+            m.file_type().is_symlink()
+        }
+    }
+
+    fn dir_like(m: &std::fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            m.file_attributes() & 0x10 != 0
+        }
+        #[cfg(not(windows))]
+        {
+            m.is_dir()
+        }
+    }
+
+    fn retry<T>(p: &Path, f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+        match f() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                if let Ok(m) = std::fs::symlink_metadata(p) {
+                    let mut perm = m.permissions();
+                    if perm.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perm.set_readonly(false);
+                        if std::fs::set_permissions(p, perm).is_ok() {
+                            return f();
+                        }
+                    }
+                }
+                Err(e)
+            }
+            r => r,
+        }
+    }
+
+    struct W<'a, 'b> {
+        c: &'a TreeCtl<'b>,
+        out: TreeOut,
+    }
+
+    impl W<'_, '_> {
+        fn remove_node(&mut self, path: &Path, m: &std::fs::Metadata) -> bool {
+            let shown = path.to_string_lossy().into_owned();
+            let r = if dir_like(m) { retry(path, || std::fs::remove_dir(path)) } else { retry(path, || std::fs::remove_file(path)) };
+            match r {
+                Ok(()) => {
+                    self.out.removed += 1;
+                    (self.c.tick)(&shown);
+                    true
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => {
+                    self.out.fail(&shown, &Fail::from(e));
+                    false
+                }
+            }
+        }
+
+        fn dir(&mut self, path: &Path, depth: usize) -> bool {
+            let shown = path.to_string_lossy().into_owned();
+            if depth > MAX_DEPTH {
+                self.out.fail(&shown, &Fail::Other(ERR_TOO_DEEP.into()));
+                return false;
+            }
+            match std::fs::symlink_metadata(path) {
+                Ok(m) if dir_like(&m) && !link_like(&m) => {}
+                Ok(m) if dir_like(&m) && link_like(&m) => return self.remove_node(path, &m),
+                Ok(_) => {
+                    self.out.fail(&shown, &Fail::Other("CHANGED".into()));
+                    return false;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+                Err(e) => {
+                    self.out.fail(&shown, &Fail::from(e));
+                    return false;
+                }
+            }
+            let mut list = Vec::new();
+            match std::fs::read_dir(path) {
+                Ok(rd) => {
+                    for e in rd {
+                        match e {
+                            Ok(e) => list.push(e.path()),
+                            Err(e) => {
+                                self.out.fail(&shown, &Fail::from(e));
+                                return false;
+                            }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+                Err(e) => {
+                    self.out.fail(&shown, &Fail::from(e));
+                    return false;
+                }
+            }
+            let mut clean = true;
+            for (i, cp) in list.iter().enumerate() {
+                if (self.c.cancel)() {
+                    self.out.cancelled = true;
+                    self.out.left.extend(list[i..].iter().map(|r| r.to_string_lossy().into_owned()));
+                    self.out.left.push(shown);
+                    return false;
+                }
+                let cs = cp.to_string_lossy().into_owned();
+                let m = match std::fs::symlink_metadata(cp) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        self.out.fail(&cs, &Fail::from(e));
+                        clean = false;
+                        continue;
+                    }
+                };
+                if dir_like(&m) && !link_like(&m) {
+                    if !self.dir(cp, depth + 1) {
+                        clean = false;
+                        if self.out.cancelled {
+                            self.out.left.extend(list[i + 1..].iter().map(|r| r.to_string_lossy().into_owned()));
+                            self.out.left.push(shown);
+                            return false;
+                        }
+                    }
+                } else if !self.remove_node(cp, &m) {
+                    clean = false;
+                }
+            }
+            if !clean {
+                self.out.left.push(shown);
+                return false;
+            }
+            match std::fs::symlink_metadata(path) {
+                Ok(m) if dir_like(&m) && !link_like(&m) => self.remove_node(path, &m),
+                Ok(_) => {
+                    self.out.fail(&shown, &Fail::Other("CHANGED".into()));
+                    false
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => {
+                    self.out.fail(&shown, &Fail::from(e));
+                    false
+                }
+            }
+        }
+    }
+
+    pub fn run(p: &str, c: &TreeCtl) -> TreeOut {
+        let mut w = W { c, out: TreeOut::default() };
+        w.dir(Path::new(p), c.depth);
+        w.out
+    }
 }
 
 impl Tree for LocalFs {
@@ -1054,8 +1392,8 @@ impl Tree for LocalFs {
         true
     }
 
-    fn remove_tree(&self, p: &str) -> Result<(), Fail> {
-        std::fs::remove_dir_all(p).map_err(Fail::from)
+    fn remove_tree(&self, p: &str, c: &TreeCtl) -> TreeOut {
+        rmtree::run(p, c)
     }
 
     fn join(&self, dir: &str, name: &str) -> String {
@@ -1217,10 +1555,14 @@ impl Ops for RemoteTree<'_> {
 pub fn read_text_local(path: &str) -> Result<String, String> {
     valid_path(true, path)?;
     let not_regular = || "Это не обычный файл — редактирование недоступно".to_string();
-    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
-        return Err(not_regular());
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK);
     }
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut f = o.open(path).map_err(|e| e.to_string())?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err(not_regular());
@@ -1612,7 +1954,9 @@ mod tests {
         std::fs::write(d.join("t/free.txt"), b"x").unwrap();
         std::fs::write(d.join("t/locked/stuck.txt"), b"x").unwrap();
         std::fs::set_permissions(d.join("t/locked"), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let denied_for_us = std::fs::remove_file(d.join("t/locked/probe")).err().map(|e| e.kind()) != Some(std::io::ErrorKind::NotFound);
+        let probe = d.join("t/locked/probe");
+        let denied_for_us = std::fs::write(&probe, b"").is_err();
+        std::fs::remove_file(&probe).ok();
         let items = [tgt("t", "dir")];
         let r = remove_all(&LocalFs, true, &s(&d), &items, &AtomicBool::new(false), &no_progress).unwrap();
         std::fs::set_permissions(d.join("t/locked"), std::fs::Permissions::from_mode(0o755)).ok();
@@ -1909,5 +2253,113 @@ mod tests {
         let r = remove_all(&LocalFs, true, &s(&d), &[tgt("t", "dir")], &AtomicBool::new(false), &no_progress).unwrap();
         assert_eq!((r.removed, r.items[0].removed), (5, 5));
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn windows_reserved_names_include_console_and_superscript_devices() {
+        for n in ["CONIN$", "conout$", "COM0", "lpt0", "COM\u{b9}", "COM\u{b2}.txt", "LPT\u{b3}", "nul.log", "com1.txt"] {
+            assert_eq!(valid_name_for(true, true, n).unwrap_err(), "PATH_INVALID\treserved", "{n}");
+        }
+        assert!(valid_name_for(true, true, "COM10").is_ok());
+        assert!(valid_name_for(true, false, "CONIN$").is_ok());
+    }
+
+    #[test]
+    fn verbatim_paths_follow_the_std_convention() {
+        assert_eq!(verbatim_path("C:\\Users\\me\\a.txt"), "\\\\?\\C:\\Users\\me\\a.txt");
+        assert_eq!(verbatim_path("C:/Users/me/a.txt"), "\\\\?\\C:\\Users\\me\\a.txt");
+        assert_eq!(verbatim_path("\\\\server\\share\\dir\\a.txt"), "\\\\?\\UNC\\server\\share\\dir\\a.txt");
+        assert_eq!(verbatim_path("\\\\?\\C:\\a"), "\\\\?\\C:\\a");
+        assert_eq!(verbatim_path("\\\\?\\UNC\\s\\h\\a"), "\\\\?\\UNC\\s\\h\\a");
+    }
+
+    #[test]
+    fn local_remove_is_cancelled_in_the_middle_of_the_tree() {
+        let d = tmp("rm-cancel");
+        for i in 0..5 {
+            std::fs::create_dir_all(d.join(format!("t/d{i}"))).unwrap();
+            for j in 0..30 {
+                std::fs::write(d.join(format!("t/d{i}/f{j}")), b"x").unwrap();
+            }
+        }
+        let flag = AtomicBool::new(false);
+        let stop = |p: &Progress| {
+            if p.done >= 20 {
+                flag.store(true, Ordering::SeqCst);
+            }
+        };
+        let r = remove_all(&LocalFs, true, &s(&d), &[tgt("t", "dir")], &flag, &stop).unwrap();
+        assert!(r.cancelled);
+        assert_eq!(r.items[0].status, Status::Partial);
+        assert_eq!(r.items[0].code.as_deref(), Some(ERR_CANCELLED));
+        assert!(r.items[0].removed >= 20 && r.items[0].removed < 155);
+        assert!(!r.items[0].left.is_empty());
+        assert!(d.join("t").is_dir());
+        let on_disk = walk_count(&d.join("t"));
+        assert!(on_disk > 0);
+        for l in &r.items[0].left {
+            assert!(Path::new(l).exists(), "{l}");
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    fn walk_count(p: &Path) -> usize {
+        std::fs::read_dir(p)
+            .map(|rd| rd.flatten().map(|e| 1 + if e.path().is_dir() { walk_count(&e.path()) } else { 0 }).sum())
+            .unwrap_or(0)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_remove_never_follows_a_directory_swapped_for_a_link() {
+        let d = tmp("rm-swap");
+        let outside = tmp("rm-swap-out");
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        std::fs::write(outside.join("sub/deep.txt"), b"deep").unwrap();
+        for i in 0..6 {
+            std::fs::create_dir_all(d.join(format!("t/d{i}"))).unwrap();
+            for j in 0..10 {
+                std::fs::write(d.join(format!("t/d{i}/f{j}")), b"x").unwrap();
+            }
+        }
+        let swapped = Cell::new(false);
+        let root = d.join("t");
+        let swap = |_: &Progress| {
+            if swapped.replace(true) {
+                return;
+            }
+            for e in std::fs::read_dir(&root).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() && std::fs::read_dir(&p).unwrap().count() == 10 {
+                    let moved = root.join(format!("moved-{}", p.file_name().unwrap().to_string_lossy()));
+                    std::fs::rename(&p, &moved).unwrap();
+                    std::os::unix::fs::symlink(&outside, &p).unwrap();
+                }
+            }
+        };
+        let r = remove_all(&LocalFs, true, &s(&d), &[tgt("t", "dir")], &AtomicBool::new(false), &swap).unwrap();
+        assert!(swapped.get());
+        assert_eq!(r.items[0].status, Status::Partial, "{:?}", r.items[0]);
+        assert!(!(0..6).any(|i| root.join(format!("d{i}")).exists()));
+        assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(std::fs::read(outside.join("sub/deep.txt")).unwrap(), b"deep");
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_tree_refuses_a_top_level_link_and_leaves_its_target() {
+        let d = tmp("rm-toplink");
+        let outside = tmp("rm-toplink-out");
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("l")).unwrap();
+        let out = LocalFs.remove_tree(&s(&d.join("l")), &TreeCtl { cancel: &|| false, tick: &|_| {}, depth: 0 });
+        assert!(out.first.is_some());
+        assert_eq!(out.removed, 0);
+        assert!(outside.join("keep.txt").exists());
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 }

@@ -687,6 +687,10 @@ impl crate::atomic::RemoteFs for SftpFs<'_> {
             Err(_) => crate::atomic::Kind::Missing,
         }
     }
+
+    fn is_link(&self, p: &Path) -> bool {
+        matches!(self.0.lstat(p), Ok(s) if s.file_type().is_symlink())
+    }
 }
 
 pub fn exec_checked(sess: &Session, cmd: &str, wait: Wait) -> Result<ExecOut, String> {

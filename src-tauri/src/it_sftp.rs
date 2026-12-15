@@ -398,6 +398,9 @@ impl atomic::RemoteFs for AppearOnRename<'_> {
     fn kind(&self, p: &Path) -> atomic::Kind {
         self.inner.kind(p)
     }
+    fn is_link(&self, p: &Path) -> bool {
+        self.inner.is_link(p)
+    }
 }
 
 #[test]
