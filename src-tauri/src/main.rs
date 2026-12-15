@@ -7,6 +7,7 @@ mod fsops;
 #[cfg(test)]
 mod it_sftp;
 mod ssh;
+mod trash;
 mod term;
 mod vault;
 
@@ -762,6 +763,22 @@ async fn local_remove(
 }
 
 #[tauri::command]
+async fn local_trash(
+    app: AppHandle,
+    dir: String,
+    items: Vec<fsops::Target>,
+    op_id: String,
+) -> Result<fsops::RemoveReport, String> {
+    fsops::check_targets(true, &dir, &items)?;
+    let (flag, guard) = fsops::begin(&op_id)?;
+    blocking(move || {
+        let _guard = guard;
+        trash::trash_all(&dir, &items, &flag, &progress_to(&app, &op_id, "trash"))
+    })
+    .await
+}
+
+#[tauri::command]
 fn op_cancel(op_id: String) -> bool {
     fsops::cancel(&op_id)
 }
@@ -1218,6 +1235,7 @@ fn main() {
             local_inspect,
             local_stat,
             local_remove,
+            local_trash,
             local_make_dir,
             local_create_file,
             local_move,

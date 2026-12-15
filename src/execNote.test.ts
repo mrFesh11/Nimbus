@@ -80,7 +80,9 @@ describe("review codes", () => {
     expect(errText("PATH_INVALID\tbackslash")).toContain("обратная косая черта");
     expect(errText("PATH_INVALID\treserved", en)).toBe("Invalid path or name: this is a reserved Windows name");
     expect(errText("PATH_INVALID")).toBe("Недопустимый путь или имя");
-    for (const c of ["SAME_FILE", "NAME_NOT_UTF8"]) {
+    expect(errText("TRASH_UNAVAILABLE\tdisk is removable")).toBe("Корзина недоступна: disk is removable");
+    expect(errText("TRASH_UNAVAILABLE\tdisk is removable", en)).toBe("Trash is unavailable: disk is removable");
+    for (const c of ["SAME_FILE", "NAME_NOT_UTF8", "TRASH_UNAVAILABLE"]) {
       expect(errText(c)).not.toBe(c);
       expect(errText(c, en)).not.toBe(errText(c));
     }

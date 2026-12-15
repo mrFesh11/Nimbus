@@ -66,11 +66,23 @@ jobs:
           npm run build
           cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Rust write tests (Windows)
+      - name: Rust tests (macOS)
+        if: matrix.platform == 'macos-latest'
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml fsops::
+          cargo test --manifest-path src-tauri/Cargo.toml trash::
+          cargo test --manifest-path src-tauri/Cargo.toml atomic::
+
+      - name: Rust tests (Windows)
         if: matrix.platform == 'windows-latest'
         run: |
           npm run build
           cargo test --manifest-path src-tauri/Cargo.toml atomic::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml fsops::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml trash::
 
       - name: Build & release
         if: github.ref == 'refs/heads/main'

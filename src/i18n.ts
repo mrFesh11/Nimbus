@@ -415,6 +415,7 @@ export const RU_EN: Record<string, string> = {
   "это зарезервированное имя Windows": "this is a reserved Windows name",
   "Источник и цель — один и тот же файл": "The source and the target are the same file",
   "Имя не в UTF-8: объект пропущен, ничего не удалено": "The name is not valid UTF-8: the object was skipped, nothing was deleted",
+  "Корзина недоступна": "Trash is unavailable",
   "Это не обычный файл — редактирование недоступно": "This is not a regular file - editing is unavailable",
   "Нельзя поместить папку внутрь самой себя": "A folder cannot be placed inside itself",
   "Перенос между разными дисками недоступен: скопируйте и удалите исходник": "Moving between different disks is unavailable: copy it and delete the original",

@@ -266,6 +266,7 @@ pub enum Status {
     Cancelled,
     Changed,
     Missing,
+    Unavailable,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -462,7 +463,7 @@ impl Run<'_> {
     }
 }
 
-fn expected_ok(expect: &str, node: Node) -> bool {
+pub fn expected_ok(expect: &str, node: Node) -> bool {
     match expect {
         "nondir" => node != Node::Dir,
         "dir" => node == Node::Dir,

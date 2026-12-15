@@ -74,6 +74,8 @@ export const ipc = {
     invoke<RemoveReport>("sftp_remove", { cfg, dir, items, opId }),
   localRemove: (dir: string, items: RemoveTarget[], opId: string) =>
     invoke<RemoveReport>("local_remove", { dir, items, opId }),
+  localTrash: (dir: string, items: RemoveTarget[], opId: string) =>
+    invoke<RemoveReport>("local_trash", { dir, items, opId }),
   opCancel: (opId: string) => invoke<boolean>("op_cancel", { opId }),
   sftpMakeDir: (cfg: ServerCfg, dir: string, name: string) => invoke<void>("sftp_make_dir", { cfg, dir, name }),
   sftpCreateFile: (cfg: ServerCfg, dir: string, name: string) => invoke<WriteInfo>("sftp_create_file", { cfg, dir, name }),

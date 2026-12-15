@@ -226,7 +226,7 @@ export interface RemoveTarget {
   ftype: "dir" | "file" | "link";
 }
 
-export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing";
+export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing" | "unavailable";
 
 export interface RemoveItem {
   name: string;
@@ -247,7 +247,7 @@ export interface RemoveReport {
 
 export interface FsProgress {
   opId: string;
-  op: "remove" | "copy" | "transfer";
+  op: "remove" | "trash" | "copy" | "transfer";
   done: number;
   total: number;
   name: string;
