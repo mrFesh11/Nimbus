@@ -44,6 +44,10 @@ describe("clean results", () => {
     expect(dirClean({ count: 3, direct: 0, warnings: [] }, undefined)).toBe(false);
     expect(dirClean({ count: 0, direct: 0, warnings: [] }, undefined)).toBe(true);
     expect(dirClean({ count: 2, direct: 0, warnings: [] }, 3)).toBe(false);
+    expect(dirClean({ count: 3, direct: 0, warnings: [], total: 3 }, undefined)).toBe(true);
+    expect(dirClean({ count: 0, direct: 0, warnings: [], total: 0 }, undefined)).toBe(true);
+    expect(dirClean({ count: 2, direct: 0, warnings: [], total: 3 }, 2)).toBe(false);
+    expect(dirClean({ count: 3, direct: 0, warnings: [], total: 3 }, 5)).toBe(true);
     expect(dirClean({ count: 3, direct: 0, warnings: ["t"] }, 3)).toBe(false);
     expect(dirClean({ count: 3, direct: 0, warnings: [], skipped: ["l"] }, 3)).toBe(false);
   });

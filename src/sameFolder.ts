@@ -16,19 +16,24 @@ const drop = async (side: Side, dir: string, name: string): Promise<void> => {
 };
 
 export async function folderRelation(dst: Side, dstDir: string, src: Side, srcDir: string, name: string = probeName()): Promise<FolderRelation> {
+  const dstLocal = dst.kind === "local";
+  const local = dstLocal ? dst : src;
+  const localDir = dstLocal ? dstDir : srcDir;
+  const remote = dstLocal ? src : dst;
+  const remoteDir = dstLocal ? srcDir : dstDir;
   try {
-    await dst.createFile(dstDir, name);
+    await local.createFile(localDir, name);
   } catch {
     return "unknown";
   }
   let rel: FolderRelation;
   try {
-    const seen = (await src.list(srcDir)).some((e) => e.name === name);
+    const seen = (await remote.list(remoteDir)).some((e) => e.name === name);
     rel = seen ? "same" : "different";
   } catch {
     rel = "unknown";
   }
-  await drop(dst, dstDir, name);
-  if (rel !== "different") await drop(src, srcDir, name);
+  await drop(local, localDir, name);
+  if (rel !== "different") await drop(remote, remoteDir, name);
   return rel;
 }

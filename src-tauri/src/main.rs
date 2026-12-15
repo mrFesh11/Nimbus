@@ -318,19 +318,29 @@ async fn sftp_list(
     blocking(move || ssh::with_session(&controls, &cfg, Retry::Safe, |sess| list_remote(&owners, sess, &ssh::pool_key(&cfg), &path))).await
 }
 
+fn p_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn list_remote(owners: &OwnersMap, sess: &ssh2::Session, key: &str, path: &str) -> Result<Vec<FileEntry>, String> {
     let names = ssh::owners_for(owners, sess, key);
     let sftp = sess.sftp().map_err(|e| e.to_string())?;
     let list = sftp.readdir(Path::new(path)).map_err(|e| e.to_string())?;
+    let now = atomic::now_secs();
     Ok(list
         .into_iter()
         .map(|(p, st)| {
-            stat_entry(
-                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                &st,
-                &names,
-            )
+            let e = stat_entry(p_name(&p), &st, &names);
+            (p, e)
         })
+        .filter(|(p, e)| {
+            let stale = atomic::is_stale_probe(&e.name, &e.ftype, e.mtime, now);
+            if stale {
+                let _ = sftp.unlink(p);
+            }
+            !stale
+        })
+        .map(|(_, e)| e)
         .collect())
 }
 
@@ -464,6 +474,8 @@ struct DirResult {
     direct: usize,
     warnings: Vec<String>,
     skipped: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<usize>,
 }
 
 impl DirResult {
@@ -646,7 +658,7 @@ async fn sftp_upload_dir(
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_local_files(Path::new(&local));
-            let mut agg = DirResult::default();
+            let mut agg = DirResult { total: Some(total), ..DirResult::default() };
             let fs = ssh::SftpFs(&sftp);
             upload_dir_rec(&app, op_id.as_deref(), &fs, Path::new(&local), &remote, total, &mut agg, atomic::Opts { mode, allow_direct })?;
             Ok(agg)
@@ -671,7 +683,7 @@ async fn sftp_download_dir(
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_remote_files(&sftp, &remote);
-            let mut agg = DirResult::default();
+            let mut agg = DirResult { total: Some(total), ..DirResult::default() };
             download_dir_rec(&app, op_id.as_deref(), &sftp, &remote, Path::new(&local), total, &mut agg, atomic::Opts { mode, allow_direct })?;
             Ok(agg)
         })
@@ -1032,16 +1044,20 @@ fn local_list(path: String) -> Result<Vec<FileEntry>, String> {
         };
         #[cfg(not(unix))]
         let (perms, owner) = (String::from("—"), String::new());
+        let ftype: String = if is_link {
+            "link".into()
+        } else if md.is_dir() {
+            "dir".into()
+        } else if md.is_file() {
+            "file".into()
+        } else {
+            "other".into()
+        };
+        if atomic::is_stale_probe(&name, &ftype, mtime, atomic::now_secs()) && std::fs::remove_file(entry.path()).is_ok() {
+            continue;
+        }
         out.push(FileEntry {
-            ftype: if is_link {
-                "link".into()
-            } else if md.is_dir() {
-                "dir".into()
-            } else if md.is_file() {
-                "file".into()
-            } else {
-                "other".into()
-            },
+            ftype,
             size: md.len(),
             perms,
             owner,
@@ -1336,6 +1352,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_list_sweeps_only_stale_probe_files() {
+        let d = scratch("sweep");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        let mk = |n: &str, aged: bool| {
+            let f = std::fs::File::create(d.join(n)).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+        };
+        mk(".nimbus-probe-old", true);
+        mk(".nimbus-probe-new", false);
+        mk("keep-old.txt", true);
+        std::os::unix::fs::symlink("keep-old.txt", d.join(".nimbus-probe-lnk")).unwrap();
+        std::fs::create_dir(d.join(".nimbus-probe-dir")).unwrap();
+        std::fs::File::open(d.join(".nimbus-probe-dir")).unwrap().set_modified(old).unwrap();
+        let listed: Vec<String> = local_list(d.to_string_lossy().into_owned()).unwrap().into_iter().map(|e| e.name).collect();
+        assert!(!listed.contains(&".nimbus-probe-old".to_string()));
+        for n in [".nimbus-probe-new", "keep-old.txt", ".nimbus-probe-lnk", ".nimbus-probe-dir"] {
+            assert!(listed.contains(&n.to_string()), "{n} missing");
+            assert!(d.join(n).symlink_metadata().is_ok(), "{n} deleted");
+        }
+        assert!(!d.join(".nimbus-probe-old").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn dir_result_reports_total_only_when_known() {
+        let none = serde_json::to_value(DirResult::default()).unwrap();
+        assert!(none.get("total").is_none());
+        let some = serde_json::to_value(DirResult { total: Some(0), ..DirResult::default() }).unwrap();
+        assert_eq!(some["total"], 0);
     }
 
     #[test]

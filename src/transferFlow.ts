@@ -44,5 +44,5 @@ export function fileClean(info: WriteInfo | undefined): boolean {
 export function dirClean(r: DirResult | undefined, expected: number | undefined): boolean {
   if (!r) return false;
   if (r.warnings?.length || r.skipped?.length) return false;
-  return r.count === (expected ?? 0);
+  return r.count === (r.total ?? expected ?? 0);
 }

@@ -203,6 +203,7 @@ export interface DirResult {
   direct: number;
   warnings: string[];
   skipped?: string[];
+  total?: number;
 }
 
 export interface TextRead {

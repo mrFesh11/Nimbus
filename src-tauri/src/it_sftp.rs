@@ -746,6 +746,26 @@ fn it_first_list_time_and_owner_wait() {
 
 #[test]
 #[ignore]
+fn it_list_sweeps_only_stale_probe_files() {
+    let hd = host_dir();
+    in_container(&format!(
+        "cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new .nimbus-probe-lnk keep-old.txt && touch -d '2 hours ago' .nimbus-probe-old keep-old.txt && touch .nimbus-probe-new && ln -s keep-old.txt .nimbus-probe-lnk && touch -h -d '2 hours ago' .nimbus-probe-lnk"
+    ));
+    let owners: ssh::OwnersMap = Arc::new(Mutex::new(HashMap::new()));
+    let c = cfg();
+    let key = ssh::pool_key(&c);
+    let path = dstr();
+    let listed: Vec<String> = ssh::with_session(&fresh(), &c, Retry::Safe, |sess| crate::list_remote(&owners, sess, &key, &path)).unwrap().into_iter().map(|e| e.name).collect();
+    assert!(!listed.iter().any(|n| n == ".nimbus-probe-old"), "{listed:?}");
+    assert!(listed.iter().any(|n| n == ".nimbus-probe-new") && listed.iter().any(|n| n == ".nimbus-probe-lnk") && listed.iter().any(|n| n == "keep-old.txt"));
+    let after = names();
+    assert!(!after.iter().any(|n| n == ".nimbus-probe-old"));
+    assert!(after.iter().any(|n| n == ".nimbus-probe-new") && after.iter().any(|n| n == ".nimbus-probe-lnk") && after.iter().any(|n| n == "keep-old.txt"));
+    in_container(&format!("cd '{hd}' && rm -f .nimbus-probe-new .nimbus-probe-lnk keep-old.txt"));
+}
+
+#[test]
+#[ignore]
 fn it_fsops_copy_replace_over_hardlink_keeps_data_and_refuses_links() {
     use crate::fsops;
     let hd = host_dir();

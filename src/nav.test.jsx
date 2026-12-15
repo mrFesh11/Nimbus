@@ -379,7 +379,7 @@ it("quit while another editor question is open is busy and nothing reports a can
   expect(textAll()).toContain("Есть несохранённые изменения");
   await step(() => drag.on["app-quit"]({ payload: 13 }));
   expect(ipc.closeDone).not.toHaveBeenCalled();
-  expect(textAll()).toContain("Идёт сохранение");
+  expect(textAll()).toContain("В редакторе открыт вопрос — ответьте на него");
   await step(() => btnText("Отмена").props.onClick());
   expect(ipc.closeDone).not.toHaveBeenCalled();
 });

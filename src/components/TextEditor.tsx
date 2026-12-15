@@ -178,7 +178,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     return p;
   };
 
-  const guard = (): Promise<GuardAnswer> => (askRef.current || savingRef.current ? Promise.resolve("busy") : askLeave());
+  const guard = (): Promise<GuardAnswer> => (askRef.current ? Promise.resolve("asking") : savingRef.current ? Promise.resolve("saving") : askLeave());
 
   useEffect(() => {
     if (!dirty) return;

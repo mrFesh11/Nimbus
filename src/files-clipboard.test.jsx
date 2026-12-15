@@ -310,7 +310,7 @@ it("declining the sources dialog keeps them", async () => {
   await pasteKey(1);
   await step(() => btn("Отмена").props.onClick());
   expect(ipc.localTrash).not.toHaveBeenCalled();
-  expect(ipc.localRemove).not.toHaveBeenCalled();
+  expect(ipc.localRemove.mock.calls.every((c) => c[1].every((i) => i.name.startsWith(".nimbus-probe-")))).toBe(true);
   expect(rows(0).map(nameOf)).toContain("a.txt");
 });
 
@@ -428,12 +428,13 @@ it("cut asks about deletion only after a probe that proves the folders differ, a
   await click(0, "a.txt");
   await cutKey(0);
   await pasteKey(1);
-  expect(ipc.sftpCreateFile).toHaveBeenCalledTimes(1);
-  const name = ipc.sftpCreateFile.mock.calls[0][2];
+  expect(ipc.localCreateFile).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpCreateFile).not.toHaveBeenCalled();
+  const name = ipc.localCreateFile.mock.calls[0][1];
   expect(name).toMatch(/^\.nimbus-probe-[a-z0-9]+$/);
-  expect(ipc.sftpRemove).toHaveBeenCalledTimes(1);
-  expect(ipc.sftpRemove.mock.calls[0][2]).toEqual([{ name, ftype: "file", recursive: false }]);
-  expect(fsys.R["/"].some((e) => e.name === name)).toBe(false);
+  expect(ipc.localRemove).toHaveBeenCalledTimes(1);
+  expect(ipc.localRemove.mock.calls[0][1]).toEqual([{ name, ftype: "file", recursive: false }]);
+  expect(fsys.L["/home"].some((e) => e.name === name)).toBe(false);
   expect(dlgText()).toContain("Удалить исходники?");
 });
 
@@ -448,7 +449,7 @@ it("a probe from the server side to the computer is created locally and checked 
 });
 
 it("when the marker is visible in the source folder the sources are kept and the user is told", async () => {
-  ipc.sftpCreateFile = vi.fn(async (_s, d, n) => (fsys.L["/home"].push(entry(n)), fsys.R[d].push(entry(n)), wr));
+  ipc.localCreateFile = vi.fn(async (d, n) => (fsys.L[d].push(entry(n)), fsys.R["/"].push(entry(n)), wr));
   await mount();
   await click(0, "a.txt");
   await cutKey(0);
@@ -461,7 +462,7 @@ it("when the marker is visible in the source folder the sources are kept and the
 });
 
 it("a marker that cannot be created means no deletion offer", async () => {
-  ipc.sftpCreateFile = vi.fn(async () => Promise.reject("Permission denied"));
+  ipc.localCreateFile = vi.fn(async () => Promise.reject("Permission denied"));
   await mount();
   await click(0, "a.txt");
   await cutKey(0);
