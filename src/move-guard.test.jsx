@@ -418,6 +418,9 @@ it("folder with too many objects is copied but never offered for removal", async
   await click(1, "srv");
   await cutKey(1);
   await pasteKey(0);
+  expect(btn("Скопировать без удаления")).toBeTruthy();
+  expect(ipc.sftpDownloadDir).toHaveBeenCalledTimes(0);
+  await step(() => btn("Скопировать без удаления").props.onClick());
   expect(ipc.sftpDownloadDir).toHaveBeenCalledTimes(1);
   expect(dlgText()).not.toContain("Удалить исходники?");
   expect(toastText()).toContain("слишком много объектов");
@@ -461,6 +464,16 @@ it("connection lost right after the copy: the source is kept and the reason is s
   await cutKey(1);
   await pasteKey(0);
   expect(dlgText()).not.toContain("Удалить исходники?");
-  expect(toastText()).toContain("не удалось проверить");
+  expect(toastText()).toContain("Связь прервалась");
   expect(removals(ipc.sftpRemove, "x.conf")).toHaveLength(0);
+});
+
+it("cancelling the too-big question copies nothing", async () => {
+  ipc.sftpTreeManifest = vi.fn(async () => Promise.reject("TOO_MANY"));
+  await mount();
+  await click(1, "srv");
+  await cutKey(1);
+  await pasteKey(0);
+  await step(() => btn("Отмена").props.onClick());
+  expect(ipc.sftpDownloadDir).toHaveBeenCalledTimes(0);
 });

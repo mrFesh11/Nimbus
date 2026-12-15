@@ -115,6 +115,9 @@ pub trait Tree {
     fn lstat(&self, p: &str) -> Result<Meta, Fail>;
     fn stat(&self, p: &str) -> Result<Meta, Fail>;
     fn list(&self, p: &str) -> Result<Vec<String>, Fail>;
+    fn list_meta(&self, p: &str) -> Result<Vec<(String, Option<Meta>)>, Fail> {
+        Ok(self.list(p)?.into_iter().map(|n| (n, None)).collect())
+    }
     fn unlink(&self, p: &str) -> Result<(), Fail>;
     fn rmdir(&self, p: &str) -> Result<(), Fail>;
     fn readlink(&self, p: &str) -> Result<String, Fail>;
@@ -282,30 +285,36 @@ pub struct Target {
     pub manifest: Option<Vec<ManifestEntry>>,
 }
 
-fn manifest_walk(t: &dyn Tree, path: &str, rel: &str, depth: usize, out: &mut Vec<ManifestEntry>) -> Result<(), Fail> {
+fn manifest_walk(t: &dyn Tree, path: &str, rel: &str, depth: usize, out: &mut Vec<ManifestEntry>, cancel: &dyn Fn() -> bool) -> Result<(), Fail> {
     if depth > MAX_DEPTH {
         return Err(Fail::Other(ERR_TOO_DEEP.into()));
     }
-    let mut names = t.list(path)?;
-    names.sort();
-    for n in names {
+    if cancel() {
+        return Err(Fail::Other(ERR_CANCELLED.into()));
+    }
+    let mut entries = t.list_meta(path)?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (n, known) in entries {
         let full = t.join(path, &n);
         let r = if rel.is_empty() { n.clone() } else { format!("{rel}/{n}") };
-        let m = t.lstat(&full)?;
+        let m = match known {
+            Some(m) => m,
+            None => t.lstat(&full)?,
+        };
         if out.len() >= MANIFEST_MAX {
             return Err(Fail::Other(ERR_TOO_MANY.into()));
         }
         out.push(ManifestEntry { path: r.clone(), ftype: m.node, size: m.size, mtime: m.mtime });
         if m.node == Node::Dir {
-            manifest_walk(t, &full, &r, depth + 1, out)?;
+            manifest_walk(t, &full, &r, depth + 1, out, cancel)?;
         }
     }
     Ok(())
 }
 
-pub fn tree_manifest_at(t: &dyn Tree, path: &str) -> Result<Vec<ManifestEntry>, Fail> {
+pub fn tree_manifest_at(t: &dyn Tree, path: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<ManifestEntry>, Fail> {
     let mut out = Vec::new();
-    manifest_walk(t, path, "", 0, &mut out)?;
+    manifest_walk(t, path, "", 0, &mut out, cancel)?;
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
@@ -319,13 +328,13 @@ pub fn tree_manifest(t: &dyn Tree, local: bool, dir: &str, name: &str) -> Result
         Ok(_) => return Err(ERR_PATH.into()),
         Err(f) => return Err(f.msg().to_string()),
     }
-    tree_manifest_at(t, &path).map_err(|f| match f {
+    tree_manifest_at(t, &path, &|| false).map_err(|f| match f {
         Fail::Missing(_) => ERR_NOT_FOUND.to_string(),
         f => f.msg().to_string(),
     })
 }
 
-fn unchanged(t: &dyn Tree, path: &str, it: &Target, m: &Meta) -> Result<bool, Fail> {
+fn unchanged(t: &dyn Tree, path: &str, it: &Target, m: &Meta, cancel: &dyn Fn() -> bool) -> Result<bool, Fail> {
     if let Some(e) = &it.expect {
         if m.node != Node::File || m.size != e.size || m.mtime != e.mtime || e.mtime_ns.is_some_and(|n| n != m.mtime_ns) {
             return Ok(false);
@@ -337,13 +346,20 @@ fn unchanged(t: &dyn Tree, path: &str, it: &Target, m: &Meta) -> Result<bool, Fa
         }
         let mut want = want.clone();
         want.sort_by(|a, b| a.path.cmp(&b.path));
-        return Ok(tree_manifest_at(t, path)? == want);
+        return Ok(tree_manifest_at(t, path, cancel)? == want);
     }
     Ok(true)
 }
 
-pub fn guard_state(t: &dyn Tree, path: &str, it: &Target, m: &Meta, r: &mut ItemReport, report: &mut RemoveReport) -> bool {
-    match unchanged(t, path, it, m) {
+pub fn guard_state(t: &dyn Tree, path: &str, it: &Target, m: &Meta, r: &mut ItemReport, report: &mut RemoveReport, cancel: &dyn Fn() -> bool) -> bool {
+    match unchanged(t, path, it, m, cancel) {
+        Err(Fail::Other(c)) if c == ERR_CANCELLED => {
+            report.unknown = true;
+            report.cancelled = true;
+            r.status = Status::Unknown;
+            r.code = Some(ERR_CANCELLED.into());
+            false
+        }
         Ok(true) => true,
         Ok(false) => {
             r.status = Status::Changed;
@@ -749,7 +765,7 @@ pub fn remove_all(
             report.items.push(r);
             continue;
         }
-        if !guard_state(t, &path, it, &meta, &mut r, &mut report) {
+        if !guard_state(t, &path, it, &meta, &mut r, &mut report, &|| run.cancelled()) {
             report.items.push(r);
             continue;
         }
@@ -1450,6 +1466,16 @@ impl Tree for LocalFs {
         Ok(out)
     }
 
+    fn list_meta(&self, p: &str) -> Result<Vec<(String, Option<Meta>)>, Fail> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(p)? {
+            let e = e?;
+            let Ok(n) = e.file_name().into_string() else { return Err(Fail::Other(ERR_UTF8.into())) };
+            out.push((n, e.metadata().ok().map(|m| local_meta(&m))));
+        }
+        Ok(out)
+    }
+
     #[cfg(windows)]
     fn unlink(&self, p: &str) -> Result<(), Fail> {
         use std::os::windows::fs::FileTypeExt;
@@ -1587,6 +1613,18 @@ impl Tree for RemoteTree<'_> {
                 Some(n) => out.push(n.to_string()),
                 None => return Err(Fail::Other(ERR_UTF8.into())),
             }
+        }
+        Ok(out)
+    }
+
+    fn list_meta(&self, p: &str) -> Result<Vec<(String, Option<Meta>)>, Fail> {
+        let l = self.0.readdir(std::path::Path::new(p))?;
+        let mut out = Vec::with_capacity(l.len());
+        for (path, st) in l {
+            let Some(name) = path.file_name() else { continue };
+            let Some(n) = name.to_str() else { return Err(Fail::Other(ERR_UTF8.into())) };
+            let known = (st.perm.is_some() && st.size.is_some() && st.mtime.is_some()).then(|| remote_meta(&st));
+            out.push((n.to_string(), known));
         }
         Ok(out)
     }
@@ -2802,6 +2840,66 @@ mod tests {
         assert_eq!((m[0].path.as_str(), m[0].ftype), ("l", Node::Link));
         std::fs::remove_dir_all(&d).ok();
         std::fs::remove_dir_all(&outside).ok();
+    }
+
+    struct Attrs(Mem);
+
+    impl Tree for Attrs {
+        fn lstat(&self, p: &str) -> Result<Meta, Fail> {
+            assert!(p == "/d", "unexpected lstat {p}");
+            self.0.lstat(p)
+        }
+        fn stat(&self, p: &str) -> Result<Meta, Fail> {
+            self.0.stat(p)
+        }
+        fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
+            self.0.list(p)
+        }
+        fn list_meta(&self, p: &str) -> Result<Vec<(String, Option<Meta>)>, Fail> {
+            let mut out = Vec::new();
+            for n in self.0.list(p)? {
+                let m = self.0.lstat(&self.join(p, &n))?;
+                out.push((n, Some(m)));
+            }
+            Ok(out)
+        }
+        fn unlink(&self, p: &str) -> Result<(), Fail> {
+            self.0.unlink(p)
+        }
+        fn rmdir(&self, p: &str) -> Result<(), Fail> {
+            self.0.rmdir(p)
+        }
+        fn readlink(&self, p: &str) -> Result<String, Fail> {
+            self.0.readlink(p)
+        }
+    }
+
+    #[test]
+    fn manifest_uses_listing_attributes_without_lstat_per_object() {
+        let a = Attrs(tree());
+        let m = tree_manifest_at(&a, "/d", &|| false).unwrap();
+        assert_eq!(m.len(), 4);
+    }
+
+    #[test]
+    fn manifest_walk_stops_when_cancelled() {
+        let m = tree();
+        assert!(matches!(tree_manifest_at(&m, "/d", &|| true), Err(Fail::Other(c)) if c == ERR_CANCELLED));
+    }
+
+    #[test]
+    fn cancelled_guard_leaves_the_folder_and_reports_unknown() {
+        let d2 = tmp("mf-cancel2");
+        tree_with_files(&d2);
+        let t2 = dir_target(&d2);
+        let mut rep = RemoveReport { items: Vec::new(), removed: 0, unknown: false, cancelled: false };
+        let mut ir = ItemReport { name: "t".into(), path: s(&d2.join("t")), status: Status::NotStarted, removed: 0, left: Vec::new(), code: None, message: None };
+        let meta = LocalFs.lstat(&s(&d2.join("t"))).unwrap();
+        assert!(!guard_state(&LocalFs, &s(&d2.join("t")), &t2, &meta, &mut ir, &mut rep, &|| true));
+        assert_eq!(ir.status, Status::Unknown);
+        assert!(rep.unknown && rep.cancelled);
+        assert!(d2.join("t/a.txt").exists());
+        std::fs::remove_dir_all(&d2).ok();
     }
 
     #[test]

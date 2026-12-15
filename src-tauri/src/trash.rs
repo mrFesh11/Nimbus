@@ -58,7 +58,7 @@ pub fn trash_with(
                 r.status = Status::Changed;
                 r.code = Some("CHANGED".into());
             }
-            Ok(m) if !fsops::guard_state(t, &path, it, &m, &mut r, &mut report) => {}
+            Ok(m) if !fsops::guard_state(t, &path, it, &m, &mut r, &mut report, &|| cancel.load(Ordering::SeqCst)) => {}
             Ok(_) => match backend(&path) {
                 Ok(d) => {
                     r.removed = 1;

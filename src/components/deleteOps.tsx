@@ -75,6 +75,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
   const opIdRef = useRef<string | null>(null);
   const requesting = useRef(false);
   const confirming = useRef(false);
+  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     const un = getCurrentWebview().listen<FsProgress>("fs-progress", (e) => {
@@ -188,6 +189,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
     let infos: FsInfo[];
     let verdict: Awaited<ReturnType<MoveCheck["recheck"]>> | null = null;
     confirming.current = true;
+    if (ctx.move) setChecking(true);
     try {
       infos = await ctx.side.inspect(ctx.dir, ctx.items.map((x) => x.name));
       if (ctx.move) verdict = await ctx.move.recheck(ctx.items.map((x) => x.name));
@@ -196,6 +198,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
       return;
     } finally {
       confirming.current = false;
+      setChecking(false);
     }
     if (stateRef.current !== st) return;
     if (!o.current.alive()) return setState(null);
@@ -290,7 +293,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
           <div className="modal-head">{st.permanent ? t("Удаление…") : t("Перемещение в корзину…")}</div>
           <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)", display: "flex", flexDirection: "column", gap: 8 }}>
             <div className="mono">{where}</div>
-            <div className="mono">{prog ? `${prog.done}/${prog.total} · ${prog.name}` : "…"}</div>
+            <div className="mono">{prog ? `${prog.done}/${prog.total} · ${prog.name}` : t("Проверка…")}</div>
             {st.stopping && <div>{t("Останавливаю: уже начатый объект будет доведён")}</div>}
           </div>
           <div className="modal-foot">
@@ -413,11 +416,11 @@ export function useDeleteFlow(opts: DeleteOpts) {
           <button className="btn-text" autoFocus onClick={close}>{t("Отмена")}</button>
           <button
             className={perm ? "btn-danger" : "btn-accent"}
-            disabled={!can}
+            disabled={!can || checking}
             onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
             onClick={() => void confirm()}
           >
-            {perm ? t("Удалить безвозвратно") : t("Переместить в корзину")}
+            {checking ? t("Проверка…") : perm ? t("Удалить безвозвратно") : t("Переместить в корзину")}
           </button>
         </div>
       </>

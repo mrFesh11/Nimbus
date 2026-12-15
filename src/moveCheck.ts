@@ -73,6 +73,10 @@ export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: s
   const now = await takeSnap(src, srcDir, u.name);
   if (!now.ok) return now.reason === "missing" ? "changed" : now.reason;
   if (!sameSnap(u.snap, now.snap)) return "changed";
+  return verifyDest(dst, dstDir, u);
+}
+
+export async function verifyDest(dst: Side, dstDir: string, u: MoveUnit): Promise<Reason | null> {
   const got = await takeSnap(dst, dstDir, u.dstName);
   if (!got.ok) return got.reason === "link" ? "mismatch" : got.reason;
   if (got.snap.ftype !== u.snap.ftype) return "mismatch";
@@ -80,13 +84,15 @@ export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: s
   return covers(u.snap.manifest ?? [], got.snap.manifest ?? []) ? null : "mismatch";
 }
 
-export async function verifyAll(src: Side, srcDir: string, dst: Side, dstDir: string, units: readonly MoveUnit[]): Promise<{ ok: MoveUnit[]; kept: { name: string; reason: Reason }[] }> {
+type Checked = { ok: MoveUnit[]; kept: { name: string; reason: Reason }[] };
+
+async function checkEach(units: readonly MoveUnit[], one: (u: MoveUnit) => Promise<Reason | null>): Promise<Checked> {
   const ok: MoveUnit[] = [];
   const kept: { name: string; reason: Reason }[] = [];
   for (const u of units) {
     let reason: Reason | null;
     try {
-      reason = await verifyUnit(src, srcDir, dst, dstDir, u);
+      reason = await one(u);
     } catch {
       reason = "unreadable";
     }
@@ -95,6 +101,11 @@ export async function verifyAll(src: Side, srcDir: string, dst: Side, dstDir: st
   }
   return { ok, kept };
 }
+
+export const verifyAll = (src: Side, srcDir: string, dst: Side, dstDir: string, units: readonly MoveUnit[]): Promise<Checked> =>
+  checkEach(units, (u) => verifyUnit(src, srcDir, dst, dstDir, u));
+
+export const verifyDestAll = (dst: Side, dstDir: string, units: readonly MoveUnit[]): Promise<Checked> => checkEach(units, (u) => verifyDest(dst, dstDir, u));
 
 export function guards(units: readonly MoveUnit[]): Map<string, Pick<RemoveTarget, "expect" | "manifest">> {
   return new Map(

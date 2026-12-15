@@ -20,7 +20,7 @@ import type { PaneMemory, PaneView } from "../paneMemory";
 import { localSide, remoteSide, type Side } from "../fileSide";
 import { useFileOps } from "./fileOps";
 import { useDeleteFlow, type MoveCheck } from "./deleteOps";
-import { REASON_TEXT, guards, takeSnap, verifyAll, type MoveUnit, type Reason, type Snap } from "../moveCheck";
+import { REASON_TEXT, guards, takeSnap, verifyAll, verifyDestAll, type MoveUnit, type Reason, type Snap } from "../moveCheck";
 import { FileMenu, type MenuItem } from "./FileMenu";
 import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, stepSelect, type Selection } from "../selection";
 import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
@@ -98,7 +98,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const osInflight = useRef(new Set<string>());
   const serverRef = useRef(server);
   serverRef.current = server;
-  const { pick, confirmDirect, dialog } = useConflict();
+  const { pick, confirmDirect, confirmKeep, dialog } = useConflict();
+  const [checking, setChecking] = useState<string | null>(null);
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
   const ownBusy = useRef<BusyPaths | null>(null);
@@ -224,11 +225,17 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     const snaps = new Map<string, Snap>();
     const unsnapped: { name: string; reason: Reason }[] = [];
     if (cut) {
-      for (const u of units) {
-        const r = await takeSnap(sides[from], srcDir, u.name);
-        if (r.ok) snaps.set(u.name, r.snap);
-        else unsnapped.push({ name: u.name, reason: r.reason });
+      setChecking(t("Проверка исходника…"));
+      try {
+        for (const u of units) {
+          const r = await takeSnap(sides[from], srcDir, u.name);
+          if (r.ok) snaps.set(u.name, r.snap);
+          else unsnapped.push({ name: u.name, reason: r.reason });
+        }
+      } finally {
+        if (aliveRef.current) setChecking(null);
       }
+      if (unsnapped.some((x) => x.reason === "too_big") && !(await confirmKeep())) return;
     }
     const outcome = await xfer.run({ server: srv, from, to, dstDir, units });
     const refreshDst = () => {
@@ -251,7 +258,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       if (snap) moves.push({ name: p.name, dstName: p.dstName, snap });
       else kept.push(unsnapped.find((x) => x.name === p.name) ?? { name: p.name, reason: "unreadable" });
     }
-    const checked = await verifyAll(sides[from], srcDir, sides[to], dstDir, moves);
+    const checked = await verifyDestAll(sides[to], dstDir, moves);
     kept.push(...checked.kept);
     const copied = outcome.placed.length;
     const reasons = (l: { name: string; reason: Reason }[]) => l.map((x) => `${x.name}: ${t(REASON_TEXT[x.reason])}`).join("; ");
@@ -823,10 +830,10 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
             <>
               <span><b>{count}</b> {t("выбрано")}</span>
               <span style={{ flex: 1 }} />
-              {oneEntry && <span className="link" onClick={() => ops[side].rename(pane.path, oneEntry)}>{t("Переименовать")}</span>}
-              {oneEntry && <span className="link" onClick={() => ops[side].props(pane.path, oneEntry.name)}>{t("Свойства")}</span>}
-              <span className="link" onClick={() => u.setSel(EMPTY_SELECTION)}>{t("Снять")}</span>
-              <span className="link pane-del" role="button" onClick={() => requestDelete(side, selNames(side))}>{t("Удалить")}</span>
+              {oneEntry && <button type="button" className="link" onClick={() => ops[side].rename(pane.path, oneEntry)}>{t("Переименовать")}</button>}
+              {oneEntry && <button type="button" className="link" onClick={() => ops[side].props(pane.path, oneEntry.name)}>{t("Свойства")}</button>}
+              <button type="button" className="link" onClick={() => u.setSel(EMPTY_SELECTION)}>{t("Снять")}</button>
+              <button type="button" className="link pane-del" onClick={() => requestDelete(side, selNames(side))}>{t("Удалить")}</button>
             </>
           ) : (
             ready && <span>{t("Объектов")}: {rows[side].length - (root ? 0 : 1)}</span>
@@ -851,7 +858,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           {t("← На ПК")}
         </div>
         <span role="status" className="xfer-status" style={{ fontSize: 11, color: "var(--dim)", marginLeft: 8 }}>
-          {xfer.active > 1
+          {checking
+            ? checking
+            : xfer.active > 1
             ? `${xfer.active} ${t("передач выполняется")}`
             : xfer.job
             ? [

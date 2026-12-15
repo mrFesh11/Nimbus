@@ -6,7 +6,7 @@ import type { Plan } from "./transfer";
 
 export type ConflictChoice = { kind: "replace" } | { kind: "copy"; name: string } | { kind: "cancel" };
 
-type Pending = { kind: "conflict"; name: string; copy: string; canReplace: boolean; exclusive: boolean } | { kind: "direct" };
+type Pending = { kind: "conflict"; name: string; copy: string; canReplace: boolean; exclusive: boolean } | { kind: "direct" } | { kind: "keep" };
 
 export function useConflict() {
   const t = useT();
@@ -69,10 +69,27 @@ export function useConflict() {
     return choice.kind === "replace";
   }, [enqueue]);
 
+  const confirmKeep = useCallback(async (): Promise<boolean> => {
+    const choice = await enqueue(() => ({ kind: "keep" }));
+    return choice.kind === "replace";
+  }, [enqueue]);
+
   const dialog = pending ? (
     <div className="overlay" style={{ zIndex: 130 }}>
       <div className="modal" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
-        {pending.kind === "direct" ? (
+        {pending.kind === "keep" ? (
+          <>
+            <div className="modal-head">{t("Папка слишком большая для проверки")}</div>
+            <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
+              {t("Папка слишком большая для проверки (>20 000 объектов) — скопировать без удаления исходников?")}
+            </div>
+            <div className="modal-foot">
+              <span style={{ flex: 1 }} />
+              <div className="btn-text" onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</div>
+              <div className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Скопировать без удаления")}</div>
+            </div>
+          </>
+        ) : pending.kind === "direct" ? (
           <>
             <div className="modal-head">{t("Нельзя создать временный файл")}</div>
             <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)" }}>
@@ -110,5 +127,5 @@ export function useConflict() {
     </div>
   ) : null;
 
-  return { pick, confirmDirect, dialog };
+  return { pick, confirmDirect, confirmKeep, dialog };
 }

@@ -455,22 +455,36 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
         const list = files.filter((x) => x.ftype !== "dir");
         let ok = 0;
         let cancelled = 0;
+        let failure: string | null = null;
+        let closed = false;
+        const say = (m: string, err = false) => toast(aliveRef.current ? m : `${server.name}: ${m}`, err);
         for (const f of list) {
-          if (!aliveRef.current) break;
-          const res = await writeLoop({
-            fresh: () => ipc.localList(dir),
-            pick: (entries) => pick(f.name, entries, ci, false),
-            claim: (n) => claimLocal(dir, n),
-            release: (n) => releaseLocal(dir, n),
-            confirmDirect,
-            alive: () => aliveRef.current,
-            run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${plan.name}`, plan.replace ? "replace" : "create", allow),
-          });
+          if (!aliveRef.current) {
+            closed = true;
+            break;
+          }
+          let res;
+          try {
+            res = await writeLoop({
+              fresh: () => ipc.localList(dir),
+              pick: (entries) => pick(f.name, entries, ci, false),
+              claim: (n) => claimLocal(dir, n),
+              release: (n) => releaseLocal(dir, n),
+              confirmDirect,
+              alive: () => aliveRef.current,
+              run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${plan.name}`, plan.replace ? "replace" : "create", allow),
+            });
+          } catch (e) {
+            failure = `${f.name}: ${errText(e, t)}`;
+            break;
+          }
           if (res) ok++;
           else cancelled++;
         }
         const skipped = files.filter((x) => x.ftype === "dir").length;
-        if (ok === 0 && cancelled > 0) toast(t("Скачивание отменено"));
+        if (failure) say(`${t("Скачано")} ${ok} ${t("из")} ${list.length}, ${t("ошибка")}: ${failure}`, true);
+        else if (closed || !aliveRef.current) say(`${t("Скачано")} ${ok} ${t("из")} ${list.length}, ${t("вкладка закрыта")}`, true);
+        else if (ok === 0 && cancelled > 0) toast(t("Скачивание отменено"));
         else toast(`${t("Скачано файлов:")} ${ok}${cancelled ? `, ${t("отменено")}: ${cancelled}` : ""}${skipped ? `, ${t("директории пропущены")} (${skipped})` : ""}`);
       }
     } catch (e) {

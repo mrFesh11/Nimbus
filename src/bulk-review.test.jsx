@@ -98,6 +98,37 @@ it.each([0, 1, 2])(
     }
   },
 );
+const pickTwo = async () => {
+  dialog.open.mockResolvedValue("/home");
+  ipc.localList.mockResolvedValue([]);
+  for (let i = 0; i < 2; i++) await step(() => rows("check")[0].parent.props.onClick({ stopPropagation() {} }));
+};
+it("batch download: an error in the middle reports N of M", async () => {
+  await mount(Explorer);
+  await pickTwo();
+  ipc.sftpDownload.mockResolvedValueOnce({ direct: false }).mockRejectedValueOnce("boom");
+  await click("↓ Скачать");
+  const notice = toast.mock.calls.at(-1)?.[0] ?? "";
+  expect(notice).toContain("Скачано 1 из 2");
+  expect(notice).toContain("b.txt");
+});
+it("batch download: closing the tab in the middle still reports the total", async () => {
+  await mount(Explorer);
+  await pickTwo();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  ipc.sftpDownload.mockImplementationOnce(async () => {
+    await gate;
+    return { direct: false };
+  });
+  const run = step(() => tree.root.findAll((n) => n.props.onClick && n.children.includes("↓ Скачать"))[0].props.onClick());
+  await step(() => tree.unmount());
+  tree = null;
+  release();
+  await run;
+  const notice = toast.mock.calls.at(-1)?.[0] ?? "";
+  expect(notice).toContain("test: Скачано 0 из 2");
+});
 it("single download: notification contains the chosen name", async () => {
   await mount(Explorer);
   dialog.save.mockResolvedValue("/home/renamed.txt");
