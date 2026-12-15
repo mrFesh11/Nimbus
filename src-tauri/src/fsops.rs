@@ -1861,6 +1861,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn local_read_stamps_the_opened_file_and_stat_follow_sees_the_link_target() {
         let d = tmp("stamp");
         std::fs::write(d.join("real.txt"), "12345").unwrap();
