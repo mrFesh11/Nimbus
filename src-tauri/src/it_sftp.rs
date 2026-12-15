@@ -749,7 +749,7 @@ fn it_first_list_time_and_owner_wait() {
 fn it_list_sweeps_only_stale_probe_files() {
     let hd = host_dir();
     in_container(&format!(
-        "cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new .nimbus-probe-lnk keep-old.txt && touch -d '2 hours ago' .nimbus-probe-old keep-old.txt && touch .nimbus-probe-new && ln -s keep-old.txt .nimbus-probe-lnk && touch -h -d '2 hours ago' .nimbus-probe-lnk"
+        "cd '{hd}' && rm -f .nimbus-probe-old .nimbus-probe-new .nimbus-probe-lnk keep-old.txt && t=$(date -d @$(($(date +%s)-7200)) +%Y%m%d%H%M.%S) && touch -t $t .nimbus-probe-old keep-old.txt && touch .nimbus-probe-new && ln -s keep-old.txt .nimbus-probe-lnk && touch -h -t $t .nimbus-probe-lnk"
     ));
     let owners: ssh::OwnersMap = Arc::new(Mutex::new(HashMap::new()));
     let c = cfg();
