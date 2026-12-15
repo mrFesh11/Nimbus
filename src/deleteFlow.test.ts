@@ -51,3 +51,23 @@ describe("deleteFlow", () => {
     expect(itemLine(item("a", "deleted_permanently"), (s) => s)).toContain("безвозвратно");
   });
 });
+
+import { withRecursive } from "./deleteFlow";
+
+describe("recursive flag", () => {
+  const items = [
+    { name: "full", ftype: "dir" as const },
+    { name: "empty", ftype: "dir" as const },
+    { name: "f", ftype: "file" as const },
+  ];
+
+  it("is set only for folders that were non-empty and ticked", () => {
+    expect(withRecursive(items, ["full"], true).map((i) => i.recursive)).toEqual([true, false, false]);
+    expect(withRecursive(items, ["full"], false).map((i) => i.recursive)).toEqual([false, false, false]);
+    expect(withRecursive(items, [], true).map((i) => i.recursive)).toEqual([false, false, false]);
+  });
+
+  it("explains not_empty", () => {
+    expect(itemLine(item("a", "not_empty"), (s) => s)).toContain("папка не пуста");
+  });
+});

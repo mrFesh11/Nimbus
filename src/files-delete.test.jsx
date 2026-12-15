@@ -99,7 +99,7 @@ it("same names left and right: the local delete touches only the local side", as
   expect(dlgText()).toContain("/home/same.txt");
   await step(() => btn("Переместить в корзину").props.onClick());
   expect(ipc.localTrash).toHaveBeenCalledTimes(1);
-  expect(ipc.localTrash.mock.calls[0].slice(0, 2)).toEqual(["/home", [{ name: "same.txt", ftype: "file" }]]);
+  expect(ipc.localTrash.mock.calls[0].slice(0, 2)).toEqual(["/home", [{ name: "same.txt", ftype: "file", recursive: false }]]);
   expect(typeof ipc.localTrash.mock.calls[0][2]).toBe("string");
   expect(ipc.sftpRemove).not.toHaveBeenCalled();
   expect(ipc.localRemove).not.toHaveBeenCalled();
@@ -147,7 +147,7 @@ it("a non-empty server folder needs the flag; the server shows the warning, host
   await tick(0);
   expect(confirmBtn().props.disabled).toBe(false);
   await step(() => confirmBtn().props.onClick());
-  expect(ipc.sftpRemove.mock.calls[0].slice(1, 3)).toEqual(["/", [{ name: "etc", ftype: "dir" }]]);
+  expect(ipc.sftpRemove.mock.calls[0].slice(1, 3)).toEqual(["/", [{ name: "etc", ftype: "dir", recursive: true }]]);
   expect(ipc.localTrash).not.toHaveBeenCalled();
 });
 
@@ -159,7 +159,7 @@ it("an empty server folder and a link go out without a flag, the link as a link"
   expect(check(0)).toBeUndefined();
   await step(() => ui.root.findAll((n) => n.type === "button" && n.children.includes("Удалить безвозвратно"))[0].props.onClick());
   const sent = ipc.sftpRemove.mock.calls[0][2];
-  expect(sent).toEqual([{ name: "empty", ftype: "dir" }, { name: "rl", ftype: "link" }]);
+  expect(sent).toEqual([{ name: "empty", ftype: "dir", recursive: false }, { name: "rl", ftype: "link", recursive: false }]);
 });
 
 it("the up row and the filtered-out rows never reach the call", async () => {
@@ -337,4 +337,66 @@ it("the visible delete button and the menu item open the same dialog", async () 
   expect(item.props["aria-disabled"]).toBeUndefined();
   await step(() => item.props.onClick());
   expect(dlg()).toHaveLength(1);
+});
+
+it("a folder that was empty at inspect and filled before confirm sends the user back to the flag", async () => {
+  await mount();
+  await click(1, "empty");
+  await del(1);
+  expect(check(0)).toBeUndefined();
+  fsys.R["/"].find((e) => e.name === "empty").children = 2;
+  const confirmBtn = () => ui.root.findAll((n) => n.type === "button" && n.children.includes("Удалить безвозвратно"))[0];
+  await step(() => confirmBtn().props.onClick());
+  expect(ipc.sftpRemove).not.toHaveBeenCalled();
+  expect(check(0)).toBeDefined();
+  expect(confirmBtn().props.disabled).toBe(true);
+  expect(toasts.at(-1)[0]).toContain("Содержимое папки изменилось");
+  await tick(0);
+  await step(() => confirmBtn().props.onClick());
+  expect(ipc.sftpRemove.mock.calls[0][2]).toEqual([{ name: "empty", ftype: "dir", recursive: true }]);
+});
+
+it("only folders that were non-empty and ticked go out as recursive", async () => {
+  await mount();
+  await click(1, "etc");
+  await click(1, "empty", { ctrlKey: true });
+  await del(1);
+  await tick(0);
+  await step(() => ui.root.findAll((n) => n.type === "button" && n.children.includes("Удалить безвозвратно"))[0].props.onClick());
+  expect(ipc.sftpRemove.mock.calls[0][2]).toEqual([
+    { name: "empty", ftype: "dir", recursive: false },
+    { name: "etc", ftype: "dir", recursive: true },
+  ]);
+});
+
+it("a second Delete while the first inspect is running is ignored", async () => {
+  await mount();
+  await click(0, "a.txt");
+  const real = ipc.localInspect.getMockImplementation();
+  let release;
+  ipc.localInspect = vi.fn((d, n) => new Promise((r) => (release = () => r(real(d, n)))));
+  await del(0);
+  await del(0);
+  await step(() => release());
+  expect(ipc.localInspect).toHaveBeenCalledTimes(1);
+  expect(dlg()).toHaveLength(1);
+});
+
+it("permanent delete from the report is cancelled when the folder is no longer the one that was shown", async () => {
+  await mount();
+  await click(0, "a.txt");
+  pending = () => ({
+    items: [{ name: "a.txt", path: "/home/a.txt", status: "unavailable", removed: 0, left: [], code: "TRASH_UNAVAILABLE", message: "" }],
+    removed: 0,
+    unknown: false,
+    cancelled: false,
+  });
+  await del(0);
+  await step(() => btn("Переместить в корзину").props.onClick());
+  await step(() => row(0, "docs").props.onDoubleClick());
+  ipc.localInspect.mockClear();
+  await step(() => btn("Удалить безвозвратно…").props.onClick());
+  expect(ipc.localInspect).not.toHaveBeenCalled();
+  expect(toasts.at(-1)[0]).toContain("Список устарел");
+  expect(ipc.localRemove).not.toHaveBeenCalled();
 });

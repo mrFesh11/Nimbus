@@ -208,6 +208,9 @@ export interface DirResult {
 export interface TextRead {
   text: string;
   lossy: boolean;
+  mtime: number | null;
+  mtimeNs: number;
+  size: number | null;
 }
 
 export type WriteMode = "create" | "replace";
@@ -218,6 +221,7 @@ export interface FsInfo {
   ftype: "dir" | "file" | "link" | "other";
   size: number;
   mtime: number;
+  mtimeNs?: number;
   mode: number;
   perms: string;
   owner: string;
@@ -229,9 +233,10 @@ export interface FsInfo {
 export interface RemoveTarget {
   name: string;
   ftype: "dir" | "file" | "link";
+  recursive?: boolean;
 }
 
-export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing" | "unavailable" | "deleted_permanently";
+export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing" | "unavailable" | "deleted_permanently" | "not_empty";
 
 export interface RemoveItem {
   name: string;

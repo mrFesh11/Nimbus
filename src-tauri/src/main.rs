@@ -345,7 +345,10 @@ async fn sftp_preview(
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let pre = sftp.stat(Path::new(&path)).map_err(|e| e.to_string())?;
-            if pre.perm.map(|p| p & 0o170000 != 0o100000).unwrap_or(true) {
+            let Some(perm) = pre.perm else {
+                return Err(fsops::ERR_NO_TYPE.into());
+            };
+            if perm & 0o170000 != 0o100000 {
                 return Ok(PreviewOut { text: None, size: pre.size.unwrap_or(0) });
             }
             let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
@@ -382,16 +385,12 @@ async fn sftp_read_text(
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let pre = sftp.stat(Path::new(&path)).map_err(|e| e.to_string())?;
-            if pre.perm.map(|p| p & 0o170000 != 0o100000).unwrap_or(true) {
-                return Err("Это не обычный файл — редактирование недоступно".into());
-            }
-            if pre.size.unwrap_or(0) > 4 * 1024 * 1024 {
-                return Err("Файл слишком большой для редактора (> 4 МБ)".into());
-            }
+            fsops::remote_text_gate(pre.perm, pre.size)?;
             let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
+            let st = f.stat().ok();
             let mut buf = Vec::new();
             std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 4 * 1024 * 1024 + 1), &mut buf).map_err(|e| e.to_string())?;
-            fsops::decode_text(buf)
+            fsops::decode_stamped(buf, st.as_ref().and_then(|s| s.mtime), 0, st.as_ref().and_then(|s| s.size))
         })
     })
     .await
@@ -724,7 +723,7 @@ async fn sftp_delete(
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let tree = fsops::RemoteTree(&sftp);
-            let items = [fsops::Target { name: name.clone(), ftype: if is_dir { "dir" } else { "nondir" }.into() }];
+            let items = [fsops::Target { name: name.clone(), ftype: if is_dir { "dir" } else { "nondir" }.into(), recursive: true }];
             single_result(fsops::remove_all(&tree, false, &dir, &items, &AtomicBool::new(false), &|_| {})?)
         })
     })
@@ -823,14 +822,14 @@ async fn sftp_inspect(
 }
 
 #[tauri::command]
-async fn sftp_stat(state: State<'_, AppState>, cfg: ServerCfg, path: String) -> Result<fsops::Info, String> {
+async fn sftp_stat(state: State<'_, AppState>, cfg: ServerCfg, path: String, follow: Option<bool>) -> Result<fsops::Info, String> {
     let controls = state.controls.clone();
     let owners = state.owners.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let map = ssh::owners_for(&owners, sess, &ssh::pool_key(&cfg));
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let out = fsops::stat_path(&fsops::RemoteTree(&sftp), false, &path, &owner_lookup(&map));
+            let out = fsops::stat_path(&fsops::RemoteTree(&sftp), false, &path, follow.unwrap_or(false), &owner_lookup(&map));
             out
         })
     })
@@ -843,8 +842,8 @@ async fn local_inspect(dir: String, names: Vec<String>) -> Result<Vec<fsops::Inf
 }
 
 #[tauri::command]
-async fn local_stat(path: String) -> Result<fsops::Info, String> {
-    blocking(move || fsops::stat_path(&fsops::LocalFs, true, &path, &|u| u.map(|x| x.to_string()).unwrap_or_default())).await
+async fn local_stat(path: String, follow: Option<bool>) -> Result<fsops::Info, String> {
+    blocking(move || fsops::stat_path(&fsops::LocalFs, true, &path, follow.unwrap_or(false), &|u| u.map(|x| x.to_string()).unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -1158,6 +1157,23 @@ fn disconnect_server(state: State<'_, AppState>, serverId: String, cfg: Option<S
     ssh::clear_secret(&serverId);
 }
 
+static UI_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn ui_ready() {
+    UI_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn hide_main_window(window: tauri::WebviewWindow) {
+    window.hide().ok();
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::TrayIconBuilder;
@@ -1178,7 +1194,17 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     win.set_focus().ok();
                 }
             }
-            "quit" => app.exit(0),
+            "quit" => match app.get_webview_window("main") {
+                Some(win) if UI_READY.load(std::sync::atomic::Ordering::SeqCst) => {
+                    win.show().ok();
+                    win.unminimize().ok();
+                    win.set_focus().ok();
+                    if app.emit("app-quit", ()).is_err() {
+                        app.exit(0);
+                    }
+                }
+                _ => app.exit(0),
+            },
             _ => {}
         })
         .build(app)?;
@@ -1203,8 +1229,10 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                window.hide().ok();
                 api.prevent_close();
+                if !UI_READY.load(std::sync::atomic::Ordering::SeqCst) || window.app_handle().emit("app-close", ()).is_err() {
+                    window.hide().ok();
+                }
             }
         })
         .manage(AppState {
@@ -1213,6 +1241,9 @@ fn main() {
             terms: Arc::new(Mutex::new(HashMap::new())),
         })
         .invoke_handler(tauri::generate_handler![
+            ui_ready,
+            hide_main_window,
+            quit_app,
             conn_log_set_enabled,
             conn_log_info,
             conn_log_clear,

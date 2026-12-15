@@ -1,13 +1,16 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { act, create } from "react-test-renderer";
 import React from "react";
-const { ipc, drag } = vi.hoisted(() => ({ ipc: {}, drag: {} }));
+const { ipc, drag } = vi.hoisted(() => ({ ipc: {}, drag: { on: {} } }));
 vi.mock("./ipc", () => ({ ipc, b64decode: (x) => x, b64encode: (x) => x }));
 vi.mock("./components/UpdateBanner", () => ({ UpdateBanner: () => null }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
-    listen: async () => () => {},
+    listen: async (ev, fn) => {
+      drag.on[ev] = fn;
+      return () => {};
+    },
     onDragDropEvent: async (fn) => {
       drag.fn = fn;
       return () => {};
@@ -91,6 +94,12 @@ async function start() {
     homeDir: async () => "/home",
     localList: async () => [entry("l.txt")],
     sftpList: async () => [entry("r.txt")],
+    uiReady: vi.fn(noop),
+    hideWindow: vi.fn(noop),
+    quitApp: vi.fn(noop),
+    localReadText: async () => ({ text: "hello", lossy: false, mtime: 100, mtimeNs: 0, size: 10 }),
+    localStat: async (p) => ({ name: "l.txt", path: p, ftype: "file", size: 10, mtime: 100, mtimeNs: 0, mode: 0, perms: "", owner: "", children: null, target: null, error: null }),
+    localWriteText: vi.fn(async () => ({ direct: false, warning: null })),
   });
   const { default: App } = await import("./App");
   await step(() => {
@@ -216,4 +225,92 @@ it("closing the last tab shows the start screen", async () => {
   expect(ui.root.findAllByType(TabBar)).toHaveLength(0);
   expect(barButtons()).toHaveLength(0);
   expect(ui.root.findAll((n) => n.children.includes("Выберите сервер слева или нажмите")).length).toBeGreaterThan(0);
+});
+
+const btnText = (label) => ui.root.findAll((n) => typeof n.props.onClick === "function" && n.children.some((c) => c === label))[0];
+const dirtyEditor = async () => {
+  await open(a.id, "files");
+  const r = ui.root.findAll((n) => typeof n.props.className === "string" && n.props.className.startsWith("frow")).find((n) => n.findAllByType("span").some((s) => s.children.join("") === "l.txt"));
+  await step(() => r.props.onDoubleClick());
+  await step(() => ui.root.findByType("textarea").props.onChange({ target: { value: "changed" } }));
+};
+
+it("the app tells the backend the window events are handled and closes to the tray only after the guard", async () => {
+  await start();
+  expect(ipc.uiReady).toHaveBeenCalledTimes(1);
+  await step(() => drag.on["app-close"]());
+  expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
+  await dirtyEditor();
+  await step(() => drag.on["app-close"]());
+  expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
+  await step(() => btnText("Отмена").props.onClick());
+  expect(ipc.hideWindow).toHaveBeenCalledTimes(1);
+  await step(() => drag.on["app-close"]());
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(ipc.hideWindow).toHaveBeenCalledTimes(2);
+});
+
+it("quitting from the tray asks about unsaved text first", async () => {
+  await start();
+  await dirtyEditor();
+  await step(() => drag.on["app-quit"]());
+  expect(ipc.quitApp).not.toHaveBeenCalled();
+  await step(() => drag.on["app-quit"]());
+  expect(ipc.quitApp).not.toHaveBeenCalled();
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(ipc.quitApp).toHaveBeenCalledTimes(1);
+});
+
+it("deleting a server with unsaved text waits for the decision", async () => {
+  await start();
+  await dirtyEditor();
+  await removeServer(0);
+  expect(ipc.disconnect).not.toHaveBeenCalled();
+  await step(() => btnText("Отмена").props.onClick());
+  expect(ipc.disconnect).not.toHaveBeenCalled();
+  expect((await tabsNow()).tabs.some((t) => t.serverId === "a")).toBe(true);
+  await step(() => btnText("Точно удалить?").props.onClick());
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(ipc.disconnect).toHaveBeenCalledWith("a");
+  const { TabBar } = await import("./components/TabBar");
+  expect(ui.root.findAllByType(TabBar)).toHaveLength(0);
+});
+
+it("changing connection parameters with unsaved text asks about the text before the sessions dialog", async () => {
+  await start();
+  await dirtyEditor();
+  const { ServerModal } = await import("./components/ServerModal");
+  await step(() => by("srv-edit")[0].props.onClick({ stopPropagation() {} }));
+  await step(() => ui.root.findByType(ServerModal).props.onSave({ ...a, host: "moved.example" }));
+  expect(textAll()).not.toContain("Параметры подключения изменились");
+  expect(textAll()).toContain("Есть несохранённые изменения");
+  await step(() => btnText("Не сохранять").props.onClick());
+  expect(textAll()).toContain("Параметры подключения изменились");
+});
+
+const textAll = () => ui.root.findAll((n) => n.children.some((c) => typeof c === "string")).map((n) => n.children.filter((c) => typeof c === "string").join("")).join("|");
+
+it("Ctrl+K stays in the editor and does not open the palette over an overlay", async () => {
+  const keys = [];
+  const prev = doc.addEventListener;
+  doc.addEventListener = (type, fn) => type === "keydown" && keys.push(fn);
+  window.addEventListener = (type, fn) => type === "keydown" && keys.push(fn);
+  try {
+    await start();
+    const { Palette } = await import("./components/Palette");
+    const press = (target) => step(() => keys.at(-1)({ ctrlKey: true, key: "k", target, preventDefault() {} }));
+    const inEditor = { closest: (sel) => (sel.includes(".editor-area") ? {} : null) };
+    await press(inEditor);
+    expect(ui.root.findAllByType(Palette)).toHaveLength(0);
+    doc.querySelector = () => ({});
+    await press({ closest: () => null });
+    expect(ui.root.findAllByType(Palette)).toHaveLength(0);
+    delete doc.querySelector;
+    await press({ closest: () => null });
+    expect(ui.root.findAllByType(Palette)).toHaveLength(1);
+  } finally {
+    doc.addEventListener = prev;
+    delete window.addEventListener;
+    window.addEventListener = prev;
+  }
 });

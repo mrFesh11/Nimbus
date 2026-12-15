@@ -8,7 +8,7 @@ export interface Side {
   paths: PathOps;
   ci: boolean;
   list(dir: string): Promise<FileEntry[]>;
-  stat(path: string): Promise<FsInfo>;
+  stat(path: string, follow?: boolean): Promise<FsInfo>;
   makeDir(dir: string, name: string): Promise<void>;
   createFile(dir: string, name: string): Promise<WriteInfo>;
   move(fromDir: string, fromName: string, toDir: string, toName: string): Promise<void>;
@@ -26,7 +26,7 @@ export function localSide(ci: boolean): Side {
     paths: localPaths,
     ci,
     list: (dir) => ipc.localList(dir),
-    stat: (path) => ipc.localStat(path),
+    stat: (path, follow) => ipc.localStat(path, follow),
     makeDir: (dir, name) => ipc.localMakeDir(dir, name),
     createFile: (dir, name) => ipc.localCreateFile(dir, name),
     move: (fd, fn, td, tn) => ipc.localMove(fd, fn, td, tn),
@@ -45,7 +45,7 @@ export function remoteSide(server: ServerCfg): Side {
     paths: remotePaths,
     ci: false,
     list: (dir) => ipc.sftpList(server, dir),
-    stat: (path) => ipc.sftpStat(server, path),
+    stat: (path, follow) => ipc.sftpStat(server, path, follow),
     makeDir: (dir, name) => ipc.sftpMakeDir(server, dir, name),
     createFile: (dir, name) => ipc.sftpCreateFile(server, dir, name),
     move: (fd, fn, td, tn) => ipc.sftpMove(server, fd, fn, td, tn),

@@ -35,6 +35,7 @@ pub struct Meta {
     pub node: Node,
     pub size: u64,
     pub mtime: u64,
+    pub mtime_ns: u32,
     pub mode: u32,
     pub uid: Option<u32>,
 }
@@ -112,6 +113,7 @@ impl TreeOut {
 
 pub trait Tree {
     fn lstat(&self, p: &str) -> Result<Meta, Fail>;
+    fn stat(&self, p: &str) -> Result<Meta, Fail>;
     fn list(&self, p: &str) -> Result<Vec<String>, Fail>;
     fn unlink(&self, p: &str) -> Result<(), Fail>;
     fn rmdir(&self, p: &str) -> Result<(), Fail>;
@@ -253,6 +255,8 @@ pub fn cancel(op_id: &str) -> bool {
 pub struct Target {
     pub name: String,
     pub ftype: String,
+    #[serde(default)]
+    pub recursive: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -268,6 +272,7 @@ pub enum Status {
     Missing,
     Unavailable,
     DeletedPermanently,
+    NotEmpty,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -469,7 +474,8 @@ pub fn expected_ok(expect: &str, node: Node) -> bool {
         "nondir" => node != Node::Dir,
         "dir" => node == Node::Dir,
         "link" => node == Node::Link,
-        _ => node == Node::File || node == Node::Other,
+        "file" => node == Node::File,
+        _ => false,
     }
 }
 
@@ -516,6 +522,51 @@ pub fn check_targets(local: bool, dir: &str, items: &[Target]) -> Result<(), Str
     Ok(())
 }
 
+fn flat_dir(t: &dyn Tree, path: &str, r: &mut ItemReport, report: &mut RemoveReport) {
+    let unknown = |r: &mut ItemReport, report: &mut RemoveReport, m: String| {
+        report.unknown = true;
+        r.status = Status::Unknown;
+        r.code = Some("UNKNOWN".into());
+        r.message = Some(m);
+    };
+    let failed = |r: &mut ItemReport, f: &Fail| {
+        r.status = Status::Failed;
+        r.code = Some(f.code().into());
+        r.message = Some(f.msg().to_string());
+        r.left.push(path.to_string());
+    };
+    let not_empty = |r: &mut ItemReport| {
+        r.status = Status::NotEmpty;
+        r.code = Some("NOT_EMPTY".into());
+        r.left.push(path.to_string());
+    };
+    match t.list(path) {
+        Ok(l) if !l.is_empty() => return not_empty(r),
+        Ok(_) => {}
+        Err(Fail::Missing(m)) => {
+            r.status = Status::Missing;
+            r.code = Some(ERR_NOT_FOUND.into());
+            r.message = Some(m);
+            return;
+        }
+        Err(Fail::Transport(m)) => return unknown(r, report, m),
+        Err(f) => return failed(r, &f),
+    }
+    match t.rmdir(path) {
+        Ok(()) => {
+            r.status = Status::Removed;
+            r.removed = 1;
+            report.removed += 1;
+        }
+        Err(Fail::Missing(_)) => r.status = Status::Removed,
+        Err(Fail::Transport(m)) => unknown(r, report, m),
+        Err(f) => match t.list(path) {
+            Ok(l) if !l.is_empty() => not_empty(r),
+            _ => failed(r, &f),
+        },
+    }
+}
+
 pub fn remove_all(
     t: &dyn Tree,
     local: bool,
@@ -527,7 +578,11 @@ pub fn remove_all(
     check_targets(local, dir, items)?;
     let mut count = 0;
     for it in items {
-        scan(t, &t.join(dir, &it.name), 0, &mut count)?;
+        if it.ftype == "dir" && !it.recursive {
+            count += 1;
+        } else {
+            scan(t, &t.join(dir, &it.name), 0, &mut count)?;
+        }
     }
     let run = Run { t, cancel, done: Cell::new(0), total: count as u64, progress };
     let mut report = RemoveReport { items: Vec::new(), removed: 0, unknown: false, cancelled: false };
@@ -586,6 +641,13 @@ pub fn remove_all(
             report.items.push(r);
             continue;
         }
+        if it.ftype == "dir" && !it.recursive {
+            flat_dir(t, &path, &mut r, &mut report);
+            run.done.set(run.done.get() + 1);
+            (run.progress)(&Progress { done: run.done.get(), total: run.total, name: it.name.clone() });
+            report.items.push(r);
+            continue;
+        }
         let mut w = Walk::default();
         let res = run.entry(&path, 0, &mut w);
         r.removed = w.removed;
@@ -627,6 +689,7 @@ pub struct Info {
     pub ftype: Node,
     pub size: u64,
     pub mtime: u64,
+    pub mtime_ns: u32,
     pub mode: u32,
     pub perms: String,
     pub owner: String,
@@ -635,13 +698,14 @@ pub struct Info {
     pub error: Option<String>,
 }
 
-pub fn stat_one(t: &dyn Tree, path: &str, name: &str, owner: &dyn Fn(Option<u32>) -> String) -> Info {
+pub fn stat_one(t: &dyn Tree, path: &str, name: &str, follow: bool, owner: &dyn Fn(Option<u32>) -> String) -> Info {
     let mut info = Info {
         name: name.to_string(),
         path: path.to_string(),
         ftype: Node::Other,
         size: 0,
         mtime: 0,
+        mtime_ns: 0,
         mode: 0,
         perms: String::new(),
         owner: String::new(),
@@ -649,7 +713,7 @@ pub fn stat_one(t: &dyn Tree, path: &str, name: &str, owner: &dyn Fn(Option<u32>
         target: None,
         error: None,
     };
-    let meta = match t.lstat(path) {
+    let meta = match if follow { t.stat(path) } else { t.lstat(path) } {
         Ok(m) => m,
         Err(Fail::Missing(_)) => {
             info.error = Some(ERR_NOT_FOUND.into());
@@ -663,6 +727,7 @@ pub fn stat_one(t: &dyn Tree, path: &str, name: &str, owner: &dyn Fn(Option<u32>
     info.ftype = meta.node;
     info.size = meta.size;
     info.mtime = meta.mtime;
+    info.mtime_ns = meta.mtime_ns;
     info.mode = meta.mode;
     info.perms = crate::ssh::perms_string(meta.mode & 0o777, meta.node == Node::Dir, meta.node == Node::Link);
     info.owner = owner(meta.uid);
@@ -688,13 +753,13 @@ pub fn inspect(
     for n in names {
         valid_name(local, n)?;
     }
-    Ok(names.iter().map(|n| stat_one(t, &t.join(dir, n), n, owner)).collect())
+    Ok(names.iter().map(|n| stat_one(t, &t.join(dir, n), n, false, owner)).collect())
 }
 
-pub fn stat_path(t: &dyn Tree, local: bool, path: &str, owner: &dyn Fn(Option<u32>) -> String) -> Result<Info, String> {
+pub fn stat_path(t: &dyn Tree, local: bool, path: &str, follow: bool, owner: &dyn Fn(Option<u32>) -> String) -> Result<Info, String> {
     valid_path(local, path)?;
     let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string();
-    Ok(stat_one(t, path, &name, owner))
+    Ok(stat_one(t, path, &name, follow, owner))
 }
 
 pub fn make_dir(fs: &dyn Ops, dir: &str, name: &str) -> Result<(), String> {
@@ -902,12 +967,12 @@ fn local_meta(m: &std::fs::Metadata) -> Meta {
     } else {
         Node::Other
     };
-    let mtime = m
+    let (mtime, mtime_ns) = m
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
     #[cfg(unix)]
     let (mode, uid) = {
         use std::os::unix::fs::MetadataExt;
@@ -915,7 +980,7 @@ fn local_meta(m: &std::fs::Metadata) -> Meta {
     };
     #[cfg(not(unix))]
     let (mode, uid) = (0, None);
-    Meta { node, size: m.len(), mtime, mode, uid }
+    Meta { node, size: m.len(), mtime, mtime_ns, mode, uid }
 }
 
 #[cfg(unix)]
@@ -1258,6 +1323,10 @@ impl Tree for LocalFs {
         std::fs::symlink_metadata(p).map(|m| local_meta(&m)).map_err(Fail::from)
     }
 
+    fn stat(&self, p: &str) -> Result<Meta, Fail> {
+        std::fs::metadata(p).map(|m| local_meta(&m)).map_err(Fail::from)
+    }
+
     fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(p)? {
@@ -1385,12 +1454,16 @@ fn remote_meta(st: &ssh2::FileStat) -> Meta {
         ssh2::FileType::RegularFile => Node::File,
         _ => Node::Other,
     };
-    Meta { node, size: st.size.unwrap_or(0), mtime: st.mtime.unwrap_or(0), mode: st.perm.unwrap_or(0) & 0o7777, uid: st.uid }
+    Meta { node, size: st.size.unwrap_or(0), mtime: st.mtime.unwrap_or(0), mtime_ns: 0, mode: st.perm.unwrap_or(0) & 0o7777, uid: st.uid }
 }
 
 impl Tree for RemoteTree<'_> {
     fn lstat(&self, p: &str) -> Result<Meta, Fail> {
         self.0.lstat(std::path::Path::new(p)).map(|s| remote_meta(&s)).map_err(Fail::from)
+    }
+
+    fn stat(&self, p: &str) -> Result<Meta, Fail> {
+        self.0.stat(std::path::Path::new(p)).map(|s| remote_meta(&s)).map_err(Fail::from)
     }
 
     fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
@@ -1457,28 +1530,56 @@ impl Ops for RemoteTree<'_> {
     }
 }
 
+pub const ERR_NO_TYPE: &str = "Сервер не сообщил тип файла — открыть нельзя";
+pub const ERR_NOT_REGULAR: &str = "Это не обычный файл — редактирование недоступно";
+pub const ERR_TOO_BIG: &str = "Файл слишком большой для редактора (> 4 МБ)";
+
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TextRead {
     pub text: String,
     pub lossy: bool,
+    pub mtime: Option<u64>,
+    pub mtime_ns: u32,
+    pub size: Option<u64>,
+}
+
+pub fn remote_text_gate(perm: Option<u32>, size: Option<u64>) -> Result<(), String> {
+    match perm {
+        None => Err(ERR_NO_TYPE.into()),
+        Some(p) if p & 0o170000 != 0o100000 => Err(ERR_NOT_REGULAR.into()),
+        Some(_) if size.unwrap_or(0) > TEXT_MAX => Err(ERR_TOO_BIG.into()),
+        Some(_) => Ok(()),
+    }
+}
+
+pub fn decode_stamped(buf: Vec<u8>, mtime: Option<u64>, mtime_ns: u32, size: Option<u64>) -> Result<TextRead, String> {
+    let len = buf.len() as u64;
+    let mut r = decode_text(buf)?;
+    if size == Some(len) && mtime.map_or(false, |m| m > 0) {
+        r.mtime = mtime;
+        r.mtime_ns = mtime_ns;
+        r.size = size;
+    }
+    Ok(r)
 }
 
 pub fn decode_text(buf: Vec<u8>) -> Result<TextRead, String> {
     if buf.len() as u64 > TEXT_MAX {
-        return Err("Файл слишком большой для редактора (> 4 МБ)".into());
+        return Err(ERR_TOO_BIG.into());
     }
     if buf.contains(&0) {
         return Err("Бинарный файл — редактирование недоступно".into());
     }
     Ok(match String::from_utf8(buf) {
-        Ok(text) => TextRead { text, lossy: false },
-        Err(e) => TextRead { text: String::from_utf8_lossy(e.as_bytes()).into_owned(), lossy: true },
+        Ok(text) => TextRead { text, lossy: false, mtime: None, mtime_ns: 0, size: None },
+        Err(e) => TextRead { text: String::from_utf8_lossy(e.as_bytes()).into_owned(), lossy: true, mtime: None, mtime_ns: 0, size: None },
     })
 }
 
 pub fn read_text_local(path: &str) -> Result<TextRead, String> {
     valid_path(true, path)?;
-    let not_regular = || "Это не обычный файл — редактирование недоступно".to_string();
+    let not_regular = || ERR_NOT_REGULAR.to_string();
     if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
         return Err(not_regular());
     }
@@ -1496,11 +1597,16 @@ pub fn read_text_local(path: &str) -> Result<TextRead, String> {
     }
     let size = meta.len();
     if size > TEXT_MAX {
-        return Err("Файл слишком большой для редактора (> 4 МБ)".into());
+        return Err(ERR_TOO_BIG.into());
     }
+    let stamp = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()));
     let mut buf = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, TEXT_MAX + 1), &mut buf).map_err(|e| e.to_string())?;
-    decode_text(buf)
+    decode_stamped(buf, stamp.map(|s| s.0), stamp.map_or(0, |s| s.1), Some(size))
 }
 
 pub fn write_text_local(path: &str, content: &str, allow_direct: bool) -> Result<Written, String> {
@@ -1527,7 +1633,7 @@ mod tests {
     fn no_progress(_: &Progress) {}
 
     fn tgt(name: &str, ftype: &str) -> Target {
-        Target { name: name.into(), ftype: ftype.into() }
+        Target { name: name.into(), ftype: ftype.into(), recursive: true }
     }
 
     #[derive(Default)]
@@ -1575,9 +1681,13 @@ mod tests {
         fn lstat(&self, p: &str) -> Result<Meta, Fail> {
             self.log.borrow_mut().push(format!("lstat {p}"));
             match self.nodes.borrow().get(p) {
-                Some((n, _)) => Ok(Meta { node: *n, size: 1, mtime: 0, mode: 0o644, uid: None }),
+                Some((n, _)) => Ok(Meta { node: *n, size: 1, mtime: 0, mtime_ns: 0, mode: 0o644, uid: None }),
                 None => Err(Fail::Missing("no such file".into())),
             }
+        }
+
+        fn stat(&self, p: &str) -> Result<Meta, Fail> {
+            self.lstat(p)
         }
 
         fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
@@ -1629,6 +1739,148 @@ mod tests {
         fn readlink(&self, p: &str) -> Result<String, Fail> {
             Ok(self.nodes.borrow().get(p).and_then(|x| x.1.clone()).unwrap_or_default())
         }
+    }
+
+    fn flat(name: &str, ftype: &str) -> Target {
+        Target { name: name.into(), ftype: ftype.into(), recursive: false }
+    }
+
+    struct Racy(Mem, Cell<bool>);
+
+    impl Tree for Racy {
+        fn lstat(&self, p: &str) -> Result<Meta, Fail> {
+            self.0.lstat(p)
+        }
+        fn stat(&self, p: &str) -> Result<Meta, Fail> {
+            self.0.stat(p)
+        }
+        fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
+            if !self.1.replace(true) {
+                return Ok(Vec::new());
+            }
+            self.0.list(p)
+        }
+        fn unlink(&self, p: &str) -> Result<(), Fail> {
+            self.0.unlink(p)
+        }
+        fn rmdir(&self, p: &str) -> Result<(), Fail> {
+            self.0.rmdir(p)
+        }
+        fn readlink(&self, p: &str) -> Result<String, Fail> {
+            self.0.readlink(p)
+        }
+    }
+
+    #[test]
+    fn non_recursive_dir_is_removed_only_when_empty() {
+        let m = tree();
+        m.add("/e", Node::Dir);
+        let r = rm(&m, &[flat("d", "dir"), flat("e", "dir")]).unwrap();
+        assert_eq!(r.items[0].status, Status::NotEmpty);
+        assert_eq!(r.items[0].left, vec!["/d".to_string()]);
+        assert!(m.has("/d/a") && m.has("/d/sub/b") && m.has("/d"));
+        assert_eq!(r.items[1].status, Status::Removed);
+        assert!(!m.has("/e"));
+        assert_eq!(m.mutations(), 1);
+    }
+
+    #[test]
+    fn non_recursive_dir_filled_after_the_listing_is_not_emptied() {
+        let m = tree();
+        m.add("/e", Node::Dir);
+        let racy = Racy(m, Cell::new(false));
+        racy.0.add("/e/late", Node::File);
+        let r = remove_all(&racy, false, "/", &[flat("e", "dir")], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::NotEmpty);
+        assert!(racy.0.has("/e/late") && racy.0.has("/e"));
+    }
+
+    #[test]
+    fn recursive_flag_still_removes_the_whole_tree() {
+        let m = tree();
+        let r = rm(&m, &[tgt("d", "dir")]).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert!(!m.has("/d"));
+    }
+
+    #[test]
+    fn local_non_recursive_dir_keeps_content() {
+        let d = tmp("flat");
+        std::fs::create_dir_all(d.join("full")).unwrap();
+        std::fs::write(d.join("full/f"), b"x").unwrap();
+        std::fs::create_dir_all(d.join("empty")).unwrap();
+        let items = [flat("full", "dir"), flat("empty", "dir")];
+        let r = remove_all(&LocalFs, true, &s(&d), &items, &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::NotEmpty);
+        assert!(d.join("full/f").exists());
+        assert_eq!(r.items[1].status, Status::Removed);
+        assert!(!d.join("empty").exists());
+        let r = remove_all(&LocalFs, true, &s(&d), &[tgt("full", "dir")], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert!(!d.join("full").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn target_without_recursive_flag_defaults_to_non_recursive() {
+        let t: Target = serde_json::from_str(r#"{"name":"a","ftype":"dir"}"#).unwrap();
+        assert!(!t.recursive);
+        assert_eq!(serde_json::to_string(&Status::NotEmpty).unwrap(), "\"not_empty\"");
+    }
+
+    #[test]
+    fn file_expectation_rejects_special_nodes() {
+        assert!(expected_ok("file", Node::File));
+        assert!(!expected_ok("file", Node::Other));
+        assert!(!expected_ok("file", Node::Dir));
+        assert!(!expected_ok("file", Node::Link));
+        let m = tree();
+        m.add("/pipe", Node::Other);
+        let r = rm(&m, &[tgt("pipe", "file")]).unwrap();
+        assert_eq!(r.items[0].status, Status::Changed);
+        assert_eq!(r.items[0].code.as_deref(), Some("CHANGED"));
+        assert!(m.has("/pipe"));
+    }
+
+    #[test]
+    fn remote_text_gate_names_the_missing_type() {
+        assert_eq!(remote_text_gate(None, Some(1)).unwrap_err(), ERR_NO_TYPE);
+        assert_eq!(remote_text_gate(Some(0o040755), Some(1)).unwrap_err(), ERR_NOT_REGULAR);
+        assert_eq!(remote_text_gate(Some(0o100644), Some(TEXT_MAX + 1)).unwrap_err(), ERR_TOO_BIG);
+        assert!(remote_text_gate(Some(0o100644), None).is_ok());
+    }
+
+    #[test]
+    fn stamp_is_dropped_when_it_cannot_be_trusted() {
+        let ok = decode_stamped(b"abc".to_vec(), Some(100), 5, Some(3)).unwrap();
+        assert_eq!((ok.mtime, ok.mtime_ns, ok.size), (Some(100), 5, Some(3)));
+        assert_eq!(decode_stamped(b"abc".to_vec(), Some(100), 5, Some(4)).unwrap().mtime, None);
+        assert_eq!(decode_stamped(b"abc".to_vec(), None, 0, Some(3)).unwrap().size, None);
+        assert_eq!(decode_stamped(b"abc".to_vec(), Some(0), 0, Some(3)).unwrap().mtime, None);
+        assert_eq!(decode_stamped(b"abc".to_vec(), Some(7), 0, None).unwrap().mtime, None);
+    }
+
+    #[test]
+    fn local_read_stamps_the_opened_file_and_stat_follow_sees_the_link_target() {
+        let d = tmp("stamp");
+        std::fs::write(d.join("real.txt"), "12345").unwrap();
+        let p = s(&d.join("real.txt"));
+        let want = std::fs::metadata(&p).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let r = read_text_local(&p).unwrap();
+        assert_eq!((r.mtime, r.mtime_ns, r.size), (Some(want.as_secs()), want.subsec_nanos(), Some(5)));
+        std::os::unix::fs::symlink("real.txt", d.join("l.txt")).unwrap();
+        let l = s(&d.join("l.txt"));
+        let owner = |_: Option<u32>| String::new();
+        let lr = read_text_local(&l).unwrap();
+        assert_eq!((lr.mtime, lr.mtime_ns, lr.size), (r.mtime, r.mtime_ns, r.size));
+        let follow = stat_path(&LocalFs, true, &l, true, &owner).unwrap();
+        assert_eq!((follow.ftype, follow.size, follow.mtime, follow.mtime_ns), (Node::File, 5, want.as_secs(), want.subsec_nanos()));
+        let plain = stat_path(&LocalFs, true, &l, false, &owner).unwrap();
+        assert_eq!(plain.ftype, Node::Link);
+        std::fs::remove_file(d.join("real.txt")).unwrap();
+        assert_eq!(stat_path(&LocalFs, true, &l, true, &owner).unwrap().error.as_deref(), Some(ERR_NOT_FOUND));
+        assert_eq!(stat_path(&LocalFs, true, &l, false, &owner).unwrap().ftype, Node::Link);
+        std::fs::remove_dir_all(&d).ok();
     }
 
     fn tree() -> Mem {
@@ -2031,7 +2283,7 @@ mod tests {
             assert_eq!(list[1].target.as_deref(), Some("dir"));
         }
         assert_eq!(list[2].error.as_deref(), Some(ERR_NOT_FOUND));
-        assert_eq!(stat_path(&LocalFs, true, &s(&d.join("dir/f")), &owner).unwrap().size, 3);
+        assert_eq!(stat_path(&LocalFs, true, &s(&d.join("dir/f")), false, &owner).unwrap().size, 3);
         assert_eq!(inspect(&LocalFs, true, &s(&d), &["..".into()], &owner).unwrap_err(), ERR_PATH);
         std::fs::remove_dir_all(&d).ok();
     }

@@ -3,7 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
 import { errText } from "../execNote";
-import { checkInspect, itemLine, nearestRemaining, outcome, stillListed, toTargets } from "../deleteFlow";
+import { checkInspect, itemLine, nearestRemaining, outcome, stillListed, toTargets, withRecursive } from "../deleteFlow";
 import type { Side } from "../fileSide";
 import type { BusyPaths } from "../busyPaths";
 import type { FileEntry, FsInfo, FsProgress, RemoveReport, RemoveTarget } from "../types";
@@ -62,6 +62,8 @@ export function useDeleteFlow(opts: DeleteOpts) {
   };
   const [prog, setProg] = useState<{ done: number; total: number; name: string } | null>(null);
   const opIdRef = useRef<string | null>(null);
+  const requesting = useRef(false);
+  const confirming = useRef(false);
 
   useEffect(() => {
     const un = getCurrentWebview().listen<FsProgress>("fs-progress", (e) => {
@@ -77,19 +79,23 @@ export function useDeleteFlow(opts: DeleteOpts) {
     if (o.current.alive()) o.current.refresh(dir, null);
   };
 
-  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean): Promise<void> => {
+  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean, expect?: { dir: string; connKey: string }): Promise<void> => {
     const c = o.current;
-    if (stateRef.current || targets.length === 0) return;
+    if (stateRef.current || requesting.current || targets.length === 0) return;
     const n = c.now();
+    if (expect && (n.dir !== expect.dir || n.connKey !== expect.connKey)) return void c.toast(t("Список устарел: папка обновлена, повторите действие"), true);
     if (n.editing) return void c.toast(t("Завершите ввод адреса"), true);
     if (!n.ready) return void c.toast(t("Дождитесь загрузки списка"), true);
     const side = c.side;
     let infos: FsInfo[];
+    requesting.current = true;
     try {
       infos = await side.inspect(n.dir, targets.map((x) => x.name));
     } catch (e) {
       if (o.current.alive()) o.current.toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
       return;
+    } finally {
+      requesting.current = false;
     }
     if (!o.current.alive()) return;
     const n2 = o.current.now();
@@ -132,17 +138,42 @@ export function useDeleteFlow(opts: DeleteOpts) {
 
   const confirm = async () => {
     const st = stateRef.current;
-    if (!st || st.phase !== "confirm") return;
+    if (!st || st.phase !== "confirm" || confirming.current) return;
     const { ctx } = st;
+    const fresh = () => {
+      const n = o.current.now();
+      return n.connKey === ctx.connKey && n.dir === ctx.dir && n.ready && !n.editing && stillListed(ctx.items, n.files);
+    };
     if (!o.current.alive()) return setState(null);
-    const n = o.current.now();
-    if (n.connKey !== ctx.connKey || n.dir !== ctx.dir || !n.ready || n.editing || !stillListed(ctx.items, n.files)) {
+    if (!fresh()) {
       setState(null);
       return stale(ctx.dir);
     }
     const local = ctx.side.kind === "local";
     if (st.permanent && local && !st.consent) return;
     if (st.permanent && ctx.nonEmpty.length > 0 && !st.dirConsent) return;
+    let infos: FsInfo[];
+    confirming.current = true;
+    try {
+      infos = await ctx.side.inspect(ctx.dir, ctx.items.map((x) => x.name));
+    } catch (e) {
+      if (o.current.alive()) o.current.toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
+      return;
+    } finally {
+      confirming.current = false;
+    }
+    if (stateRef.current !== st) return;
+    if (!o.current.alive()) return setState(null);
+    const v = checkInspect(ctx.items, infos);
+    if (!v.ok || !fresh()) {
+      setState(null);
+      return stale(ctx.dir);
+    }
+    if (st.permanent && v.nonEmpty.some((x) => !ctx.nonEmpty.includes(x))) {
+      setState({ ...st, ctx: { ...ctx, infos, nonEmpty: v.nonEmpty }, dirConsent: false });
+      return void o.current.toast(t("Содержимое папки изменилось: подтвердите удаление вместе с содержимым"), true);
+    }
+    const final = withRecursive(ctx.items, v.nonEmpty, !st.permanent || st.dirConsent);
     const claimed: string[] = [];
     for (const it of ctx.items) {
       if (!o.current.registry.claim(ctx.side.kind, ctx.serverId, ctx.side.paths.join(ctx.dir, it.name))) {
@@ -159,7 +190,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
     let report: RemoveReport | null = null;
     let error: string | null = null;
     try {
-      report = await (st.permanent || !ctx.side.trash ? ctx.side.remove : ctx.side.trash)(ctx.dir, ctx.items, opId);
+      report = await (st.permanent || !ctx.side.trash ? ctx.side.remove : ctx.side.trash)(ctx.dir, final, opId);
     } catch (e) {
       error = errText(e, t);
     } finally {
@@ -254,7 +285,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
                   const names = out.unavailable.map((i) => i.name);
                   const targets = ctx.items.filter((i) => names.includes(i.name));
                   setState(null);
-                  void requestTargets(targets, ctx.order, true);
+                  void requestTargets(targets, ctx.order, true, { dir: ctx.dir, connKey: ctx.connKey });
                 }}
               >
                 {t("Удалить безвозвратно…")}

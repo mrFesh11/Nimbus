@@ -3,7 +3,8 @@ import { useT } from "../i18n";
 import { errText, writeSuffix, writeWarning } from "../execNote";
 import { errCode } from "./transfer";
 import { clearNavGuard, setNavGuard } from "../navGuard";
-import { detectEol, toDisk, toDisplay, type Eol } from "../textEol";
+import { detectEol, hasMixedEol, toDisk, toDisplay, type Eol } from "../textEol";
+import type { FsInfo, TextRead } from "../types";
 import type { Side } from "../fileSide";
 import type { BusyPaths } from "../busyPaths";
 import type { ToastFn } from "./Toasts";
@@ -19,11 +20,20 @@ interface Props {
   onSaved?: () => void;
 }
 
-type Ask = { kind: "leave"; resolve: (go: boolean) => void } | { kind: "changed" } | { kind: "deleted" };
+type Ask = { kind: "leave"; resolve: (go: boolean) => void } | { kind: "changed" } | { kind: "deleted" } | { kind: "unknown" } | { kind: "mixed" };
 interface Base {
   mtime: number;
+  ns: number;
   size: number;
 }
+
+const fromInfo = (i: FsInfo): Base | null => (i.error || !i.mtime ? null : { mtime: i.mtime, ns: i.mtimeNs ?? 0, size: i.size });
+const fromRead = (r: TextRead): Base | null => (r.mtime == null || r.size == null ? null : { mtime: r.mtime, ns: r.mtimeNs ?? 0, size: r.size });
+const ASK_TEXT = {
+  changed: "Файл изменён на диске",
+  deleted: "Файл удалён",
+  unknown: "Не удалось проверить, не изменён ли файл",
+} as const;
 
 const MISSING = /NOT_FOUND|No such file|не найден|os error 2|ENOENT/i;
 
@@ -34,7 +44,14 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [lossy, setLossy] = useState(false);
-  const [ask, setAsk] = useState<Ask | null>(null);
+  const [ask, setAskState] = useState<Ask | null>(null);
+  const askRef = useRef<Ask | null>(null);
+  const setAsk = (a: Ask | null) => {
+    askRef.current = a;
+    setAskState(a);
+  };
+  const [mixed, setMixed] = useState(false);
+  const mixedOk = useRef(false);
   const alive = useRef(true);
   const savingRef = useRef(false);
   const eol = useRef<Eol>("\n");
@@ -43,8 +60,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
 
   const snapshot = async (): Promise<Base | null> => {
     try {
-      const i = await side.stat(path);
-      return i.error ? null : { mtime: i.mtime, size: i.size };
+      return fromInfo(await side.stat(path, true));
     } catch {
       return null;
     }
@@ -54,12 +70,12 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     alive.current = true;
     side
       .readText(path)
-      .then(async (r) => {
+      .then((r) => {
         if (!alive.current) return;
         eol.current = detectEol(r.text);
         const shown = toDisplay(r.text);
-        base.current = await snapshot();
-        if (!alive.current) return;
+        base.current = fromRead(r);
+        setMixed(hasMixedEol(r.text));
         setContent(shown);
         setOriginal(shown);
         setLossy(r.lossy);
@@ -72,14 +88,15 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
       });
     return () => {
       alive.current = false;
+      const a = askRef.current;
+      if (a?.kind === "leave") a.resolve(false);
     };
   }, []);
 
-  const verify = async (): Promise<"ok" | "changed" | "deleted"> => {
-    if (!base.current) return "ok";
+  const verify = async (): Promise<"ok" | "changed" | "deleted" | "unknown"> => {
     let info;
     try {
-      info = await side.stat(path);
+      info = await side.stat(path, true);
     } catch (e) {
       if (MISSING.test(String(e))) return "deleted";
       throw e;
@@ -88,12 +105,18 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
       if (MISSING.test(info.error)) return "deleted";
       throw info.error;
     }
-    return info.mtime !== base.current.mtime || info.size !== base.current.size ? "changed" : "ok";
+    const b = base.current;
+    if (!b) return "unknown";
+    return info.mtime !== b.mtime || (info.mtimeNs ?? 0) !== b.ns || info.size !== b.size ? "changed" : "ok";
   };
 
   const save = async (force = false): Promise<boolean> => {
     if (loading || lossy || savingRef.current) return false;
     if (content === original) return true;
+    if (mixed && !mixedOk.current) {
+      setAsk({ kind: "mixed" });
+      return false;
+    }
     savingRef.current = true;
     setSaving(true);
     let claimed = false;
@@ -122,7 +145,8 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
       toast(`${t("Сохранено")}${writeSuffix(info, t)}`);
       const warn = writeWarning(info, t);
       if (warn) toast(warn);
-      base.current = await snapshot();
+      const after = await snapshot();
+      base.current = after && after.size === new TextEncoder().encode(data).length ? after : null;
       if (alive.current) setOriginal(text);
       onSaved?.();
       return true;
@@ -136,7 +160,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
     }
   };
 
-  const guard = () => new Promise<boolean>((resolve) => setAsk({ kind: "leave", resolve }));
+  const guard = () => (askRef.current || savingRef.current ? Promise.resolve(false) : new Promise<boolean>((resolve) => setAsk({ kind: "leave", resolve })));
 
   useEffect(() => {
     if (!dirty) return;
@@ -187,6 +211,11 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
             {t("Файл не в UTF-8: он открыт только для чтения, иначе при сохранении часть символов была бы повреждена")}
           </div>
         )}
+        {mixed && !lossy && (
+          <div className="editor-ask" role="status">
+            {`${t("Смешанные переводы строк — при сохранении будут приведены к")} ${eol.current === "\r\n" ? "CRLF" : "LF"}`}
+          </div>
+        )}
         {loading ? (
           <div className="ex-state" style={{ flex: 1 }}>
             <span className="spin" style={{ width: 16, height: 16 }} />
@@ -211,9 +240,26 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
             <div className="btn-accent" onClick={() => void answerLeave("save")}>{t("Сохранить")}</div>
           </div>
         )}
-        {(ask?.kind === "changed" || ask?.kind === "deleted") && (
+        {ask?.kind === "mixed" && (
           <div className="editor-ask" role="alertdialog">
-            <span>{ask.kind === "changed" ? t("Файл изменён на диске") : t("Файл удалён")}</span>
+            <span>{`${t("Строки в файле смешанные. Привести все к")} ${eol.current === "\r\n" ? "CRLF" : "LF"}`}</span>
+            <span style={{ flex: 1 }} />
+            <div className="btn-text" onClick={() => setAsk(null)}>{t("Отмена")}</div>
+            <div
+              className="btn-accent"
+              onClick={() => {
+                mixedOk.current = true;
+                setAsk(null);
+                void save();
+              }}
+            >
+              {t("Привести и сохранить")}
+            </div>
+          </div>
+        )}
+        {(ask?.kind === "changed" || ask?.kind === "deleted" || ask?.kind === "unknown") && (
+          <div className="editor-ask" role="alertdialog">
+            <span>{t(ASK_TEXT[ask.kind])}</span>
             <span style={{ flex: 1 }} />
             <div className="btn-text" onClick={() => setAsk(null)}>{t("Отмена")}</div>
             <div
@@ -223,7 +269,7 @@ export function TextEditor({ path, side, serverId, registry, confirmDirect, toas
                 void save(true);
               }}
             >
-              {ask.kind === "changed" ? t("Перезаписать") : t("Создать заново")}
+              {ask.kind === "deleted" ? t("Создать заново") : t("Перезаписать")}
             </div>
           </div>
         )}

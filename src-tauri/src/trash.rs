@@ -101,7 +101,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn tgt(name: &str, ftype: &str) -> Target {
-        Target { name: name.into(), ftype: ftype.into() }
+        Target { name: name.into(), ftype: ftype.into(), recursive: true }
     }
 
     fn tmp(name: &str) -> PathBuf {

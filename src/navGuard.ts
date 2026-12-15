@@ -10,7 +10,19 @@ export function clearNavGuard(g: NavGuard): void {
   if (current === g) current = null;
 }
 
+let pending = false;
+
 export function guarded(go: () => void): void {
-  if (!current) return go();
-  void current().then((ok) => ok && go());
+  const g = current;
+  if (!g) return go();
+  if (pending) return;
+  pending = true;
+  void g()
+    .then((ok) => {
+      pending = false;
+      if (ok) go();
+    })
+    .catch(() => {
+      pending = false;
+    });
 }

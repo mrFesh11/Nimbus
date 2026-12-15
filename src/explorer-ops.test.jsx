@@ -116,7 +116,7 @@ it("delete goes through the shared dialog and reports every object without stopp
   expect(ipc.sftpInspect).toHaveBeenCalledWith(server, "/", ["a.conf", "b.conf"]);
   expect(ipc.sftpRemove).not.toHaveBeenCalled();
   await step(() => btnB("Удалить безвозвратно").props.onClick());
-  expect(ipc.sftpRemove.mock.calls[0].slice(1, 3)).toEqual(["/", [{ name: "a.conf", ftype: "file" }, { name: "b.conf", ftype: "file" }]]);
+  expect(ipc.sftpRemove.mock.calls[0].slice(1, 3)).toEqual(["/", [{ name: "a.conf", ftype: "file", recursive: false }, { name: "b.conf", ftype: "file", recursive: false }]]);
   expect(ipc.sftpDelete).not.toHaveBeenCalled();
   const text = ui.root.findAllByProps({ role: "alertdialog" })[0].findAll((n) => typeof n.children[0] === "string").map((n) => n.children[0]).join("|");
   expect(text).toContain("no rights");

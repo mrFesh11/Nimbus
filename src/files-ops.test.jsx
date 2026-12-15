@@ -77,8 +77,8 @@ beforeEach(() => {
     sftpCreateFile: vi.fn(async (_s, d, n) => (await add("R", d, entry(n)), { direct: false, warning: null })),
     localMove: vi.fn((fd, fn, td, tn) => move("L", fd, fn, td, tn)),
     sftpMove: vi.fn((_s, fd, fn, td, tn) => move("R", fd, fn, td, tn)),
-    localReadText: vi.fn(async (p) => ({ text: fsys.text[p], lossy: false })),
-    sftpReadText: vi.fn(async (_s, p) => ({ text: fsys.text[p], lossy: false })),
+    localReadText: vi.fn(async (p) => ({ text: fsys.text[p], lossy: false, mtime: 100, mtimeNs: 0, size: 10 })),
+    sftpReadText: vi.fn(async (_s, p) => ({ text: fsys.text[p], lossy: false, mtime: 100, mtimeNs: 0, size: 10 })),
     localWriteText: vi.fn(async (p, c) => ((fsys.text[p] = c), { direct: false, warning: null })),
     sftpWriteText: vi.fn(async (_s, p, c) => ((fsys.text[p] = c), { direct: false, warning: null })),
     localStat: vi.fn(async (p) => ({ name: p.split("/").pop(), path: p, ftype: "file", size: 10, mtime: 100, mode: 0o100644, perms: "", owner: "", children: null, target: null, error: null })),
@@ -328,7 +328,7 @@ it("a non-UTF-8 file opens read-only with an explanation", async () => {
 });
 
 it("CRLF files are saved with CRLF", async () => {
-  ipc.localReadText.mockImplementation(async () => ({ text: "a\r\nb\r\n", lossy: false }));
+  ipc.localReadText.mockImplementation(async () => ({ text: "a\r\nb\r\n", lossy: false, mtime: 100, mtimeNs: 0, size: 10 }));
   await openEditor();
   expect(area().props.value).toBe("a\nb\n");
   await step(() => area().props.onChange({ target: { value: "a\nb\nc\n" } }));
@@ -447,4 +447,140 @@ it("scroll position is kept in the tab memory", async () => {
   await step(() => ui.unmount());
   ui = null;
   expect(memory.read("t1", connKey(server)).view.local.scroll).toBe(120);
+});
+
+const statOf = (p, extra = {}) => ({ name: "a.txt", path: p, ftype: "file", size: 10, mtime: 100, mtimeNs: 0, mode: 0, perms: "", owner: "", children: null, target: null, error: null, ...extra });
+const edit = (v) => step(() => area().props.onChange({ target: { value: v } }));
+
+it("the check before saving follows links and the file is read with its own stamp in one call", async () => {
+  await openEditor();
+  expect(ipc.localStat).not.toHaveBeenCalled();
+  await edit("mine");
+  await ctrlS();
+  expect(ipc.localStat).toHaveBeenCalledWith("/home/a.txt", true);
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+});
+
+it("a stamp that was not obtained on open asks instead of silently saving", async () => {
+  ipc.localReadText.mockImplementation(async () => ({ text: "x", lossy: false, mtime: null, mtimeNs: 0, size: null }));
+  await openEditor();
+  await edit("mine");
+  await ctrlS();
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+  expect(textOf(ui.root)).toContain("Не удалось проверить, не изменён ли файл");
+  await step(() => btn("Отмена").props.onClick());
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+  await ctrlS();
+  await step(() => btn("Перезаписать").props.onClick());
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+});
+
+it("a change inside the same second is seen through the nanoseconds", async () => {
+  ipc.localReadText.mockImplementation(async () => ({ text: "x", lossy: false, mtime: 100, mtimeNs: 5, size: 10 }));
+  await openEditor();
+  await edit("mine");
+  ipc.localStat.mockImplementation(async (p) => statOf(p, { mtimeNs: 6 }));
+  await ctrlS();
+  expect(textOf(ui.root)).toContain("Файл изменён на диске");
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+});
+
+it("after a save the new reference is the stat taken right after the write", async () => {
+  await openEditor();
+  await edit("mine");
+  ipc.localStat.mockImplementation(async (p) => statOf(p, { size: 4, mtime: 200 }));
+  ipc.localStat.mockImplementationOnce(async (p) => statOf(p));
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+  await edit("mine2");
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(2);
+  expect(textOf(ui.root)).not.toContain("изменён на диске");
+});
+
+it("a size after the write that does not match what was written makes the next save ask", async () => {
+  await openEditor();
+  await edit("mine");
+  ipc.localStat.mockImplementation(async (p) => statOf(p, { size: 999, mtime: 200 }));
+  ipc.localStat.mockImplementationOnce(async (p) => statOf(p));
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+  await edit("again");
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+  expect(textOf(ui.root)).toContain("Не удалось проверить, не изменён ли файл");
+  await step(() => btn("Перезаписать").props.onClick());
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(2);
+});
+
+it("a failed stat after the write also makes the next save ask", async () => {
+  await openEditor();
+  await edit("mine");
+  ipc.localStat.mockImplementation(async () => Promise.reject("boom"));
+  ipc.localStat.mockImplementationOnce(async (p) => statOf(p));
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+  ipc.localStat.mockImplementation(async (p) => statOf(p, { size: 4, mtime: 200 }));
+  await edit("again");
+  await ctrlS();
+  expect(textOf(ui.root)).toContain("Не удалось проверить, не изменён ли файл");
+});
+
+it("mixed line endings are announced and the first save needs a confirmation", async () => {
+  ipc.localReadText.mockImplementation(async () => ({ text: "a\r\nb\nc\r\n", lossy: false, mtime: 100, mtimeNs: 0, size: 10 }));
+  await openEditor();
+  expect(textOf(ui.root)).toContain("Смешанные переводы строк — при сохранении будут приведены к CRLF");
+  await edit("a\nb\nc\nd");
+  await ctrlS();
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+  expect(textOf(ui.root)).toContain("Привести все к CRLF");
+  await step(() => btn("Отмена").props.onClick());
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+  await ctrlS();
+  await step(() => btn("Привести и сохранить").props.onClick());
+  expect(ipc.localWriteText.mock.calls[0][1]).toBe("a\r\nb\r\nc\r\nd");
+  await edit("again\nx");
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(2);
+});
+
+it("uniform files show no line-ending warning and need no confirmation", async () => {
+  await openEditor();
+  expect(textOf(ui.root)).not.toContain("Смешанные");
+  await edit("mine");
+  await ctrlS();
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+});
+
+it("a second navigation request while the question is open is refused, not left hanging", async () => {
+  const { guarded } = await import("./navGuard");
+  await openEditor();
+  await edit("mine");
+  const first = vi.fn();
+  const second = vi.fn();
+  await step(() => guarded(first));
+  await step(() => guarded(second));
+  await step(() => btn("Не сохранять").props.onClick());
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(second).not.toHaveBeenCalled();
+  const third = vi.fn();
+  await step(() => guarded(third));
+  expect(textOf(ui.root)).toContain("Есть несохранённые изменения");
+  await step(() => btn("Не сохранять").props.onClick());
+  expect(third).toHaveBeenCalledTimes(1);
+});
+
+it("unmounting the editor with the question open releases the guard", async () => {
+  const { guarded } = await import("./navGuard");
+  await openEditor();
+  await edit("mine");
+  const first = vi.fn();
+  await step(() => guarded(first));
+  await step(() => ui.unmount());
+  ui = null;
+  const next = vi.fn();
+  guarded(next);
+  await step(() => Promise.resolve());
+  expect(first).not.toHaveBeenCalled();
+  expect(next).toHaveBeenCalledTimes(1);
 });

@@ -452,7 +452,7 @@ fn dstr() -> String {
 }
 
 fn tgt(name: &str, ftype: &str) -> crate::fsops::Target {
-    crate::fsops::Target { name: name.into(), ftype: ftype.into() }
+    crate::fsops::Target { name: name.into(), ftype: ftype.into(), recursive: true }
 }
 
 fn remove(parent: &str, items: &[crate::fsops::Target]) -> Result<crate::fsops::RemoveReport, String> {
@@ -793,4 +793,59 @@ fn it_fsops_non_utf8_name_is_failed_not_success() {
     assert!(exists_remote("nu"));
     assert_eq!(remove(&dstr(), &[tgt("nu\u{FFFD}", "dir")]).unwrap_err(), "NAME_NOT_UTF8");
     in_container(&format!("rm -rf '{hd}/nu'"));
+}
+
+#[test]
+#[ignore]
+fn it_fsops_non_recursive_dir_is_removed_only_when_empty() {
+    use crate::fsops::{Status, Target};
+    on_tree(|t| crate::fsops::make_dir(t, &dstr(), "nr-full")).unwrap();
+    upload(&dir().join("nr-full").join("f.txt"), b"keep").unwrap();
+    on_tree(|t| crate::fsops::make_dir(t, &dstr(), "nr-empty")).unwrap();
+    let flat = |n: &str| Target { name: n.into(), ftype: "dir".into(), recursive: false };
+    let r = remove(&dstr(), &[flat("nr-full"), flat("nr-empty")]).unwrap();
+    assert_eq!(r.items[0].status, Status::NotEmpty);
+    assert_eq!(r.items[1].status, Status::Removed);
+    assert!(exists_remote("nr-full") && !exists_remote("nr-empty"));
+    assert_eq!(read_remote(&dir().join("nr-full").join("f.txt")), b"keep");
+    let r = remove(&dstr(), &[tgt("nr-full", "dir")]).unwrap();
+    assert_eq!(r.items[0].status, Status::Removed);
+    assert!(!exists_remote("nr-full"));
+}
+
+#[test]
+#[ignore]
+fn it_stat_follows_links_and_the_open_handle_carries_the_stamp() {
+    use crate::fsops::{stat_path, Node};
+    upload(&dir().join("st-real.txt"), b"12345").unwrap();
+    symlink("st-real.txt", &dir().join("st-link.txt"));
+    symlink("st-nowhere.txt", &dir().join("st-dangling.txt"));
+    let owner = |_: Option<u32>| String::new();
+    let link = dir().join("st-link.txt").to_string_lossy().into_owned();
+    let dang = dir().join("st-dangling.txt").to_string_lossy().into_owned();
+    let (plain, follow, gone) = on_tree(|t| {
+        Ok((
+            stat_path(t, false, &link, false, &owner)?,
+            stat_path(t, false, &link, true, &owner)?,
+            stat_path(t, false, &dang, true, &owner)?,
+        ))
+    })
+    .unwrap();
+    assert_eq!(plain.ftype, Node::Link);
+    assert_eq!((follow.ftype, follow.size), (Node::File, 5));
+    assert!(follow.mtime > 0);
+    assert!(gone.error.is_some());
+    let (st, read) = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+        let sftp = sess.sftp().map_err(|e| e.to_string())?;
+        let mut f = sftp.open(Path::new(&link)).map_err(|e| e.to_string())?;
+        let st = f.stat().map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        let r = crate::fsops::decode_stamped(buf, st.mtime, 0, st.size)?;
+        Ok((st, r))
+    })
+    .unwrap();
+    assert_eq!(st.size, Some(5));
+    assert_eq!((read.text.as_str(), read.mtime, read.size), ("12345", Some(follow.mtime), Some(5)));
+    in_container(&format!("cd '{}' && rm -f st-real.txt st-link.txt st-dangling.txt", host_dir()));
 }

@@ -14,3 +14,14 @@ describe("textEol", () => {
     expect(toDisk("a\nb", "\n")).toBe("a\nb");
   });
 });
+
+import { hasMixedEol } from "./textEol";
+
+describe("hasMixedEol", () => {
+  it("sees both endings and nothing else", () => {
+    expect(hasMixedEol("a\r\nb\nc")).toBe(true);
+    expect(hasMixedEol("a\r\nb\r\n")).toBe(false);
+    expect(hasMixedEol("a\nb\n")).toBe(false);
+    expect(hasMixedEol("abc")).toBe(false);
+  });
+});

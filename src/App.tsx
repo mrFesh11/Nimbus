@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { guarded } from "./navGuard";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
@@ -332,18 +333,19 @@ function AppInner() {
   const saveServer = useCallback((cfg: ServerCfg) => {
     const old = serversRef.current.find((s) => s.id === cfg.id);
     if (old && connKey(old) !== connKey(cfg)) {
-      const count = tabsRef.current.filter(
-        (x) => x.serverId === cfg.id && (x.mode === "terminal" || x.mode === "files" || x.mode === "explorer")
-      ).length;
-      if (count > 0) {
-        setPendingSave({ cfg, count });
-        return;
-      }
+      guarded(() => {
+        const count = tabsRef.current.filter(
+          (x) => x.serverId === cfg.id && (x.mode === "terminal" || x.mode === "files" || x.mode === "explorer")
+        ).length;
+        if (count > 0) setPendingSave({ cfg, count });
+        else void applySave(cfg, false);
+      });
+      return;
     }
     void applySave(cfg, false);
   }, [applySave]);
 
-  const deleteServer = useCallback((id: string) => {
+  const deleteServer = useCallback((id: string) => guarded(() => {
     setServers((ss) => ss.filter((s) => s.id !== id));
     setServerOrder((o) => o.filter((x) => x !== id));
     const r = removeServerTabs(tabsRef.current, activeTabIdRef.current, id);
@@ -352,7 +354,22 @@ function AppInner() {
     engine.remove(id);
     setServerModal(null);
     ipc.disconnect(id).catch(() => {});
-  }, [engine]);
+  }), [engine]);
+
+  useEffect(() => {
+    let subs: Promise<() => void>[] = [];
+    try {
+      const w = getCurrentWebview();
+      subs = [
+        w.listen("app-close", () => guarded(() => void ipc.hideWindow().catch(() => {}))),
+        w.listen("app-quit", () => guarded(() => void ipc.quitApp().catch(() => {}))),
+      ];
+      void Promise.all(subs).then(() => ipc.uiReady()).catch(() => {});
+    } catch {}
+    return () => {
+      subs.forEach((p) => void p.then((u) => u()).catch(() => {}));
+    };
+  }, []);
 
   const submitSecret = useCallback(async (value: string, remember: boolean) => {
     const p = secretPromptRef.current;
@@ -393,6 +410,9 @@ function AppInner() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        const inEditor = !!(e.target as Element | null)?.closest?.(".editor-area");
+        const overlay = !palette && !!document.querySelector?.(".overlay");
+        if (inEditor || overlay) return;
         e.preventDefault();
         setPalette((p) => !p);
       } else if ((e.ctrlKey || e.metaKey) && /^[1-9]$/.test(e.key)) {
@@ -407,7 +427,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs, selectTab]);
+  }, [tabs, selectTab, palette]);
 
   const shownServers = useMemo(() => ordered(servers, serverOrder), [servers, serverOrder]);
 

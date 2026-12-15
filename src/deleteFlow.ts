@@ -27,6 +27,10 @@ export function toTargets(entries: readonly FileEntry[]): RemoveTarget[] {
   return out;
 }
 
+export function withRecursive(items: readonly RemoveTarget[], nonEmpty: readonly string[], consent: boolean): RemoveTarget[] {
+  return items.map((it) => ({ ...it, recursive: it.ftype === "dir" && nonEmpty.includes(it.name) && consent }));
+}
+
 export function stillListed(items: readonly RemoveTarget[], files: readonly FileEntry[]): boolean {
   return items.every((it) => files.some((f) => f.name === it.name && f.ftype === it.ftype));
 }
@@ -53,6 +57,7 @@ const STATUS_TEXT: Record<string, string> = {
   changed: "объект изменился, пропущен",
   missing: "уже отсутствует",
   unavailable: "корзина недоступна",
+  not_empty: "папка не пуста, ничего не удалено",
 };
 
 export function itemLine(it: RemoveItem, tr: (s: string) => string): string {

@@ -67,15 +67,18 @@ export const ipc = {
   sftpMkdir: (cfg: ServerCfg, path: string) => invoke<void>("sftp_mkdir", { cfg, path }),
   localList: (path: string) => invoke<FileEntry[]>("local_list", { path }),
   sftpInspect: (cfg: ServerCfg, dir: string, names: string[]) => invoke<FsInfo[]>("sftp_inspect", { cfg, dir, names }),
-  sftpStat: (cfg: ServerCfg, path: string) => invoke<FsInfo>("sftp_stat", { cfg, path }),
+  sftpStat: (cfg: ServerCfg, path: string, follow = false) => invoke<FsInfo>("sftp_stat", { cfg, path, follow }),
   localInspect: (dir: string, names: string[]) => invoke<FsInfo[]>("local_inspect", { dir, names }),
-  localStat: (path: string) => invoke<FsInfo>("local_stat", { path }),
+  localStat: (path: string, follow = false) => invoke<FsInfo>("local_stat", { path, follow }),
   sftpRemove: (cfg: ServerCfg, dir: string, items: RemoveTarget[], opId: string) =>
     invoke<RemoveReport>("sftp_remove", { cfg, dir, items, opId }),
   localRemove: (dir: string, items: RemoveTarget[], opId: string) =>
     invoke<RemoveReport>("local_remove", { dir, items, opId }),
   localTrash: (dir: string, items: RemoveTarget[], opId: string) =>
     invoke<RemoveReport>("local_trash", { dir, items, opId }),
+  uiReady: () => invoke<void>("ui_ready"),
+  hideWindow: () => invoke<void>("hide_main_window"),
+  quitApp: () => invoke<void>("quit_app"),
   opCancel: (opId: string) => invoke<boolean>("op_cancel", { opId }),
   sftpMakeDir: (cfg: ServerCfg, dir: string, name: string) => invoke<void>("sftp_make_dir", { cfg, dir, name }),
   sftpCreateFile: (cfg: ServerCfg, dir: string, name: string) => invoke<WriteInfo>("sftp_create_file", { cfg, dir, name }),
