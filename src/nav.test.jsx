@@ -366,7 +366,8 @@ it("quit while the editor is saving is not a cancel: the exit state stays, a not
   expect(ipc.closeAck).toHaveBeenCalledWith(11);
   expect(ipc.closeDone).not.toHaveBeenCalled();
   expect(ipc.quitApp).not.toHaveBeenCalled();
-  expect(textAll()).toContain("Идёт сохранение — нажмите «Выход» ещё раз, чтобы выйти без сохранения");
+  const quitLabel = typeof navigator !== "undefined" && /mac/i.test(navigator.platform ?? "") ? "⌘Q" : "«Выход»";
+  expect(textAll()).toContain(`Идёт сохранение — нажмите ${quitLabel} ещё раз, чтобы выйти без сохранения`);
   await step(() => drag.on["app-quit"]({ payload: 12 }));
   expect(ipc.closeDone).not.toHaveBeenCalled();
   await step(() => release());

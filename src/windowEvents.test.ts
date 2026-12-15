@@ -27,7 +27,8 @@ describe("window events and the editor guard", () => {
     expect(ipc.closeAck).toHaveBeenCalledWith(5);
     expect(ipc.closeDone).not.toHaveBeenCalled();
     expect(ipc.quitApp).not.toHaveBeenCalled();
-    expect(notice).toHaveBeenCalledWith(busyNotice("quit", "saving", false));
+    const mac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform ?? "");
+    expect(notice).toHaveBeenCalledWith(busyNotice("quit", "saving", mac));
   });
   it("an explicit cancel calls closeDone and shows no notice", async () => {
     const notice = vi.fn();

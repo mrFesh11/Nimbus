@@ -730,16 +730,6 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
               onKeyDown={(e) => e.key === "Escape" && u.setQ("")}
             />
           </div>
-          {count > 0 && (
-            <div className="pane-sel">
-              <span><b>{count}</b> {t("выбрано")}</span>
-              <span style={{ flex: 1 }} />
-              {oneEntry && <span className="link" onClick={() => ops[side].rename(pane.path, oneEntry)}>{t("Переименовать")}</span>}
-              {oneEntry && <span className="link" onClick={() => ops[side].props(pane.path, oneEntry.name)}>{t("Свойства")}</span>}
-              <span className="link" onClick={() => u.setSel(EMPTY_SELECTION)}>{t("Снять")}</span>
-              <span className="link pane-del" role="button" onClick={() => requestDelete(side, selNames(side))}>{t("Удалить")}</span>
-            </div>
-          )}
         </div>
         {!pane.failed && (
           <div className="pane-cols" style={{ gridTemplateColumns: cols }}>
@@ -793,6 +783,20 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           ))}
           {ready && rows[side].every((f) => f.name === "..") && (
             <div className="pane-empty">{u.q.trim() ? t("Ничего не найдено") : t("Папка пуста")}</div>
+          )}
+        </div>
+        <div className="pane-sel">
+          {count > 0 ? (
+            <>
+              <span><b>{count}</b> {t("выбрано")}</span>
+              <span style={{ flex: 1 }} />
+              {oneEntry && <span className="link" onClick={() => ops[side].rename(pane.path, oneEntry)}>{t("Переименовать")}</span>}
+              {oneEntry && <span className="link" onClick={() => ops[side].props(pane.path, oneEntry.name)}>{t("Свойства")}</span>}
+              <span className="link" onClick={() => u.setSel(EMPTY_SELECTION)}>{t("Снять")}</span>
+              <span className="link pane-del" role="button" onClick={() => requestDelete(side, selNames(side))}>{t("Удалить")}</span>
+            </>
+          ) : (
+            ready && <span>{t("Объектов")}: {rows[side].length - (root ? 0 : 1)}</span>
           )}
         </div>
         {menu && <FileMenu x={u.menu!.x} y={u.menu!.y} title={menu.title} items={menu.items} onClose={() => u.setMenu(null)} />}

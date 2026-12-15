@@ -396,7 +396,7 @@ it("rename holds both the source and the target while it runs", async () => {
   await keys(0, { key: "F2" });
   await type("z.txt");
   const pendingEnter = enter();
-  await step(() => new Promise((r) => setTimeout(r, 10)));
+  await new Promise((r) => setTimeout(r, 10));
   expect(busy.has("local", "a", "/home/a.txt")).toBe(true);
   expect(busy.has("local", "a", "/home/z.txt")).toBe(true);
   release();

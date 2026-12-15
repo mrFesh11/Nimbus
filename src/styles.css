@@ -651,7 +651,12 @@ input[type="checkbox"] { width: auto; padding: 0; margin: 0; accent-color: var(-
 }
 .pane-th { cursor: pointer; user-select: none; }
 .pane-th:hover { color: var(--text); }
-.pane-sel { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+.pane-sel {
+  flex: 0 0 30px; min-width: 0; display: flex; align-items: center; gap: 10px;
+  padding: 0 14px; border-top: 1px solid var(--border2); font-size: 11.5px; color: var(--muted);
+  white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+}
+.pane-sel > span { flex-shrink: 0; }
 .pane-empty { padding: 28px 10px; text-align: center; font-size: 12px; color: var(--dim); }
 .ctx-title {
   padding: 5px 10px 7px; font-size: 10.5px; color: var(--dim); border-bottom: 1px solid var(--border);
