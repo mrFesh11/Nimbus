@@ -432,3 +432,314 @@ fn it_need_direct_in_unwritable_directory_keeps_target() {
     assert!(c.to_lowercase().contains("permission denied"), "{c}");
     std::fs::remove_dir_all(&s).ok();
 }
+
+fn on_tree<T>(f: impl Fn(&crate::fsops::RemoteTree) -> Result<T, String>) -> Result<T, String> {
+    ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+        let sftp = sess.sftp().map_err(|e| e.to_string())?;
+        f(&crate::fsops::RemoteTree(&sftp))
+    })
+}
+
+fn at(name: &str) -> String {
+    dir().join(name).to_string_lossy().into_owned()
+}
+
+fn dstr() -> String {
+    dir().to_string_lossy().into_owned()
+}
+
+fn tgt(name: &str, ftype: &str) -> crate::fsops::Target {
+    crate::fsops::Target { name: name.into(), ftype: ftype.into() }
+}
+
+fn remove(parent: &str, items: &[crate::fsops::Target]) -> Result<crate::fsops::RemoveReport, String> {
+    on_tree(|t| {
+        crate::fsops::remove_all(t, false, parent, items, &std::sync::atomic::AtomicBool::new(false), &|_| {})
+    })
+}
+
+fn symlink(target: &str, link: &Path) {
+    ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+        let sftp = sess.sftp().map_err(|e| e.to_string())?;
+        sftp.symlink(Path::new(target), link).map_err(|e| e.to_string())
+    })
+    .unwrap();
+}
+
+fn in_container(script: &str) {
+    let st = Command::new("docker")
+        .args(["exec", "-u", &env("NIMBUS_IT_USER"), &env("NIMBUS_IT_CONTAINER"), "sh", "-c", script])
+        .status()
+        .unwrap();
+    assert!(st.success(), "container script failed: {script}");
+}
+
+fn host_dir() -> String {
+    std::env::var("NIMBUS_IT_HOSTDIR").unwrap_or_else(|_| dstr())
+}
+
+fn exists_remote(name: &str) -> bool {
+    names().iter().any(|n| n == name)
+}
+
+#[test]
+#[ignore]
+fn it_fsops_mkdir_create_rename_copy_move_delete_file() {
+    use crate::fsops;
+    let base = "fs1 папка";
+    let b = at(base);
+    on_tree(|t| fsops::make_dir(t, &dstr(), base)).unwrap();
+    assert_eq!(on_tree(|t| fsops::make_dir(t, &dstr(), base)).unwrap_err(), "CONFLICT");
+    on_tree(|t| fsops::create_file(t, &b, "новый файл.txt")).unwrap();
+    assert_eq!(on_tree(|t| fsops::create_file(t, &b, "новый файл.txt")).unwrap_err(), "CONFLICT");
+    assert_eq!(on_tree(|t| fsops::make_dir(t, &b, "новый файл.txt")).unwrap_err(), "CONFLICT");
+    assert_eq!(stat(&dir().join(base).join("новый файл.txt")).size, Some(0));
+    upload(&dir().join(base).join("a.txt"), b"hello").unwrap();
+
+    on_tree(|t| fsops::move_item(t, &b, "a.txt", &b, "b.txt")).unwrap();
+    assert!(!names().iter().any(|n| n == "a.txt"));
+    assert_eq!(read_remote(&dir().join(base).join("b.txt")), b"hello");
+    assert_eq!(on_tree(|t| fsops::move_item(t, &b, "b.txt", &b, "новый файл.txt")).unwrap_err(), "CONFLICT");
+    assert_eq!(read_remote(&dir().join(base).join("b.txt")), b"hello");
+    assert_eq!(on_tree(|t| fsops::move_item(t, &b, "ghost", &b, "x")).unwrap_err(), "NOT_FOUND");
+
+    on_tree(|t| fsops::make_dir(t, &b, "copy")).unwrap();
+    let bc = format!("{b}/copy");
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+    let r = on_tree(|t| fsops::copy_item(t, &b, "b.txt", &bc, "b.txt", create, &flag, &|_| {})).unwrap();
+    assert_eq!(r.count, 1);
+    assert_eq!(read_remote(&dir().join(base).join("copy/b.txt")), b"hello");
+    assert_eq!(on_tree(|t| fsops::copy_item(t, &b, "b.txt", &bc, "b.txt", create, &flag, &|_| {})).unwrap_err(), "CONFLICT");
+
+    assert_eq!(on_tree(|t| fsops::move_item(t, &b, "copy", &bc, "copy")).unwrap_err(), "INSIDE_SELF");
+    assert_eq!(on_tree(|t| fsops::move_item(t, &b, "copy", &format!("{bc}/deeper"), "x")).unwrap_err(), "INSIDE_SELF");
+    assert_eq!(on_tree(|t| fsops::copy_item(t, &b, "copy", &bc, "again", create, &flag, &|_| {})).unwrap_err(), "INSIDE_SELF");
+
+    symlink("b.txt", &dir().join(base).join("copy/ln"));
+    let r = on_tree(|t| fsops::copy_item(t, &b, "copy", &b, "copy2", create, &flag, &|_| {})).unwrap();
+    assert_eq!(r.count, 1);
+    assert_eq!(r.skipped.len(), 1);
+    assert_eq!(read_remote(&dir().join(base).join("copy2/b.txt")), b"hello");
+
+    on_tree(|t| fsops::move_item(t, &b, "b.txt", &bc, "moved.txt")).unwrap();
+    assert_eq!(read_remote(&dir().join(base).join("copy/moved.txt")), b"hello");
+
+    assert!(parts().iter().all(|p| p.contains("abort")), "{:?}", parts());
+    let r = remove(&b, &[tgt("новый файл.txt", "file")]).unwrap();
+    assert_eq!(r.items[0].status, crate::fsops::Status::Removed);
+    let r = remove(&dstr(), &[tgt(base, "dir")]).unwrap();
+    assert_eq!(r.items[0].status, crate::fsops::Status::Removed, "{:?}", r.items[0]);
+    assert!(!exists_remote(base));
+}
+
+#[test]
+#[ignore]
+fn it_fsops_remove_link_keeps_target_and_nonempty_tree_goes() {
+    use crate::fsops::Status;
+    let outside = "fs2-outside";
+    on_tree(|t| crate::fsops::make_dir(t, &dstr(), outside)).unwrap();
+    upload(&dir().join(outside).join("precious.txt"), b"precious").unwrap();
+    let tree = "fs2-tree";
+    on_tree(|t| crate::fsops::make_dir(t, &dstr(), tree)).unwrap();
+    on_tree(|t| crate::fsops::make_dir(t, &at(tree), "inner")).unwrap();
+    upload(&dir().join(tree).join("inner/deep.txt"), b"deep").unwrap();
+    upload(&dir().join(tree).join("top.txt"), b"top").unwrap();
+    symlink(&at(outside), &dir().join(tree).join("dirlink"));
+    symlink("top.txt", &dir().join(tree).join("filelink"));
+    symlink("nowhere", &dir().join(tree).join("dangling"));
+
+    let r = remove(&at(tree), &[tgt("dirlink", "dir")]).unwrap();
+    assert_eq!(r.items[0].status, Status::Changed);
+    assert_eq!(read_remote(&dir().join(outside).join("precious.txt")), b"precious");
+    let r = remove(&at(tree), &[tgt("top.txt", "dir")]).unwrap();
+    assert_eq!(r.items[0].status, Status::Changed);
+    assert_eq!(read_remote(&dir().join(tree).join("top.txt")), b"top");
+
+    let r = remove(&at(tree), &[tgt("filelink", "link")]).unwrap();
+    assert_eq!(r.items[0].status, Status::Removed);
+    assert_eq!(read_remote(&dir().join(tree).join("top.txt")), b"top");
+
+    let r = remove(&dstr(), &[tgt(tree, "dir")]).unwrap();
+    println!("IT remove tree: {:?}", r.items[0]);
+    assert_eq!(r.items[0].status, Status::Removed);
+    assert!(r.removed >= 6);
+    assert!(!exists_remote(tree));
+    assert_eq!(read_remote(&dir().join(outside).join("precious.txt")), b"precious");
+    let r = remove(&dstr(), &[tgt(outside, "dir")]).unwrap();
+    assert_eq!(r.items[0].status, Status::Removed);
+}
+
+#[test]
+#[ignore]
+fn it_fsops_denied_child_gives_partial_with_left_list() {
+    use crate::fsops::Status;
+    let before = names();
+    assert!(before.iter().any(|n| n == "denied"), "seed has no denied/ tree");
+    let r = remove(&dstr(), &[tgt("denied", "dir")]).unwrap();
+    let it = &r.items[0];
+    println!("IT denied: {it:?}");
+    assert_eq!(it.status, Status::Partial);
+    assert_eq!(it.code.as_deref(), Some("DENIED"));
+    assert!(it.left.iter().any(|l| l.ends_with("denied/keep/inner.txt")));
+    assert!(it.left.iter().any(|l| l.ends_with("denied/keep")) && it.left.iter().any(|l| l.ends_with("/denied")));
+    assert!(it.removed >= 1);
+    assert_eq!(read_remote(&dir().join("denied/keep/inner.txt")), b"old\n");
+    assert!(!parts().iter().any(|p| p.contains("mine")));
+}
+
+#[test]
+#[ignore]
+fn it_fsops_denied_single_file_is_failed_not_partial() {
+    use crate::fsops::Status;
+    let r = remove(&at("ro"), &[tgt("locked.txt", "file")]).unwrap();
+    println!("IT denied file: {:?}", r.items[0]);
+    assert_eq!(r.items[0].status, Status::Failed);
+    assert_eq!(r.items[0].code.as_deref(), Some("DENIED"));
+    assert_eq!(r.items[0].left.len(), 1);
+    assert!(exists_remote("ro"));
+}
+
+#[test]
+#[ignore]
+fn it_fsops_root_and_dotdot_are_refused_before_any_action() {
+    let before = names();
+    for (parent, items) in [
+        ("/", vec![]),
+        ("/", vec![tgt("..", "dir")]),
+        ("/", vec![tgt("", "dir")]),
+        ("/", vec![tgt(".", "dir")]),
+        (&format!("{}/..", dstr()), vec![tgt("x", "file")]),
+        (&format!("{}/sub/../", dstr()), vec![tgt("x", "file")]),
+        ("relative", vec![tgt("x", "file")]),
+    ] {
+        assert_eq!(remove(parent, &items).unwrap_err(), "PATH_INVALID", "{parent} {items:?}");
+    }
+    assert_eq!(remove(&dstr(), &[tgt("a/b", "file")]).unwrap_err(), "PATH_INVALID");
+    assert_eq!(remove(&dstr(), &[tgt("a\0b", "file")]).unwrap_err(), "PATH_INVALID");
+    assert_eq!(crate::split_remote("/").unwrap_err(), "PATH_INVALID");
+    assert_eq!(crate::split_remote("/a/..").unwrap_err(), "PATH_INVALID");
+    assert_eq!(crate::split_remote("/a/b/").unwrap(), ("/a".to_string(), "b".to_string()));
+    assert_eq!(names(), before);
+}
+
+#[test]
+#[ignore]
+fn it_fsops_connection_drop_during_big_tree_removal_is_unknown_without_retry() {
+    use crate::fsops::Status;
+    for attempt in 0..3 {
+        let big = format!("big{attempt}");
+        let after = format!("after{attempt}.txt");
+        let hd = host_dir();
+        in_container(&format!(
+            "cd '{hd}' && rm -rf '{big}' && mkdir '{big}' && cd '{big}' && for d in $(seq 1 30); do mkdir d$d; for f in $(seq 1 100); do echo x > d$d/f$f; done; done && cd .. && echo keep > '{after}'"
+        ));
+        let total_before = names().len();
+        let calls = std::cell::Cell::new(0);
+        let killed = std::cell::Cell::new(false);
+        let items = [tgt(&big, "dir"), tgt(&after, "file")];
+        let res = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+            calls.set(calls.get() + 1);
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            crate::fsops::remove_all(&crate::fsops::RemoteTree(&sftp), false, &dstr(), &items, &std::sync::atomic::AtomicBool::new(false), &|_| {
+                if !killed.replace(true) {
+                    kill_session();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            })
+        });
+        let r = res.unwrap();
+        println!("IT drop attempt {attempt}: {:?} / {:?} (calls {})", r.items[0].status, r.items[1].status, calls.get());
+        assert_eq!(calls.get(), 1, "the operation must not be retried");
+        if r.items[0].status != Status::Unknown {
+            in_container(&format!("rm -rf '{hd}/{big}' '{hd}/{after}'"));
+            continue;
+        }
+        assert!(r.unknown);
+        assert_eq!(r.items[1].status, Status::NotStarted);
+        assert!(r.items[0].left.is_empty());
+        assert!(exists_remote(&after), "the second item must be untouched");
+        assert!(exists_remote(&big), "the tree is partially removed, not gone");
+        assert!(names().len() <= total_before);
+        let left = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            Ok(sftp.readdir(&dir().join(&big)).map_err(|e| e.to_string())?.len())
+        })
+        .unwrap();
+        println!("IT drop: {left} of 30 subfolders still present");
+        in_container(&format!("rm -rf '{hd}/{big}' '{hd}/{after}'"));
+        return;
+    }
+    panic!("INCONCLUSIVE: the break never happened in 3 attempts");
+}
+
+#[test]
+#[ignore]
+fn it_fsops_cancel_by_op_id_stops_the_queue() {
+    use crate::fsops::Status;
+    let hd = host_dir();
+    in_container(&format!("cd '{hd}' && rm -rf cx1 cx2 && mkdir cx1 cx2 && for f in $(seq 1 60); do echo x > cx1/f$f; done"));
+    let (flag, _g) = crate::fsops::begin("it-cancel-1").unwrap();
+    let items = [tgt("cx1", "dir"), tgt("cx2", "dir")];
+    let r = on_tree(|t| {
+        crate::fsops::remove_all(t, false, &dstr(), &items, &flag, &|_| {
+            crate::fsops::cancel("it-cancel-1");
+        })
+    })
+    .unwrap();
+    assert!(r.cancelled);
+    assert_eq!(r.items[0].status, Status::Partial);
+    assert_eq!(r.items[1].status, Status::Cancelled);
+    assert!(exists_remote("cx2") && exists_remote("cx1"));
+    assert!(r.items[0].left.iter().any(|l| l.ends_with("/cx1")));
+    in_container(&format!("rm -rf '{hd}/cx1' '{hd}/cx2'"));
+}
+
+#[test]
+#[ignore]
+fn it_fsops_cyrillic_name_roundtrip_by_sha256() {
+    use crate::fsops;
+    let s = scratch("cyr");
+    let name = "отчёт за май (копия).txt";
+    let src = s.join(name);
+    std::fs::write(&src, pattern(300 * 1024, 77)).unwrap();
+    let remote = dir().join(name);
+    upload_from(&remote, &mut std::fs::File::open(&src).unwrap()).unwrap();
+    let back1 = s.join("back1");
+    std::fs::create_dir_all(&back1).unwrap();
+    download(&remote, &back1.join(name)).unwrap();
+    assert_eq!(sha(&src), sha(&back1.join(name)));
+
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+    on_tree(|t| fsops::copy_item(t, &dstr(), name, &dstr(), "отчёт за май (копия) 2.txt", create, &flag, &|_| {})).unwrap();
+    on_tree(|t| fsops::move_item(t, &dstr(), "отчёт за май (копия) 2.txt", &dstr(), "итог 'финал' $x.txt")).unwrap();
+    let back2 = s.join("back2.txt");
+    download(&dir().join("итог 'финал' $x.txt"), &back2).unwrap();
+    println!("IT cyr: {} == {}", sha(&src), sha(&back2));
+    assert_eq!(sha(&src), sha(&back2));
+    let r = remove(&dstr(), &[tgt(name, "file"), tgt("итог 'финал' $x.txt", "file")]).unwrap();
+    assert!(r.items.iter().all(|i| i.status == crate::fsops::Status::Removed));
+    assert!(parts().iter().all(|p| p.contains("abort")), "{:?}", parts());
+    std::fs::remove_dir_all(&s).ok();
+}
+
+#[test]
+#[ignore]
+fn it_first_list_time_and_owner_wait() {
+    let owners: ssh::OwnersMap = Arc::new(Mutex::new(HashMap::new()));
+    let controls = fresh();
+    let c = cfg();
+    let key = ssh::pool_key(&c);
+    let path = dstr();
+    let t0 = std::time::Instant::now();
+    let first = ssh::with_session(&controls, &c, Retry::Safe, |sess| crate::list_remote(&owners, sess, &key, &path)).unwrap();
+    let d1 = t0.elapsed();
+    let t1 = std::time::Instant::now();
+    let second = ssh::with_session(&controls, &c, Retry::Safe, |sess| crate::list_remote(&owners, sess, &key, &path)).unwrap();
+    let d2 = t1.elapsed();
+    let resolved = owners.lock().unwrap().get(&key).map(|m| m.len()).unwrap_or(0);
+    println!("IT first sftp_list: {d1:?} ({} entries), second: {d2:?} ({} entries), owner names resolved: {resolved}", first.len(), second.len());
+    assert!(d1 < std::time::Duration::from_secs(8), "first list too slow: {d1:?}");
+    assert!(d2 < std::time::Duration::from_secs(2), "cached list too slow: {d2:?}");
+}

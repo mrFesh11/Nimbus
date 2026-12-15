@@ -3,6 +3,7 @@
 mod atomic;
 mod conn_log;
 mod exec_core;
+mod fsops;
 #[cfg(test)]
 mod it_sftp;
 mod ssh;
@@ -12,6 +13,7 @@ mod vault;
 use base64::Engine;
 use serde::Serialize;
 use ssh::{ControlMap, ExecOut, OwnersMap, Retry, ServerCfg};
+use std::sync::atomic::AtomicBool;
 use ssh2::FileStat;
 use std::collections::HashMap;
 use std::io::Read;
@@ -309,26 +311,23 @@ async fn sftp_list(
 ) -> Result<Vec<FileEntry>, String> {
     let controls = state.controls.clone();
     let owners = state.owners.clone();
-    blocking(move || {
-        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
-            let names = ssh::owners_for(&owners, sess, &ssh::pool_key(&cfg));
-            let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let list = sftp.readdir(Path::new(&path)).map_err(|e| e.to_string())?;
-            Ok(list
-                .into_iter()
-                .map(|(p, st)| {
-                    stat_entry(
-                        p.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        &st,
-                        &names,
-                    )
-                })
-                .collect())
+    blocking(move || ssh::with_session(&controls, &cfg, Retry::Safe, |sess| list_remote(&owners, sess, &ssh::pool_key(&cfg), &path))).await
+}
+
+fn list_remote(owners: &OwnersMap, sess: &ssh2::Session, key: &str, path: &str) -> Result<Vec<FileEntry>, String> {
+    let names = ssh::owners_for(owners, sess, key);
+    let sftp = sess.sftp().map_err(|e| e.to_string())?;
+    let list = sftp.readdir(Path::new(path)).map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|(p, st)| {
+            stat_entry(
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                &st,
+                &names,
+            )
         })
-    })
-    .await
+        .collect())
 }
 
 #[tauri::command]
@@ -451,12 +450,13 @@ async fn sftp_upload(
     .await
 }
 
-#[derive(Default, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DirResult {
     count: usize,
     direct: usize,
     warnings: Vec<String>,
+    skipped: Vec<String>,
 }
 
 impl DirResult {
@@ -493,6 +493,13 @@ fn count_local_files(dir: &Path) -> usize {
     n
 }
 
+fn emit_progress(app: &AppHandle, op: Option<&str>, done: usize, total: usize, name: &str) {
+    let _ = app.emit("transfer-progress", (done, total, name));
+    if let Some(id) = op {
+        let _ = app.emit("fs-progress", serde_json::json!({"opId": id, "op": "transfer", "done": done, "total": total, "name": name}));
+    }
+}
+
 fn ensure_remote_dir(fs: &ssh::SftpFs, remote: &str, o: atomic::Opts) -> Result<(), String> {
     let p = Path::new(remote);
     if o.mode == atomic::WriteMode::Replace {
@@ -526,6 +533,7 @@ fn ensure_local_dir(p: &Path, o: atomic::Opts) -> Result<(), String> {
 
 fn upload_dir_rec(
     app: &AppHandle,
+    op: Option<&str>,
     fs: &ssh::SftpFs,
     local: &Path,
     remote: &str,
@@ -539,12 +547,12 @@ fn upload_dir_rec(
         let name = entry.file_name().to_string_lossy().into_owned();
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), name);
         if entry.path().is_dir() {
-            upload_dir_rec(app, fs, &entry.path(), &child_remote, total, agg, o)?;
+            upload_dir_rec(app, op, fs, &entry.path(), &child_remote, total, agg, o)?;
         } else {
             let mut src = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
             let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src, o).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
-            let _ = app.emit("transfer-progress", (agg.count, total, name));
+            emit_progress(app, op, agg.count, total, &name);
         }
     }
     Ok(())
@@ -552,6 +560,7 @@ fn upload_dir_rec(
 
 fn download_dir_rec(
     app: &AppHandle,
+    op: Option<&str>,
     sftp: &ssh2::Sftp,
     remote: &str,
     local: &Path,
@@ -569,12 +578,12 @@ fn download_dir_rec(
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), name);
         let child_local = local.join(&name);
         if st.is_dir() {
-            download_dir_rec(app, sftp, &child_remote, &child_local, total, agg, o)?;
+            download_dir_rec(app, op, sftp, &child_remote, &child_local, total, agg, o)?;
         } else {
             let mut src = sftp.open(Path::new(&child_remote)).map_err(|e| e.to_string())?;
             let w = atomic::write_local(&child_local, &mut src, o).map_err(|e| agg.ctx(e))?;
             agg.add(&w);
-            let _ = app.emit("transfer-progress", (agg.count, total, name));
+            emit_progress(app, op, agg.count, total, &name);
         }
     }
     Ok(())
@@ -604,6 +613,7 @@ async fn sftp_upload_dir(
     remote: String,
     mode: atomic::WriteMode,
     allow_direct: bool,
+    op_id: Option<String>,
 ) -> Result<DirResult, String> {
     let controls = state.controls.clone();
     blocking(move || {
@@ -612,7 +622,7 @@ async fn sftp_upload_dir(
             let total = count_local_files(Path::new(&local));
             let mut agg = DirResult::default();
             let fs = ssh::SftpFs(&sftp);
-            upload_dir_rec(&app, &fs, Path::new(&local), &remote, total, &mut agg, atomic::Opts { mode, allow_direct })?;
+            upload_dir_rec(&app, op_id.as_deref(), &fs, Path::new(&local), &remote, total, &mut agg, atomic::Opts { mode, allow_direct })?;
             Ok(agg)
         })
     })
@@ -628,6 +638,7 @@ async fn sftp_download_dir(
     local: String,
     mode: atomic::WriteMode,
     allow_direct: bool,
+    op_id: Option<String>,
 ) -> Result<DirResult, String> {
     let controls = state.controls.clone();
     blocking(move || {
@@ -635,7 +646,7 @@ async fn sftp_download_dir(
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_remote_files(&sftp, &remote);
             let mut agg = DirResult::default();
-            download_dir_rec(&app, &sftp, &remote, Path::new(&local), total, &mut agg, atomic::Opts { mode, allow_direct })?;
+            download_dir_rec(&app, op_id.as_deref(), &sftp, &remote, Path::new(&local), total, &mut agg, atomic::Opts { mode, allow_direct })?;
             Ok(agg)
         })
     })
@@ -660,6 +671,46 @@ async fn sftp_rename(
     .await
 }
 
+fn split_remote(path: &str) -> Result<(String, String), String> {
+    fsops::valid_path(false, path)?;
+    let t = path.trim_end_matches('/');
+    let (dir, name) = t.rsplit_once('/').ok_or_else(|| fsops::ERR_PATH.to_string())?;
+    Ok((if dir.is_empty() { "/".into() } else { dir.into() }, name.to_string()))
+}
+
+fn single_result(r: fsops::RemoveReport) -> Result<(), String> {
+    let it = &r.items[0];
+    if it.status == fsops::Status::Removed {
+        return Ok(());
+    }
+    Err(format!(
+        "{}\t{}",
+        it.code.clone().unwrap_or_else(|| "FAILED".into()),
+        it.message.clone().unwrap_or_default()
+    ))
+}
+
+fn progress_to<'a>(app: &'a AppHandle, op_id: &'a str, op: &'static str) -> impl Fn(&fsops::Progress) + 'a {
+    move |p| {
+        let _ = app.emit(
+            "fs-progress",
+            serde_json::json!({"opId": op_id, "op": op, "done": p.done, "total": p.total, "name": p.name}),
+        );
+    }
+}
+
+fn ftype_name(n: fsops::Node) -> &'static str {
+    match n {
+        fsops::Node::Dir => "dir",
+        fsops::Node::Link => "link",
+        _ => "file",
+    }
+}
+
+fn owner_lookup(names: &HashMap<u32, String>) -> impl Fn(Option<u32>) -> String + '_ {
+    move |u| u.map(|x| names.get(&x).cloned().unwrap_or_else(|| x.to_string())).unwrap_or_default()
+}
+
 #[tauri::command]
 async fn sftp_delete(
     state: State<'_, AppState>,
@@ -667,25 +718,243 @@ async fn sftp_delete(
     path: String,
     is_dir: bool,
 ) -> Result<(), String> {
+    let _ = is_dir;
+    let (dir, name) = split_remote(&path)?;
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
-            if is_dir {
-                let quoted = format!("'{}'", path.replace('\'', r"'\''"));
-                let res = ssh::exec(sess, &ssh::pool_key(&cfg), &format!("rm -rf -- {quoted}"), ssh::WAIT_LONG)?;
-                if res.outcome != ssh::Outcome::Exited || res.code != Some(0) {
-                    return Err(res.failure_text());
-                }
-                Ok(())
-            } else {
-                let sftp = sess.sftp().map_err(|e| e.to_string())?;
-                sftp.unlink(Path::new(&path)).map_err(|e| e.to_string())
-            }
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            let tree = fsops::RemoteTree(&sftp);
+            let meta = fsops::Tree::lstat(&tree, &fsops::Tree::join(&tree, &dir, &name)).map_err(|e| e.msg().to_string())?;
+            let items = [fsops::Target { name: name.clone(), ftype: ftype_name(meta.node).into() }];
+            single_result(fsops::remove_all(&tree, false, &dir, &items, &AtomicBool::new(false), &|_| {})?)
         })
     })
     .await
 }
 
+#[tauri::command]
+async fn sftp_remove(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    dir: String,
+    items: Vec<fsops::Target>,
+    op_id: String,
+) -> Result<fsops::RemoveReport, String> {
+    fsops::check_targets(false, &dir, &items)?;
+    let (flag, guard) = fsops::begin(&op_id)?;
+    let controls = state.controls.clone();
+    blocking(move || {
+        let _guard = guard;
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            fsops::remove_all(&fsops::RemoteTree(&sftp), false, &dir, &items, &flag, &progress_to(&app, &op_id, "remove"))
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_remove(
+    app: AppHandle,
+    dir: String,
+    items: Vec<fsops::Target>,
+    op_id: String,
+) -> Result<fsops::RemoveReport, String> {
+    fsops::check_targets(true, &dir, &items)?;
+    let (flag, guard) = fsops::begin(&op_id)?;
+    blocking(move || {
+        let _guard = guard;
+        fsops::remove_all(&fsops::LocalFs, true, &dir, &items, &flag, &progress_to(&app, &op_id, "remove"))
+    })
+    .await
+}
+
+#[tauri::command]
+fn op_cancel(op_id: String) -> bool {
+    fsops::cancel(&op_id)
+}
+
+#[tauri::command]
+async fn sftp_inspect(
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    dir: String,
+    names: Vec<String>,
+) -> Result<Vec<fsops::Info>, String> {
+    let controls = state.controls.clone();
+    let owners = state.owners.clone();
+    blocking(move || {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
+            let map = ssh::owners_for(&owners, sess, &ssh::pool_key(&cfg));
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            let out = fsops::inspect(&fsops::RemoteTree(&sftp), false, &dir, &names, &owner_lookup(&map));
+            out
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_stat(state: State<'_, AppState>, cfg: ServerCfg, path: String) -> Result<fsops::Info, String> {
+    let controls = state.controls.clone();
+    let owners = state.owners.clone();
+    blocking(move || {
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
+            let map = ssh::owners_for(&owners, sess, &ssh::pool_key(&cfg));
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            let out = fsops::stat_path(&fsops::RemoteTree(&sftp), false, &path, &owner_lookup(&map));
+            out
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_inspect(dir: String, names: Vec<String>) -> Result<Vec<fsops::Info>, String> {
+    blocking(move || fsops::inspect(&fsops::LocalFs, true, &dir, &names, &|u| u.map(|x| x.to_string()).unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn local_stat(path: String) -> Result<fsops::Info, String> {
+    blocking(move || fsops::stat_path(&fsops::LocalFs, true, &path, &|u| u.map(|x| x.to_string()).unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn sftp_make_dir(state: State<'_, AppState>, cfg: ServerCfg, dir: String, name: String) -> Result<(), String> {
+    let controls = state.controls.clone();
+    blocking(move || {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            fsops::make_dir(&fsops::RemoteTree(&sftp), &dir, &name)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_create_file(
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    dir: String,
+    name: String,
+) -> Result<atomic::Written, String> {
+    let controls = state.controls.clone();
+    blocking(move || {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            fsops::create_file(&fsops::RemoteTree(&sftp), &dir, &name)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_make_dir(dir: String, name: String) -> Result<(), String> {
+    blocking(move || fsops::make_dir(&fsops::LocalFs, &dir, &name)).await
+}
+
+#[tauri::command]
+async fn local_create_file(dir: String, name: String) -> Result<atomic::Written, String> {
+    blocking(move || fsops::create_file(&fsops::LocalFs, &dir, &name)).await
+}
+
+#[tauri::command]
+async fn sftp_move(
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    from_dir: String,
+    from_name: String,
+    to_dir: String,
+    to_name: String,
+) -> Result<(), String> {
+    let controls = state.controls.clone();
+    blocking(move || {
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            fsops::move_item(&fsops::RemoteTree(&sftp), &from_dir, &from_name, &to_dir, &to_name)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_move(from_dir: String, from_name: String, to_dir: String, to_name: String) -> Result<(), String> {
+    blocking(move || fsops::move_item(&fsops::LocalFs, &from_dir, &from_name, &to_dir, &to_name)).await
+}
+
+#[tauri::command]
+async fn sftp_copy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    from_dir: String,
+    from_name: String,
+    to_dir: String,
+    to_name: String,
+    mode: atomic::WriteMode,
+    allow_direct: bool,
+    op_id: String,
+) -> Result<DirResult, String> {
+    let (flag, guard) = fsops::begin(&op_id)?;
+    let controls = state.controls.clone();
+    blocking(move || {
+        let _guard = guard;
+        ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            fsops::copy_item(
+                &fsops::RemoteTree(&sftp),
+                &from_dir,
+                &from_name,
+                &to_dir,
+                &to_name,
+                atomic::Opts { mode, allow_direct },
+                &flag,
+                &progress_to(&app, &op_id, "copy"),
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_copy(
+    app: AppHandle,
+    from_dir: String,
+    from_name: String,
+    to_dir: String,
+    to_name: String,
+    mode: atomic::WriteMode,
+    allow_direct: bool,
+    op_id: String,
+) -> Result<DirResult, String> {
+    let (flag, guard) = fsops::begin(&op_id)?;
+    blocking(move || {
+        let _guard = guard;
+        fsops::copy_item(
+            &fsops::LocalFs,
+            &from_dir,
+            &from_name,
+            &to_dir,
+            &to_name,
+            atomic::Opts { mode, allow_direct },
+            &flag,
+            &progress_to(&app, &op_id, "copy"),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_read_text(path: String) -> Result<String, String> {
+    blocking(move || fsops::read_text_local(&path)).await
+}
+
+#[tauri::command]
+async fn local_write_text(path: String, content: String, allow_direct: bool) -> Result<atomic::Written, String> {
+    blocking(move || fsops::write_text_local(&path, &content, allow_direct)).await
+}
 #[tauri::command]
 async fn sftp_chmod(
     state: State<'_, AppState>,
@@ -740,6 +1009,7 @@ fn local_list(path: String) -> Result<Vec<FileEntry>, String> {
             Ok(m) => m,
             Err(_) => continue,
         };
+        let is_link = md.file_type().is_symlink();
         let mtime = md
             .modified()
             .ok()
@@ -751,14 +1021,20 @@ fn local_list(path: String) -> Result<Vec<FileEntry>, String> {
             use std::os::unix::fs::MetadataExt;
             use std::os::unix::fs::PermissionsExt;
             (
-                ssh::perms_string(md.permissions().mode() & 0o777, md.is_dir(), false),
+                ssh::perms_string(md.permissions().mode() & 0o777, md.is_dir(), is_link),
                 md.uid().to_string(),
             )
         };
         #[cfg(not(unix))]
         let (perms, owner) = (String::from("—"), String::new());
         out.push(FileEntry {
-            ftype: if md.is_dir() { "dir".into() } else { "file".into() },
+            ftype: if is_link {
+                "link".into()
+            } else if md.is_dir() {
+                "dir".into()
+            } else {
+                "file".into()
+            },
             size: md.len(),
             perms,
             owner,
@@ -942,6 +1218,23 @@ fn main() {
             sftp_delete,
             sftp_chmod,
             sftp_mkdir,
+            sftp_inspect,
+            sftp_stat,
+            sftp_remove,
+            sftp_make_dir,
+            sftp_create_file,
+            sftp_move,
+            sftp_copy,
+            local_inspect,
+            local_stat,
+            local_remove,
+            local_make_dir,
+            local_create_file,
+            local_move,
+            local_copy,
+            local_read_text,
+            local_write_text,
+            op_cancel,
             local_list,
             home_dir,
             load_config,

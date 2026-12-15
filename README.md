@@ -123,7 +123,7 @@ Tauri 2 + Rust + React. Windows, Linux и macOS.
 
 ### Живые тесты SFTP
 
-Тесты в `src-tauri/src/it_sftp.rs` помечены `#[ignore]` и запускаются против настоящего OpenSSH (переменные `NIMBUS_IT_HOST`, `NIMBUS_IT_PORT`, `NIMBUS_IT_USER`, `NIMBUS_IT_KEY`, `NIMBUS_IT_DIR`, `NIMBUS_IT_CONTAINER`): `cargo test it_sftp -- --ignored --test-threads=1`. Результат, который начинается с `INCONCLUSIVE:`, означает, что обрыв связи за три попытки не состоялся. Это не ошибка кода, а непроверенный сценарий: тест нужно повторить.
+Тесты в `src-tauri/src/it_sftp.rs` помечены `#[ignore]` и запускаются против настоящего OpenSSH (переменные `NIMBUS_IT_HOST`, `NIMBUS_IT_PORT`, `NIMBUS_IT_USER`, `NIMBUS_IT_KEY`, `NIMBUS_IT_DIR`, `NIMBUS_IT_CONTAINER`, необязательная `NIMBUS_IT_HOSTDIR` — путь к тому же каталогу внутри контейнера, если пользователь заперт в chroot): `cargo test it_sftp -- --ignored --test-threads=1`. Результат, который начинается с `INCONCLUSIVE:`, означает, что обрыв связи за три попытки не состоялся. Это не ошибка кода, а непроверенный сценарий: тест нужно повторить.
 
 ## Сборка из исходников
 

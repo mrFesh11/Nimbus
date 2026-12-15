@@ -465,6 +465,10 @@ pub const WAIT_SHORT: Wait = Wait {
     idle: Duration::from_secs(25),
     total: Duration::from_secs(25),
 };
+pub const WAIT_OWNERS: Wait = Wait {
+    idle: Duration::from_secs(3),
+    total: Duration::from_secs(3),
+};
 pub const WAIT_LONG: Wait = Wait {
     idle: Duration::from_secs(300),
     total: Duration::from_secs(3600),
@@ -857,7 +861,7 @@ pub fn owners_for(
         }
     }
     let mut map = HashMap::new();
-    if let Ok(res) = exec_checked(sess, "getent passwd 2>/dev/null | cut -d: -f1,3", WAIT_SHORT) {
+    if let Ok(res) = exec_checked(sess, "getent passwd 2>/dev/null | cut -d: -f1,3", WAIT_OWNERS) {
         for line in res.out.lines() {
             if let Some((name, uid)) = line.split_once(':') {
                 if let Ok(uid) = uid.trim().parse::<u32>() {

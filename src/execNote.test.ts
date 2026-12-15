@@ -56,3 +56,20 @@ describe("new write codes", () => {
     expect(errText("DIRECT_PARTIAL\tboom")).toContain("временной копии нет");
   });
 });
+
+describe("file operation codes", () => {
+  const codes = ["PATH_INVALID", "INSIDE_SELF", "EXDEV", "NOT_FOUND", "TOO_MANY", "TOO_DEEP", "CANCELLED", "OP_BUSY", "CHANGED", "DENIED", "FAILED", "UNKNOWN"];
+
+  it("renders every code in Russian and English", () => {
+    for (const c of codes) {
+      const ru = errText(c);
+      expect(ru).not.toBe(c);
+      expect(errText(c, (s) => RU_EN[s] ?? s)).not.toBe(ru);
+    }
+  });
+
+  it("keeps the detail of permission and failure codes", () => {
+    expect(errText("DENIED\t/srv/a: permission denied")).toBe("Нет прав: /srv/a: permission denied");
+    expect(errText("CANCELLED\t(уже записано файлов: 2, из них без временного файла: 0)")).toBe("Операция остановлена (уже записано файлов: 2, из них без временного файла: 0)");
+  });
+});

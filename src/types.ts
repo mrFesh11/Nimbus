@@ -202,6 +202,53 @@ export interface DirResult {
   count: number;
   direct: number;
   warnings: string[];
+  skipped?: string[];
 }
 
 export type WriteMode = "create" | "replace";
+
+export interface FsInfo {
+  name: string;
+  path: string;
+  ftype: "dir" | "file" | "link" | "other";
+  size: number;
+  mtime: number;
+  mode: number;
+  perms: string;
+  owner: string;
+  children: number | null;
+  target: string | null;
+  error: string | null;
+}
+
+export interface RemoveTarget {
+  name: string;
+  ftype: "dir" | "file" | "link";
+}
+
+export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing";
+
+export interface RemoveItem {
+  name: string;
+  path: string;
+  status: RemoveStatus;
+  removed: number;
+  left: string[];
+  code: string | null;
+  message: string | null;
+}
+
+export interface RemoveReport {
+  items: RemoveItem[];
+  removed: number;
+  unknown: boolean;
+  cancelled: boolean;
+}
+
+export interface FsProgress {
+  opId: string;
+  op: "remove" | "copy" | "transfer";
+  done: number;
+  total: number;
+  name: string;
+}

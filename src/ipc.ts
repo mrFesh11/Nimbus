@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { DirResult, ExecOut, WriteInfo, WriteMode, FileEntry, ParsedHost, ServerCfg, Settings, Snippet } from "./types";
+import type { DirResult, ExecOut, FsInfo, FileEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, WriteInfo, WriteMode } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -38,10 +38,10 @@ export const ipc = {
   vaultStore: (id: string, value: string) => invoke<void>("vault_store", { id, value }),
   vaultForget: (id: string) => invoke<void>("vault_forget", { id }),
   vaultLock: () => invoke<void>("vault_lock"),
-  sftpUploadDir: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false) =>
-    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote, mode, allowDirect }),
-  sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false) =>
-    invoke<DirResult>("sftp_download_dir", { cfg, remote, local, mode, allowDirect }),
+  sftpUploadDir: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false, opId?: string) =>
+    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote, mode, allowDirect, ...(opId ? { opId } : {}) }),
+  sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false, opId?: string) =>
+    invoke<DirResult>("sftp_download_dir", { cfg, remote, local, mode, allowDirect, ...(opId ? { opId } : {}) }),
   clearSecret: (key: string) => invoke<void>("clear_secret", { key }),
   provideSecret: (key: string, value: string) => invoke<void>("provide_secret", { key, value }),
   trustHostKey: (label: string, fingerprint: string) =>
@@ -66,6 +66,30 @@ export const ipc = {
     invoke<void>("sftp_chmod", { cfg, path, mode }),
   sftpMkdir: (cfg: ServerCfg, path: string) => invoke<void>("sftp_mkdir", { cfg, path }),
   localList: (path: string) => invoke<FileEntry[]>("local_list", { path }),
+  sftpInspect: (cfg: ServerCfg, dir: string, names: string[]) => invoke<FsInfo[]>("sftp_inspect", { cfg, dir, names }),
+  sftpStat: (cfg: ServerCfg, path: string) => invoke<FsInfo>("sftp_stat", { cfg, path }),
+  localInspect: (dir: string, names: string[]) => invoke<FsInfo[]>("local_inspect", { dir, names }),
+  localStat: (path: string) => invoke<FsInfo>("local_stat", { path }),
+  sftpRemove: (cfg: ServerCfg, dir: string, items: RemoveTarget[], opId: string) =>
+    invoke<RemoveReport>("sftp_remove", { cfg, dir, items, opId }),
+  localRemove: (dir: string, items: RemoveTarget[], opId: string) =>
+    invoke<RemoveReport>("local_remove", { dir, items, opId }),
+  opCancel: (opId: string) => invoke<boolean>("op_cancel", { opId }),
+  sftpMakeDir: (cfg: ServerCfg, dir: string, name: string) => invoke<void>("sftp_make_dir", { cfg, dir, name }),
+  sftpCreateFile: (cfg: ServerCfg, dir: string, name: string) => invoke<WriteInfo>("sftp_create_file", { cfg, dir, name }),
+  localMakeDir: (dir: string, name: string) => invoke<void>("local_make_dir", { dir, name }),
+  localCreateFile: (dir: string, name: string) => invoke<WriteInfo>("local_create_file", { dir, name }),
+  sftpMove: (cfg: ServerCfg, fromDir: string, fromName: string, toDir: string, toName: string) =>
+    invoke<void>("sftp_move", { cfg, fromDir, fromName, toDir, toName }),
+  localMove: (fromDir: string, fromName: string, toDir: string, toName: string) =>
+    invoke<void>("local_move", { fromDir, fromName, toDir, toName }),
+  sftpCopy: (cfg: ServerCfg, fromDir: string, fromName: string, toDir: string, toName: string, opId: string, mode: WriteMode = "create", allowDirect = false) =>
+    invoke<DirResult>("sftp_copy", { cfg, fromDir, fromName, toDir, toName, mode, allowDirect, opId }),
+  localCopy: (fromDir: string, fromName: string, toDir: string, toName: string, opId: string, mode: WriteMode = "create", allowDirect = false) =>
+    invoke<DirResult>("local_copy", { fromDir, fromName, toDir, toName, mode, allowDirect, opId }),
+  localReadText: (path: string) => invoke<string>("local_read_text", { path }),
+  localWriteText: (path: string, content: string, allowDirect = false) =>
+    invoke<WriteInfo>("local_write_text", { path, content, allowDirect }),
   homeDir: () => invoke<string>("home_dir"),
   termOpen: (cfg: ServerCfg, termId: string, cols: number, rows: number) =>
     invoke<void>("term_open", { cfg, termId, cols, rows }),
