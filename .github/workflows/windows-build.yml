@@ -75,7 +75,8 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml atomic:: > rust-test.log 2>&1
           st=$?
           cat rust-test.log
-          grep -E "panicked|^test .* FAILED|left:|right:" rust-test.log | head -30 | sed "s/^/::error::/"
+          msg=$(tr -d "\r" < rust-test.log | grep -E -A3 "^error|panicked|^test .* FAILED|left:|right:" | head -60 | sed "s/%/%25/g" | awk 1 ORS="%0A")
+          [ -n "$msg" ] && echo "::error::$msg"
           exit $st
 
       - name: Build & release
