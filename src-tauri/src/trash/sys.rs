@@ -1,3 +1,10 @@
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Disposition {
+    Trashed,
+    Permanent,
+    Unknown,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum TrashErr {
     Unavailable(String),
@@ -28,34 +35,64 @@ pub fn shell_path(p: &str) -> Option<Vec<u16>> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn trash(p: &str) -> Result<(), TrashErr> {
+pub fn trash(p: &str, _hwnd: isize) -> Result<Disposition, TrashErr> {
     use gio::prelude::*;
     match gio::File::for_path(p).trash(gio::Cancellable::NONE) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Disposition::Trashed),
         Err(e) if e.matches(gio::IOErrorEnum::NotSupported) => Err(TrashErr::Unavailable(e.message().to_string())),
         Err(e) => Err(TrashErr::Failed(e.message().to_string())),
     }
 }
 
 #[cfg(target_os = "macos")]
-pub fn trash(p: &str) -> Result<(), TrashErr> {
+pub fn trash(p: &str, _hwnd: isize) -> Result<Disposition, TrashErr> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
-    let url = NSURL::fileURLWithPath(&NSString::from_str(p));
-    let fm = NSFileManager::defaultManager();
-    match fm.trashItemAtURL_resultingItemURL_error(&url, None) {
-        Ok(()) => Ok(()),
-        Err(e) if e.code() == 3328 => Err(TrashErr::Unavailable(e.localizedDescription().to_string())),
-        Err(e) => Err(TrashErr::Failed(e.localizedDescription().to_string())),
+    let is_dir = std::fs::symlink_metadata(p).map(|m| m.file_type().is_dir()).unwrap_or(false);
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(p), is_dir);
+        let fm = NSFileManager::defaultManager();
+        match fm.trashItemAtURL_resultingItemURL_error(&url, None) {
+            Ok(()) => Ok(Disposition::Trashed),
+            Err(e) if e.code() == 3328 && e.domain().to_string() == "NSCocoaErrorDomain" => {
+                Err(TrashErr::Unavailable(e.localizedDescription().to_string()))
+            }
+            Err(e) => Err(TrashErr::Failed(e.localizedDescription().to_string())),
+        }
+    })
+}
+
+#[cfg(windows)]
+fn bin_count(root: &[u16]) -> Option<i64> {
+    use windows_sys::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let mut info: SHQUERYRBINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHQUERYRBINFO>() as u32;
+    if unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut info) } >= 0 {
+        Some(info.i64NumItems)
+    } else {
+        None
     }
 }
 
 #[cfg(windows)]
-pub fn trash(p: &str) -> Result<(), TrashErr> {
+struct Com(bool);
+
+#[cfg(windows)]
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn trash(p: &str, hwnd: isize) -> Result<Disposition, TrashErr> {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    const DRIVE_FIXED: u32 = 3;
+    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::UI::Shell::{
         SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
     };
+    const DRIVE_FIXED: u32 = 3;
     let Some(root) = drive_root(p) else {
         return Err(TrashErr::Unavailable("корзина доступна только для файлов на локальном диске".into()));
     };
@@ -66,7 +103,10 @@ pub fn trash(p: &str) -> Result<(), TrashErr> {
     let Some(from) = shell_path(p) else {
         return Err(TrashErr::Unavailable("путь слишком длинный для корзины".into()));
     };
+    let _com = Com(unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) } >= 0);
+    let before = bin_count(&root_w);
     let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.hwnd = hwnd as *mut std::ffi::c_void;
     op.wFunc = FO_DELETE;
     op.pFrom = from.as_ptr();
     op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
@@ -77,11 +117,15 @@ pub fn trash(p: &str) -> Result<(), TrashErr> {
     if op.fAnyOperationsAborted != 0 || std::fs::symlink_metadata(p).is_ok() {
         return Err(TrashErr::Failed("объект не перемещён в корзину".into()));
     }
-    Ok(())
+    Ok(match (before, bin_count(&root_w)) {
+        (Some(b), Some(a)) if a > b => Disposition::Trashed,
+        (Some(_), Some(_)) => Disposition::Permanent,
+        _ => Disposition::Unknown,
+    })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-pub fn trash(_: &str) -> Result<(), TrashErr> {
+pub fn trash(_: &str, _: isize) -> Result<Disposition, TrashErr> {
     Err(TrashErr::Unavailable("корзина не поддерживается на этой системе".into()))
 }
 

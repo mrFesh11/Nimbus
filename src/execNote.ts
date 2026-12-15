@@ -33,6 +33,8 @@ const CODE_TEXT: Record<string, string> = {
   SAME_FILE: "Источник и цель — один и тот же файл",
   NAME_NOT_UTF8: "Имя не в UTF-8: объект пропущен, ничего не удалено",
   TRASH_UNAVAILABLE: "Корзина недоступна",
+  DELETED_PERMANENTLY: "Windows удалила безвозвратно (не поместилось в корзину)",
+  TRASH_UNKNOWN: "Неизвестно, попал ли объект в корзину",
 };
 
 const PATH_REASON: Record<string, string> = {
@@ -68,7 +70,7 @@ function folderCtx(ctx: string, tr: (s: string) => string): string {
 
 export function errText(e: unknown, tr: (s: string) => string = (s) => s): string {
   const s = String(e);
-  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|PUBLISH_FAILED|CONN_CHANGED|CONFLICT|NEED_DIRECT|PATH_INVALID|INSIDE_SELF|EXDEV|NOT_FOUND|TOO_MANY|TOO_DEEP|CANCELLED|OP_BUSY|CHANGED|DENIED|FAILED|UNKNOWN|SAME_FILE|NAME_NOT_UTF8|TRASH_UNAVAILABLE)(?:[\t ](.*))?$/s.exec(s);
+  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|PUBLISH_FAILED|CONN_CHANGED|CONFLICT|NEED_DIRECT|PATH_INVALID|INSIDE_SELF|EXDEV|NOT_FOUND|TOO_MANY|TOO_DEEP|CANCELLED|OP_BUSY|CHANGED|DENIED|FAILED|UNKNOWN|SAME_FILE|NAME_NOT_UTF8|TRASH_UNAVAILABLE|DELETED_PERMANENTLY|TRASH_UNKNOWN)(?:[\t ](.*))?$/s.exec(s);
   if (known) {
     const fields = (known[2] ?? "").split("\t");
     const last = fields[fields.length - 1];

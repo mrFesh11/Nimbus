@@ -2383,6 +2383,7 @@ dependencies = [
  "gio",
  "libc",
  "libssh2-sys",
+ "objc2",
  "objc2-foundation",
  "pkcs8",
  "rand 0.8.6",

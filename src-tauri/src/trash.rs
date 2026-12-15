@@ -2,12 +2,14 @@ mod sys;
 
 use crate::fsops::{self, ItemReport, Meta, Progress, RemoveReport, Status, Tree, Target, ERR_CANCELLED, ERR_NOT_FOUND};
 use std::sync::atomic::{AtomicBool, Ordering};
-pub use sys::TrashErr;
+pub use sys::{Disposition, TrashErr};
 
 pub const ERR_UNAVAILABLE: &str = "TRASH_UNAVAILABLE";
+pub const ERR_PERMANENT: &str = "DELETED_PERMANENTLY";
+pub const ERR_TRASH_UNKNOWN: &str = "TRASH_UNKNOWN";
 
-pub fn trash_all(dir: &str, items: &[Target], cancel: &AtomicBool, progress: &dyn Fn(&Progress)) -> Result<RemoveReport, String> {
-    trash_with(&fsops::LocalFs, dir, items, cancel, progress, &sys::trash)
+pub fn trash_all(dir: &str, items: &[Target], hwnd: isize, cancel: &AtomicBool, progress: &dyn Fn(&Progress)) -> Result<RemoveReport, String> {
+    trash_with(&fsops::LocalFs, dir, items, cancel, progress, &|p| sys::trash(p, hwnd))
 }
 
 pub fn trash_with(
@@ -16,7 +18,7 @@ pub fn trash_with(
     items: &[Target],
     cancel: &AtomicBool,
     progress: &dyn Fn(&Progress),
-    backend: &dyn Fn(&str) -> Result<(), TrashErr>,
+    backend: &dyn Fn(&str) -> Result<Disposition, TrashErr>,
 ) -> Result<RemoveReport, String> {
     fsops::check_targets(true, dir, items)?;
     let total = items.len() as u64;
@@ -57,10 +59,20 @@ pub fn trash_with(
                 r.code = Some("CHANGED".into());
             }
             Ok(_) => match backend(&path) {
-                Ok(()) => {
-                    r.status = Status::Removed;
+                Ok(d) => {
                     r.removed = 1;
                     report.removed += 1;
+                    match d {
+                        Disposition::Trashed => r.status = Status::Removed,
+                        Disposition::Permanent => {
+                            r.status = Status::DeletedPermanently;
+                            r.code = Some(ERR_PERMANENT.into());
+                        }
+                        Disposition::Unknown => {
+                            r.status = Status::Unknown;
+                            r.code = Some(ERR_TRASH_UNKNOWN.into());
+                        }
+                    }
                 }
                 Err(TrashErr::Unavailable(m)) => {
                     r.status = Status::Unavailable;
@@ -96,7 +108,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("nimbus-trash-{}-{}", name, std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
-        d
+        std::fs::canonicalize(&d).unwrap()
     }
 
     fn s(p: &Path) -> String {
@@ -120,7 +132,7 @@ mod tests {
             } else if p.ends_with("c") {
                 Err(TrashErr::Failed("denied".into()))
             } else {
-                Ok(())
+                Ok(Disposition::Trashed)
             }
         };
         let items = [tgt("a", "file"), tgt("b", "file"), tgt("c", "nondir"), tgt("dir", "dir"), tgt("gone", "file")];
@@ -139,7 +151,7 @@ mod tests {
     fn changed_type_is_not_sent_to_the_backend_and_paths_are_checked_first() {
         let d = tmp("changed");
         std::fs::create_dir(d.join("x")).unwrap();
-        let backend = |_: &str| -> Result<(), TrashErr> { panic!("must not be called") };
+        let backend = |_: &str| -> Result<Disposition, TrashErr> { panic!("must not be called") };
         let r = trash_with(&fsops::LocalFs, &s(&d), &[tgt("x", "file")], &AtomicBool::new(false), &no_progress, &backend).unwrap();
         assert_eq!(r.items[0].status, Status::Changed);
         for bad in [tgt("..", "dir"), tgt("a/b", "file"), tgt("", "file"), tgt("x", "weird")] {
@@ -160,7 +172,7 @@ mod tests {
         let flag = AtomicBool::new(false);
         let backend = |_: &str| {
             flag.store(true, Ordering::SeqCst);
-            Ok(())
+            Ok(Disposition::Trashed)
         };
         let items = [tgt("a", "file"), tgt("b", "file"), tgt("c", "file")];
         let r = trash_with(&fsops::LocalFs, &s(&d), &items, &flag, &no_progress, &backend).unwrap();
@@ -210,7 +222,7 @@ mod tests {
         std::fs::write(d.join("target.txt"), b"keep").unwrap();
         std::os::unix::fs::symlink(d.join("target.txt"), d.join(&l)).unwrap();
         let items = [tgt(&f, "file"), tgt(&fo, "dir"), tgt(&l, "link")];
-        let r = trash_all(&s(&d), &items, &AtomicBool::new(false), &no_progress).unwrap();
+        let r = trash_all(&s(&d), &items, 0, &AtomicBool::new(false), &no_progress).unwrap();
         let unavailable = r.items.iter().any(|i| i.status == Status::Unavailable);
         let result = std::panic::catch_unwind(|| {
             if unavailable {
@@ -230,6 +242,51 @@ mod tests {
         for n in [&f, &fo, &l] {
             forget_trashed(n);
         }
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    #[test]
+    fn permanent_and_unknown_dispositions_are_not_reported_as_trashed() {
+        let d = tmp("dispo");
+        std::fs::write(d.join("a"), b"1").unwrap();
+        std::fs::write(d.join("b"), b"1").unwrap();
+        let backend = |p: &str| Ok(if p.ends_with('a') { Disposition::Permanent } else { Disposition::Unknown });
+        let r = trash_with(&fsops::LocalFs, &s(&d), &[tgt("a", "file"), tgt("b", "file")], &AtomicBool::new(false), &no_progress, &backend).unwrap();
+        assert_eq!(r.items[0].status, Status::DeletedPermanently);
+        assert_eq!(r.items[0].code.as_deref(), Some(ERR_PERMANENT));
+        assert_eq!(r.items[1].status, Status::Unknown);
+        assert_eq!(r.items[1].code.as_deref(), Some(ERR_TRASH_UNKNOWN));
+        assert!(!r.unknown);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_trash_takes_a_link_to_a_folder_and_leaves_its_target() {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let u = format!("nimbus-trash-it-{}", std::process::id());
+        let d = home.join(&u);
+        let (target, link) = (format!("{u}-target"), format!("{u}-link"));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(d.join(&target)).unwrap();
+        std::fs::write(d.join(&target).join("keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(d.join(&target), d.join(&link)).unwrap();
+        let r = trash_all(&s(&d), &[tgt(&link, "link")], 0, &AtomicBool::new(false), &no_progress).unwrap();
+        let in_trash = home.join(".Trash").join(&link);
+        let result = std::panic::catch_unwind(|| {
+            if r.items[0].status == Status::Unavailable {
+                eprintln!("SKIP: trash unavailable: {:?}", r.items[0].message);
+                return;
+            }
+            assert_eq!(r.items[0].status, Status::Removed, "{:?}", r.items[0]);
+            assert!(std::fs::symlink_metadata(d.join(&link)).is_err());
+            assert_eq!(std::fs::read(d.join(&target).join("keep.txt")).unwrap(), b"keep");
+            assert!(std::fs::symlink_metadata(&in_trash).unwrap().file_type().is_symlink());
+        });
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::remove_file(&in_trash).ok();
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }

@@ -267,6 +267,7 @@ pub enum Status {
     Changed,
     Missing,
     Unavailable,
+    DeletedPermanently,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1050,17 +1051,29 @@ mod rmtree {
         }
         let mut out = Vec::new();
         loop {
+            clear_errno();
             let ent = unsafe { libc::readdir(dir) };
             if ent.is_null() {
-                break;
+                let e = std::io::Error::last_os_error();
+                unsafe { libc::closedir(dir) };
+                return if e.raw_os_error().unwrap_or(0) == 0 { Ok(out) } else { Err(e) };
             }
             let n = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
             if n.to_bytes() != b"." && n.to_bytes() != b".." {
                 out.push(n.to_owned());
             }
         }
-        unsafe { libc::closedir(dir) };
-        Ok(out)
+    }
+
+    fn clear_errno() {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        unsafe {
+            *libc::__errno_location() = 0;
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        unsafe {
+            *libc::__error() = 0;
+        }
     }
 
     fn child(path: &Path, n: &CStr) -> PathBuf {
@@ -1188,164 +1201,55 @@ mod rmtree {
     use super::*;
     use std::path::Path;
 
-    fn link_like(m: &std::fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            m.file_attributes() & 0x400 != 0
+    fn survey(p: &Path, depth: usize, out: &mut Vec<String>) {
+        if depth > MAX_DEPTH || out.len() > MAX_OBJECTS {
+            return;
         }
-        #[cfg(not(windows))]
-        {
-            m.file_type().is_symlink()
-        }
-    }
-
-    fn dir_like(m: &std::fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            m.file_attributes() & 0x10 != 0
-        }
-        #[cfg(not(windows))]
-        {
-            m.is_dir()
-        }
-    }
-
-    fn retry<T>(p: &Path, f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
-        match f() {
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                if let Ok(m) = std::fs::symlink_metadata(p) {
-                    let mut perm = m.permissions();
-                    if perm.readonly() {
-                        #[allow(clippy::permissions_set_readonly_false)]
-                        perm.set_readonly(false);
-                        if std::fs::set_permissions(p, perm).is_ok() {
-                            return f();
-                        }
-                    }
-                }
-                Err(e)
-            }
-            r => r,
-        }
-    }
-
-    struct W<'a, 'b> {
-        c: &'a TreeCtl<'b>,
-        out: TreeOut,
-    }
-
-    impl W<'_, '_> {
-        fn remove_node(&mut self, path: &Path, m: &std::fs::Metadata) -> bool {
-            let shown = path.to_string_lossy().into_owned();
-            let r = if dir_like(m) { retry(path, || std::fs::remove_dir(path)) } else { retry(path, || std::fs::remove_file(path)) };
-            match r {
-                Ok(()) => {
-                    self.out.removed += 1;
-                    (self.c.tick)(&shown);
-                    true
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Err(e) => {
-                    self.out.fail(&shown, &Fail::from(e));
-                    false
+        let Ok(m) = std::fs::symlink_metadata(p) else { return };
+        if m.file_type().is_dir() {
+            if let Ok(rd) = std::fs::read_dir(p) {
+                for e in rd.flatten() {
+                    survey(&e.path(), depth + 1, out);
                 }
             }
         }
-
-        fn dir(&mut self, path: &Path, depth: usize) -> bool {
-            let shown = path.to_string_lossy().into_owned();
-            if depth > MAX_DEPTH {
-                self.out.fail(&shown, &Fail::Other(ERR_TOO_DEEP.into()));
-                return false;
-            }
-            match std::fs::symlink_metadata(path) {
-                Ok(m) if dir_like(&m) && !link_like(&m) => {}
-                Ok(m) if dir_like(&m) && link_like(&m) => return self.remove_node(path, &m),
-                Ok(_) => {
-                    self.out.fail(&shown, &Fail::Other("CHANGED".into()));
-                    return false;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-                Err(e) => {
-                    self.out.fail(&shown, &Fail::from(e));
-                    return false;
-                }
-            }
-            let mut list = Vec::new();
-            match std::fs::read_dir(path) {
-                Ok(rd) => {
-                    for e in rd {
-                        match e {
-                            Ok(e) => list.push(e.path()),
-                            Err(e) => {
-                                self.out.fail(&shown, &Fail::from(e));
-                                return false;
-                            }
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-                Err(e) => {
-                    self.out.fail(&shown, &Fail::from(e));
-                    return false;
-                }
-            }
-            let mut clean = true;
-            for (i, cp) in list.iter().enumerate() {
-                if (self.c.cancel)() {
-                    self.out.cancelled = true;
-                    self.out.left.extend(list[i..].iter().map(|r| r.to_string_lossy().into_owned()));
-                    self.out.left.push(shown);
-                    return false;
-                }
-                let cs = cp.to_string_lossy().into_owned();
-                let m = match std::fs::symlink_metadata(cp) {
-                    Ok(m) => m,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => {
-                        self.out.fail(&cs, &Fail::from(e));
-                        clean = false;
-                        continue;
-                    }
-                };
-                if dir_like(&m) && !link_like(&m) {
-                    if !self.dir(cp, depth + 1) {
-                        clean = false;
-                        if self.out.cancelled {
-                            self.out.left.extend(list[i + 1..].iter().map(|r| r.to_string_lossy().into_owned()));
-                            self.out.left.push(shown);
-                            return false;
-                        }
-                    }
-                } else if !self.remove_node(cp, &m) {
-                    clean = false;
-                }
-            }
-            if !clean {
-                self.out.left.push(shown);
-                return false;
-            }
-            match std::fs::symlink_metadata(path) {
-                Ok(m) if dir_like(&m) && !link_like(&m) => self.remove_node(path, &m),
-                Ok(_) => {
-                    self.out.fail(&shown, &Fail::Other("CHANGED".into()));
-                    false
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Err(e) => {
-                    self.out.fail(&shown, &Fail::from(e));
-                    false
-                }
-            }
-        }
+        out.push(p.to_string_lossy().into_owned());
     }
 
     pub fn run(p: &str, c: &TreeCtl) -> TreeOut {
-        let mut w = W { c, out: TreeOut::default() };
-        w.dir(Path::new(p), c.depth);
-        w.out
+        let mut out = TreeOut::default();
+        if (c.cancel)() {
+            out.cancelled = true;
+            out.left.push(p.to_string());
+            return out;
+        }
+        let path = Path::new(p);
+        let mut before = Vec::new();
+        survey(path, c.depth, &mut before);
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => {
+                out.removed = before.len() as u64;
+                for _ in 0..before.len() {
+                    (c.tick)(p);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                let mut left = Vec::new();
+                survey(path, 0, &mut left);
+                out.removed = before.len().saturating_sub(left.len()) as u64;
+                for _ in 0..out.removed {
+                    (c.tick)(p);
+                }
+                if left.is_empty() {
+                    left.push(p.to_string());
+                }
+                let f = Fail::from(e);
+                out.first = Some((f.code().to_string(), format!("{p}: {}", f.msg())));
+                out.left = left;
+            }
+        }
+        out
     }
 }
 
@@ -1556,6 +1460,9 @@ impl Ops for RemoteTree<'_> {
 pub fn read_text_local(path: &str) -> Result<String, String> {
     valid_path(true, path)?;
     let not_regular = || "Это не обычный файл — редактирование недоступно".to_string();
+    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err(not_regular());
+    }
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -1918,11 +1825,18 @@ mod tests {
         let d = std::env::temp_dir().join(format!("nimbus-fsops-{}-{}", name, std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
-        d
+        std::fs::canonicalize(&d).unwrap()
     }
 
     fn s(p: &Path) -> String {
         p.to_string_lossy().into_owned()
+    }
+
+    fn case_insensitive(d: &Path) -> bool {
+        std::fs::write(d.join("CaseProbe"), b"").unwrap();
+        let same = d.join("caseprobe").exists();
+        std::fs::remove_file(d.join("CaseProbe")).ok();
+        same
     }
 
     #[test]
@@ -2118,6 +2032,11 @@ mod tests {
     #[test]
     fn case_only_rename_needs_the_same_object_not_a_link_with_that_name() {
         let d = tmp("case");
+        if case_insensitive(&d) {
+            eprintln!("SKIP: case-insensitive file system");
+            std::fs::remove_dir_all(&d).ok();
+            return;
+        }
         let ds = s(&d);
         std::fs::write(d.join("data"), b"DATA").unwrap();
         std::os::unix::fs::symlink("data", d.join("Data")).unwrap();
@@ -2217,7 +2136,11 @@ mod tests {
         let d = tmp("utf8");
         let ds = s(&d);
         std::fs::create_dir_all(d.join("t")).unwrap();
-        std::fs::write(d.join("t").join(std::ffi::OsStr::from_bytes(b"bad\xff")), b"x").unwrap();
+        if std::fs::write(d.join("t").join(std::ffi::OsStr::from_bytes(b"bad\xff")), b"x").is_err() {
+            eprintln!("SKIP: file system refuses non-UTF-8 names");
+            std::fs::remove_dir_all(&d).ok();
+            return;
+        }
         std::fs::write(d.join("t/good"), b"y").unwrap();
         assert_eq!(LocalFs.list(&s(&d.join("t"))).unwrap_err(), Fail::Other(ERR_UTF8.into()));
         let create = Opts { mode: WriteMode::Create, allow_direct: false };

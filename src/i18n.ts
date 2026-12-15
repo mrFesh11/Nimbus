@@ -416,6 +416,8 @@ export const RU_EN: Record<string, string> = {
   "Источник и цель — один и тот же файл": "The source and the target are the same file",
   "Имя не в UTF-8: объект пропущен, ничего не удалено": "The name is not valid UTF-8: the object was skipped, nothing was deleted",
   "Корзина недоступна": "Trash is unavailable",
+  "Windows удалила безвозвратно (не поместилось в корзину)": "Windows deleted it permanently (it did not fit in the Recycle Bin)",
+  "Неизвестно, попал ли объект в корзину": "It is unknown whether the object reached the trash",
   "Это не обычный файл — редактирование недоступно": "This is not a regular file - editing is unavailable",
   "Нельзя поместить папку внутрь самой себя": "A folder cannot be placed inside itself",
   "Перенос между разными дисками недоступен: скопируйте и удалите исходник": "Moving between different disks is unavailable: copy it and delete the original",

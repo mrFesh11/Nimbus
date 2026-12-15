@@ -688,8 +688,12 @@ impl crate::atomic::RemoteFs for SftpFs<'_> {
         }
     }
 
-    fn is_link(&self, p: &Path) -> bool {
-        matches!(self.0.lstat(p), Ok(s) if s.file_type().is_symlink())
+    fn is_link(&self, p: &Path) -> Result<bool, String> {
+        match self.0.lstat(p) {
+            Ok(s) => Ok(s.file_type().is_symlink()),
+            Err(e) if matches!(e.code(), ssh2::ErrorCode::SFTP(2)) => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

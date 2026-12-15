@@ -226,7 +226,7 @@ export interface RemoveTarget {
   ftype: "dir" | "file" | "link";
 }
 
-export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing" | "unavailable";
+export type RemoveStatus = "removed" | "partial" | "failed" | "unknown" | "not_started" | "cancelled" | "changed" | "missing" | "unavailable" | "deleted_permanently";
 
 export interface RemoveItem {
   name: string;

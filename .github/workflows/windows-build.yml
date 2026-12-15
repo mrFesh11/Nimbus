@@ -70,14 +70,20 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: |
           npm run build
-          cargo test --manifest-path src-tauri/Cargo.toml fsops::
-          cargo test --manifest-path src-tauri/Cargo.toml trash::
-          cargo test --manifest-path src-tauri/Cargo.toml atomic::
+          set +e
+          for f in fsops:: trash:: atomic::; do
+            out=$(cargo test --manifest-path src-tauri/Cargo.toml $f 2>&1); st=$?
+            echo "$out"
+            msg=$(echo "$out" | grep -E -A4 "^error|panicked|^test .* FAILED|left:|right:" | head -60 | sed "s/%/%25/g" | awk 1 ORS="%0A")
+            [ -n "$msg" ] && echo "::error::$msg"
+            [ $st -eq 0 ] || exit $st
+          done
 
       - name: Rust tests (Windows)
         if: matrix.platform == 'windows-latest'
         run: |
           npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path src-tauri/Cargo.toml atomic::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path src-tauri/Cargo.toml fsops::

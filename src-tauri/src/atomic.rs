@@ -126,7 +126,7 @@ pub trait RemoteFs {
     fn rename(&self, from: &Path, to: &Path) -> Result<(), String>;
     fn unlink(&self, p: &Path) -> Result<(), String>;
     fn kind(&self, p: &Path) -> Kind;
-    fn is_link(&self, p: &Path) -> bool;
+    fn is_link(&self, p: &Path) -> Result<bool, String>;
 }
 
 enum Publish {
@@ -142,7 +142,7 @@ struct Ops<'a> {
     rename: &'a dyn Fn(&Path, &Path) -> Result<Option<String>, Publish>,
     unlink: &'a dyn Fn(&Path) -> Result<(), String>,
     kind: &'a dyn Fn(&Path) -> Kind,
-    is_link: &'a dyn Fn(&Path) -> bool,
+    is_link: &'a dyn Fn(&Path) -> Result<bool, String>,
 }
 
 fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<u64> {
@@ -161,7 +161,7 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
         return Err(ERR_CONFLICT.into());
     }
     let exists = kind == Kind::File;
-    let was_link = exists && (ops.is_link)(target);
+    let was_link = if exists { (ops.is_link)(target)? } else { false };
     let tmp = tmp_name(target);
     let mut dst = match (ops.create_tmp)(&tmp, if exists { 0o600 } else { 0o644 }) {
         Ok(d) => d,
@@ -169,7 +169,7 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
             if !o.allow_direct {
                 return Err(ERR_NEED_DIRECT.into());
             }
-            if !was_link && (ops.is_link)(target) {
+            if !was_link && (ops.is_link)(target)? {
                 return Err(ERR_CONFLICT.into());
             }
             let mut d = (ops.open_trunc)(target).map_err(|e| e.msg)?;
@@ -219,9 +219,18 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
         };
         &mut *tmp_reader
     };
-    if !was_link && (ops.is_link)(target) {
-        (ops.unlink)(&tmp).ok();
-        return Err(ERR_CONFLICT.into());
+    if !was_link {
+        match (ops.is_link)(target) {
+            Ok(false) => {}
+            Ok(true) => {
+                (ops.unlink)(&tmp).ok();
+                return Err(ERR_CONFLICT.into());
+            }
+            Err(e) => {
+                (ops.unlink)(&tmp).ok();
+                return Err(e);
+            }
+        }
     }
     let mut to = match (ops.open_trunc)(target) {
         Ok(f) => f,
@@ -365,7 +374,7 @@ pub fn write_local_with(
         rename: &|a, b| publish_local(a, b),
         unlink: &|p| std::fs::remove_file(p).map_err(|e| e.to_string()),
         kind: &local_kind,
-        is_link: &|_| false,
+        is_link: &|_| Ok(false),
     };
     write_with(&ops, target, &mut Plain(src), o)
 }
@@ -400,7 +409,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("nimbus-atomic-{}-{}", name, std::process::id()));
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
-        d
+        std::fs::canonicalize(&d).unwrap()
     }
 
     struct Cut(usize);
@@ -596,6 +605,7 @@ mod tests {
         kind_calls: RefCell<usize>,
         link_checks: std::cell::Cell<usize>,
         link_from_check: Option<usize>,
+        link_fails: bool,
         appear_at_kind_call: Option<(usize, PathBuf)>,
         appear_in_rename: bool,
     }
@@ -673,10 +683,10 @@ mod tests {
             }
             self.files.borrow_mut().remove(p).map(|_| ()).ok_or_else(|| "missing".to_string())
         }
-        fn is_link(&self, _: &Path) -> bool {
+        fn is_link(&self, _: &Path) -> Result<bool, String> {
             let n = self.link_checks.get() + 1;
             self.link_checks.set(n);
-            self.link_from_check.map_or(false, |from| n >= from)
+            if self.link_fails { Err("lstat failed".into()) } else { Ok(self.link_from_check.map_or(false, |from| n >= from)) }
         }
         fn kind(&self, p: &Path) -> Kind {
             *self.kind_calls.borrow_mut() += 1;
@@ -884,6 +894,15 @@ mod tests {
         m.link_from_check = Some(1);
         write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap();
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"new");
+    }
+
+    #[test]
+    fn remote_replace_reports_a_failed_link_check_instead_of_assuming_no_link() {
+        let mut m = with_file("/r/a.txt", "old");
+        m.link_fails = true;
+        let e = write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..])).unwrap_err();
+        assert_eq!(e, "lstat failed");
+        assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
     }
 
     #[test]

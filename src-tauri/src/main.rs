@@ -762,18 +762,30 @@ async fn local_remove(
     .await
 }
 
+#[cfg(windows)]
+fn window_handle(w: &tauri::WebviewWindow) -> isize {
+    w.hwnd().map(|h| h.0 as isize).unwrap_or(0)
+}
+
+#[cfg(not(windows))]
+fn window_handle(_: &tauri::WebviewWindow) -> isize {
+    0
+}
+
 #[tauri::command]
 async fn local_trash(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     dir: String,
     items: Vec<fsops::Target>,
     op_id: String,
 ) -> Result<fsops::RemoveReport, String> {
     fsops::check_targets(true, &dir, &items)?;
     let (flag, guard) = fsops::begin(&op_id)?;
+    let hwnd = window_handle(&window);
     blocking(move || {
         let _guard = guard;
-        trash::trash_all(&dir, &items, &flag, &progress_to(&app, &op_id, "trash"))
+        trash::trash_all(&dir, &items, hwnd, &flag, &progress_to(&app, &op_id, "trash"))
     })
     .await
 }

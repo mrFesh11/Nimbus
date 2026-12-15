@@ -82,7 +82,7 @@ describe("review codes", () => {
     expect(errText("PATH_INVALID")).toBe("Недопустимый путь или имя");
     expect(errText("TRASH_UNAVAILABLE\tdisk is removable")).toBe("Корзина недоступна: disk is removable");
     expect(errText("TRASH_UNAVAILABLE\tdisk is removable", en)).toBe("Trash is unavailable: disk is removable");
-    for (const c of ["SAME_FILE", "NAME_NOT_UTF8", "TRASH_UNAVAILABLE"]) {
+    for (const c of ["SAME_FILE", "NAME_NOT_UTF8", "TRASH_UNAVAILABLE", "DELETED_PERMANENTLY", "TRASH_UNKNOWN"]) {
       expect(errText(c)).not.toBe(c);
       expect(errText(c, en)).not.toBe(errText(c));
     }
