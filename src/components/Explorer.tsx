@@ -11,6 +11,7 @@ import { useConflict } from "./Conflict";
 import { errCode, writeLoop } from "./transfer";
 import { localCaseInsensitive, splitDest } from "../fileNames";
 import { useT } from "../i18n";
+import { copyText } from "../termKeys";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
@@ -446,15 +447,17 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
           alive: () => aliveRef.current,
           run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, files[0].name), dest.slice(0, dest.length - destName.length) + plan.name, plan.replace ? "replace" : "create", allow),
         });
-        if (done) toast(`${t("Скачано:")} ${files[0].name}`);
+        if (done) toast(`${t("Скачано:")} ${done.plan.name}`);
       } else {
         const dir = await openDialog({ directory: true });
         if (!dir || Array.isArray(dir)) return;
         setBusy(true);
         const list = files.filter((x) => x.ftype !== "dir");
+        let ok = 0;
+        let cancelled = 0;
         for (const f of list) {
           if (!aliveRef.current) break;
-          await writeLoop({
+          const res = await writeLoop({
             fresh: () => ipc.localList(dir),
             pick: (entries) => pick(f.name, entries, ci, false),
             claim: (n) => claimLocal(dir, n),
@@ -463,9 +466,12 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
             alive: () => aliveRef.current,
             run: (plan, allow) => ipc.sftpDownload(server, joinPath(path, f.name), `${dir}/${plan.name}`, plan.replace ? "replace" : "create", allow),
           });
+          if (res) ok++;
+          else cancelled++;
         }
         const skipped = files.filter((x) => x.ftype === "dir").length;
-        toast(`${t("Скачано файлов:")} ${files.length - skipped}${skipped ? `, ${t("директории пропущены")} (${skipped})` : ""}`);
+        if (ok === 0 && cancelled > 0) toast(t("Скачивание отменено"));
+        else toast(`${t("Скачано файлов:")} ${ok}${cancelled ? `, ${t("отменено")}: ${cancelled}` : ""}${skipped ? `, ${t("директории пропущены")} (${skipped})` : ""}`);
       }
     } catch (e) {
       toast(`${t("Ошибка скачивания:")} ${errText(e, t)}`, true);
@@ -1000,8 +1006,8 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
             <div
               className="ctx-item"
               onClick={() => {
-                navigator.clipboard.writeText(joinPath(path, menu.f.name)).catch(() => {});
-                toast(t("Путь скопирован"));
+                const text = joinPath(path, menu.f.name);
+                void copyText(text).then((ok) => (ok ? toast(t("Путь скопирован")) : toast(`${t("Не удалось скопировать путь")}: ${text}`, true)));
                 setMenu(null);
               }}
             >

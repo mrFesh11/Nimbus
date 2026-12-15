@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
+import { copyText } from "../termKeys";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
@@ -653,8 +654,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
         disabled: entries.length === 0,
         onSelect: () => {
           const text = entries.map((f) => joinIn(side, f.name)).join("\n");
-          navigator.clipboard?.writeText(text).catch(() => {});
-          toast(t("Путь скопирован"));
+          void copyText(text).then((ok) => (ok ? toast(t("Путь скопирован")) : toast(`${t("Не удалось скопировать путь")}: ${text}`, true)));
         },
       },
       { id: "props", icon: "ⓘ", label: t("Свойства"), disabled: !one, onSelect: () => one && ops[side].props(dir, one.name) },

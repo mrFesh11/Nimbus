@@ -25,20 +25,22 @@ export async function copyText(text: string): Promise<boolean> {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    const prev = document.activeElement as HTMLElement | null;
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
     try {
-      return document.execCommand("copy");
+      const prev = document.activeElement as HTMLElement | null;
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try {
+        return document.execCommand("copy");
+      } finally {
+        area.remove();
+        if (prev && prev !== document.body && prev !== document.activeElement) prev.focus?.();
+      }
     } catch {
       return false;
-    } finally {
-      area.remove();
-      if (prev && prev !== document.body && prev !== document.activeElement) prev.focus?.();
     }
   }
 }
