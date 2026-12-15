@@ -10,25 +10,33 @@ import { writeLoop, type Plan } from "./transfer";
 import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
 import { useDirPane } from "./useDirPane";
-
-const join = (base: string, name: string) => (base.replace(/\/+$/, "") || "") + "/" + name;
-const parentOf = (p: string) => {
-  const a = p.replace(/\/+$/, "").split("/");
-  a.pop();
-  return a.join("/") || "/";
-};
+import { localPaths, remotePaths, type PathOps } from "../paths";
+import { connKey } from "../pollState";
+import { BusyPaths } from "../busyPaths";
+import type { PaneMemory } from "../paneMemory";
 
 interface Props {
   server: ServerCfg;
   toast: ToastFn;
+  memory?: PaneMemory;
+  tabId?: string;
+  busy?: BusyPaths;
 }
 
-export function FilesView({ server, toast }: Props) {
+export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Props) {
   const t = useT();
+  const key = connKey(server);
+  const [saved] = useState(() => (memory && tabId ? memory.read(tabId, key) : null));
+  const remember = useCallback(
+    (patch: { local: string } | { remote: string }) => {
+      if (memory && tabId) memory.write(tabId, key, patch);
+    },
+    [memory, tabId, key]
+  );
   const onLocalError = useCallback((e: unknown) => toast(`${t("Локально")}: ${e}`, true), [toast, t]);
   const onRemoteError = useCallback((e: unknown) => toast(`SFTP: ${e}`, true), [toast]);
-  const local = useDirPane((p) => ipc.localList(p), onLocalError, "");
-  const remote = useDirPane((p) => ipc.sftpList(server, p), onRemoteError, "/");
+  const local = useDirPane((p) => ipc.localList(p), onLocalError, "", (p) => remember({ local: p }));
+  const remote = useDirPane((p) => ipc.sftpList(server, p), onRemoteError, "/", (p) => remember({ remote: p }));
   const [localQ, setLocalQ] = useState("");
   const [remoteQ, setRemoteQ] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -38,8 +46,10 @@ export function FilesView({ server, toast }: Props) {
   const { pick, confirmDirect, dialog } = useConflict();
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
-  const busyRef = useRef(new Set<string>());
-  const [busyCount, setBusyCount] = useState(0);
+  const ownBusy = useRef<BusyPaths | null>(null);
+  if (!ownBusy.current) ownBusy.current = new BusyPaths(ci);
+  const registry = sharedBusy ?? ownBusy.current;
+  const [, setBusyCount] = useState(0);
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
@@ -60,28 +70,27 @@ export function FilesView({ server, toast }: Props) {
   }, []);
 
   useEffect(() => {
-    void ipc.homeDir().then((h) => local.go(h));
-    void remote.go("/");
+    if (saved?.local) void local.restore(saved.local);
+    else void ipc.homeDir().then((h) => local.go(h));
+    if (saved?.remote) void remote.restore(saved.remote);
+    else void remote.go("/");
   }, []);
 
-  const slotKey = (side: "L" | "R", dir: string, name: string): string => {
-    const p = join(dir, name);
-    return side === "L" && ci ? `L:${p.toLowerCase()}` : `${side}:${p}`;
-  };
+  const opsOf = (side: "L" | "R"): PathOps => (side === "L" ? localPaths : remotePaths);
+  const busySide = (side: "L" | "R") => (side === "L" ? "local" : "remote");
 
-  const claim = (key: string): boolean => {
-    if (busyRef.current.has(key)) {
+  const claim = (side: "L" | "R", dir: string, name: string): boolean => {
+    if (!registry.claim(busySide(side), server.id, opsOf(side).join(dir, name))) {
       toastRef.current(t("Эта передача уже выполняется"), true);
       return false;
     }
-    busyRef.current.add(key);
-    setBusyCount(busyRef.current.size);
+    setBusyCount(registry.size);
     return true;
   };
 
-  const release = (key: string) => {
-    busyRef.current.delete(key);
-    if (aliveRef.current) setBusyCount(busyRef.current.size);
+  const release = (side: "L" | "R", dir: string, name: string) => {
+    registry.release(busySide(side), server.id, opsOf(side).join(dir, name));
+    if (aliveRef.current) setBusyCount(registry.size);
   };
 
   const canTransfer = (): boolean => {
@@ -91,8 +100,8 @@ export function FilesView({ server, toast }: Props) {
     return ok;
   };
 
-  const uploadBlocked = (): boolean => !!local.sel && busyRef.current.has(slotKey("R", remote.path, local.sel));
-  const downloadBlocked = (): boolean => !!remote.sel && busyRef.current.has(slotKey("L", local.path, remote.sel));
+  const uploadBlocked = (): boolean => !!local.sel && registry.has("remote", server.id, remotePaths.join(remote.path, local.sel));
+  const downloadBlocked = (): boolean => !!remote.sel && registry.has("local", server.id, localPaths.join(local.path, remote.sel));
 
   const runWrite = <T,>(
     side: "L" | "R",
@@ -104,8 +113,8 @@ export function FilesView({ server, toast }: Props) {
     writeLoop<T>({
       fresh: () => (side === "R" ? ipc.sftpList(server, dir) : ipc.localList(dir)),
       pick: (entries) => pick(name, entries, side === "L" && ci, srcIsDir),
-      claim: (n) => claim(slotKey(side, dir, n)),
-      release: (n) => release(slotKey(side, dir, n)),
+      claim: (n) => claim(side, dir, n),
+      release: (n) => release(side, dir, n),
       confirmDirect,
       alive: () => aliveRef.current,
       run,
@@ -136,7 +145,7 @@ export function FilesView({ server, toast }: Props) {
             try {
               const done = await runWrite("R", dir, name, false, async (plan, allow) => {
                 setBusy(name);
-                return ipc.sftpUpload(server, src, join(dir, plan.name), modeOf(plan), allow);
+                return ipc.sftpUpload(server, src, remotePaths.join(dir, plan.name), modeOf(plan), allow);
               });
               if (!alive) return;
               if (done) {
@@ -169,8 +178,8 @@ export function FilesView({ server, toast }: Props) {
       const done = await runWrite("R", dir, f.name, isDir, async (plan, allow) => {
         setBusy(f.name);
         const mode = modeOf(plan);
-        if (isDir) return ipc.sftpUploadDir(server, join(local.path, f.name), join(dir, plan.name), mode, allow);
-        return ipc.sftpUpload(server, join(local.path, f.name), join(dir, plan.name), mode, allow);
+        if (isDir) return ipc.sftpUploadDir(server, localPaths.join(local.path, f.name), remotePaths.join(dir, plan.name), mode, allow);
+        return ipc.sftpUpload(server, localPaths.join(local.path, f.name), remotePaths.join(dir, plan.name), mode, allow);
       });
       if (!done || !aliveRef.current) return;
       setTransfers((n) => n + 1);
@@ -197,8 +206,8 @@ export function FilesView({ server, toast }: Props) {
       const done = await runWrite("L", dir, f.name, isDir, async (plan, allow) => {
         setBusy(f.name);
         const mode = modeOf(plan);
-        if (isDir) return ipc.sftpDownloadDir(server, join(remote.path, f.name), join(dir, plan.name), mode, allow);
-        return ipc.sftpDownload(server, join(remote.path, f.name), join(dir, plan.name), mode, allow);
+        if (isDir) return ipc.sftpDownloadDir(server, remotePaths.join(remote.path, f.name), localPaths.join(dir, plan.name), mode, allow);
+        return ipc.sftpDownload(server, remotePaths.join(remote.path, f.name), localPaths.join(dir, plan.name), mode, allow);
       });
       if (!done || !aliveRef.current) return;
       setTransfers((n) => n + 1);
@@ -216,26 +225,57 @@ export function FilesView({ server, toast }: Props) {
   };
 
   const up = { name: "..", ftype: "dir", size: 0, perms: "", owner: "", mtime: 0, hidden: false } as FileEntry;
+  const localAtRoot = !local.path || localPaths.isRoot(local.path);
+  const remoteAtRoot = remotePaths.isRoot(remote.path);
   const localRows = useMemo(() => {
     const q = localQ.trim().toLowerCase();
-    return [up, ...(q ? local.files.filter((f) => f.name.toLowerCase().includes(q)) : local.files)];
-  }, [local.files, localQ]);
+    const list = q ? local.files.filter((f) => f.name.toLowerCase().includes(q)) : local.files;
+    return localAtRoot ? list : [up, ...list];
+  }, [local.files, localQ, localAtRoot]);
   const remoteRows = useMemo(() => {
     const q = remoteQ.trim().toLowerCase();
-    return [up, ...(q ? remote.files.filter((f) => f.name.toLowerCase().includes(q)) : remote.files)];
-  }, [remote.files, remoteQ]);
+    const list = q ? remote.files.filter((f) => f.name.toLowerCase().includes(q)) : remote.files;
+    return remoteAtRoot ? list : [up, ...list];
+  }, [remote.files, remoteQ, remoteAtRoot]);
+
+  const goUp = (side: "L" | "R") => {
+    const pane = side === "L" ? local : remote;
+    const ops = opsOf(side);
+    if (!pane.path || ops.isRoot(pane.path)) return;
+    if (side === "L") setLocalQ("");
+    else setRemoteQ("");
+    const parent = ops.parent(pane.path);
+    void (pane.failed ? pane.restore(parent) : pane.go(parent));
+  };
 
   const openLocal = (f: FileEntry) => {
     if (f.ftype !== "dir") return;
-    const p = f.name === ".." ? parentOf(local.path) : join(local.path, f.name);
+    if (f.name === "..") return goUp("L");
     setLocalQ("");
-    void local.go(p);
+    void local.go(localPaths.join(local.path, f.name));
   };
   const openRemote = (f: FileEntry) => {
     if (f.ftype !== "dir") return;
-    const p = f.name === ".." ? parentOf(remote.path) : join(remote.path, f.name);
+    if (f.name === "..") return goUp("R");
     setRemoteQ("");
-    void remote.go(p);
+    void remote.go(remotePaths.join(remote.path, f.name));
+  };
+
+  const failure = (side: "L" | "R") => {
+    const pane = side === "L" ? local : remote;
+    if (!pane.failed) return null;
+    const retry = () => void pane.restore(pane.path);
+    const atRoot = !pane.path || opsOf(side).isRoot(pane.path);
+    return (
+      <div className="pane-failed">
+        <div className="mono" style={{ fontSize: 12, color: "var(--muted)", wordBreak: "break-all" }}>{pane.path}</div>
+        <div style={{ fontSize: 12, color: "var(--red)" }}>{errText(pane.failed.error, t)}</div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <div className="btn-text" onClick={retry}>{t("Повторить")}</div>
+          {!atRoot && <div className="btn-text" onClick={() => goUp(side)}>{t("На уровень вверх")}</div>}
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -266,7 +306,10 @@ export function FilesView({ server, toast }: Props) {
         <div className="pane">
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Локально")}</div>
-            <div className="pane-path">{local.path}</div>
+            <div className="pane-addr">
+              <div className={"nav-btn" + (localAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={localAtRoot} onClick={() => goUp("L")}>↑</div>
+              <div className="pane-path">{local.path}</div>
+            </div>
             <div className="pane-filter">
               <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
               <input
@@ -278,7 +321,8 @@ export function FilesView({ server, toast }: Props) {
             </div>
           </div>
           <div style={{ flex: 1, overflowY: "auto", padding: "4px 6px" }}>
-            {localRows.map((f) => (
+            {failure("L")}
+            {!local.failed && localRows.map((f) => (
               <div
                 key={f.name}
                 className={"frow" + (local.sel === f.name ? " selected" : "")}
@@ -299,7 +343,10 @@ export function FilesView({ server, toast }: Props) {
         <div className="pane">
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Удалённо")} · {server.name}</div>
-            <div className="pane-path">{remote.path}</div>
+            <div className="pane-addr">
+              <div className={"nav-btn" + (remoteAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={remoteAtRoot} onClick={() => goUp("R")}>↑</div>
+              <div className="pane-path">{remote.path}</div>
+            </div>
             <div className="pane-filter">
               <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
               <input
@@ -311,6 +358,9 @@ export function FilesView({ server, toast }: Props) {
             </div>
           </div>
           <div style={{ flex: 1, overflowY: "auto", padding: "4px 6px" }}>
+            {failure("R")}
+            {!remote.failed && (
+            <>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 70px 100px 110px", gap: 8, padding: "3px 8px 5px", fontSize: 9.5, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--dimmer)" }}>
               <span>{t("Имя")}</span>
               <span style={{ textAlign: "right" }}>{t("Размер")}</span>
@@ -334,6 +384,8 @@ export function FilesView({ server, toast }: Props) {
                 <span className="fmeta" style={{ textAlign: "right" }}>{fmtMtime(f.mtime)}</span>
               </div>
             ))}
+            </>
+            )}
           </div>
         </div>
       </div>

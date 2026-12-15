@@ -10,6 +10,8 @@ import { useT } from "../i18n";
 import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
+import { connKey } from "../pollState";
+import type { PaneMemory } from "../paneMemory";
 
 const PINS = ["/home", "/etc", "/var/log", "/var/www", "/opt", "/root"];
 
@@ -19,6 +21,12 @@ const parentOf = (p: string) => {
   const a = p.split("/");
   a.pop();
   return a.join("/") || "/";
+};
+
+const expandedFor = (p: string): Record<string, boolean> => {
+  const ex: Record<string, boolean> = { "/": true };
+  for (let cur = p; cur !== "/"; cur = parentOf(cur)) ex[cur] = true;
+  return ex;
 };
 
 function iconMeta(f: FileEntry): { bg?: string; border?: boolean; label: string } {
@@ -70,18 +78,22 @@ interface Modal {
 interface Props {
   server: ServerCfg;
   toast: ToastFn;
+  memory?: PaneMemory;
+  tabId?: string;
 }
 
-export function Explorer({ server, toast }: Props) {
+export function Explorer({ server, toast, memory, tabId }: Props) {
   const t = useT();
-  const [path, setPath] = useState("/");
+  const key = connKey(server);
+  const [saved] = useState(() => (memory && tabId ? memory.read(tabId, key).explorer : null));
+  const [path, setPath] = useState(saved?.path ?? "/");
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [state, setState] = useState<ExState>("loading");
   const [error, setError] = useState("");
   const [dirCache, setDirCache] = useState<Record<string, string[]>>({});
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ "/": true });
-  const [hist, setHist] = useState<string[]>(["/"]);
-  const [histIdx, setHistIdx] = useState(0);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => expandedFor(saved?.path ?? "/"));
+  const [hist, setHist] = useState<string[]>(saved?.hist ?? ["/"]);
+  const [histIdx, setHistIdx] = useState(saved?.histIdx ?? 0);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
   const [showHidden, setShowHidden] = useState(true);
   const [view, setView] = useState<"table" | "grid">("table");
@@ -117,6 +129,8 @@ export function Explorer({ server, toast }: Props) {
   entriesRef.current = entries;
   const pathRef = useRef(path);
   pathRef.current = path;
+  const histRef = useRef({ hist, histIdx });
+  histRef.current = { hist, histIdx };
 
   useEffect(() => {
     const el = scrollBodyRef.current;
@@ -169,6 +183,7 @@ export function Explorer({ server, toast }: Props) {
       try {
         const list = await ipc.sftpList(server, p);
         if (pathRef.current !== p) return;
+        if (memory && tabId) memory.write(tabId, key, { explorer: { path: p, ...histRef.current } });
         setEntries(list);
         setState("ready");
         setDirCache((c) => ({
@@ -183,7 +198,7 @@ export function Explorer({ server, toast }: Props) {
         setEntries([]);
       }
     },
-    [server]
+    [server, memory, tabId, key]
   );
 
   const go = useCallback(
@@ -200,16 +215,7 @@ export function Explorer({ server, toast }: Props) {
           setHistIdx(cut.length);
           return [...cut, p];
         });
-      setExpanded((ex) => {
-        const next = { ...ex };
-        let cur = p;
-        while (cur !== "/") {
-          next[cur] = true;
-          cur = parentOf(cur);
-        }
-        next["/"] = true;
-        return next;
-      });
+      setExpanded((ex) => ({ ...ex, ...expandedFor(p) }));
     },
     [histIdx]
   );

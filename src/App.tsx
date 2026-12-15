@@ -24,6 +24,9 @@ import { SettingsModal } from "./components/SettingsModal";
 import { Dashboard } from "./components/Dashboard";
 import { HealthView } from "./components/HealthView";
 import { parseAuthError } from "./authFlow";
+import { PaneMemory } from "./paneMemory";
+import { BusyPaths } from "./busyPaths";
+import { localCaseInsensitive } from "./fileNames";
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
@@ -112,6 +115,8 @@ function AppInner() {
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+  const paneMemory = useRef(new PaneMemory());
+  const busyPaths = useRef(new BusyPaths(localCaseInsensitive()));
 
   useEffect(() => {
     ipc.vaultStatus()
@@ -254,6 +259,15 @@ function AppInner() {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [loaded, pollServer, engine, settings.pollIntervalSec]);
+
+  useEffect(() => {
+    const live = new Map<string, string>();
+    for (const tb of tabs) {
+      const s = servers.find((x) => x.id === tb.serverId);
+      if (s) live.set(tb.id, connKey(s));
+    }
+    paneMemory.current.retain(live);
+  }, [tabs, servers]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
@@ -408,9 +422,16 @@ function AppInner() {
           />
         );
       case "explorer":
-        return <Explorer key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} />;
+        return <Explorer key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} memory={paneMemory.current} tabId={activeTab.id} />;
       case "files":
-        return <FilesView key={`${activeTab.id}|${connKey(viewServer!)}`} server={viewServer!} toast={toast} />;
+        return <FilesView
+            key={`${activeTab.id}|${connKey(viewServer!)}`}
+            server={viewServer!}
+            toast={toast}
+            memory={paneMemory.current}
+            tabId={activeTab.id}
+            busy={busyPaths.current}
+          />;
       case "snippets":
         return (
           <SnippetsView

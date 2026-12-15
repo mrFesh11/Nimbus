@@ -239,15 +239,14 @@ it("SFTP file drop after changing host", async () => {
 });
 it("SFTP late first response after faster second response", async () => {
   await files();
+  let calls = 0;
   let resolveA;
   ipc.sftpList = async (s, p) =>
-    p === "/locked" ? new Promise((r) => (resolveA = r)) : [entry("right.txt")];
+    p === "/locked" && calls++ === 0
+      ? new Promise((r) => (resolveA = r))
+      : [entry("right.txt")];
   await step(() => row("locked").props.onDoubleClick());
-  await step(() =>
-    by("pane")[1]
-      .findAllByProps({ className: "frow" })[0]
-      .props.onDoubleClick(),
-  );
+  await step(() => row("locked").props.onDoubleClick());
   await step(() => resolveA([entry("wrong.txt")]));
   console.log("late result", by("pane-path")[1].children, !!row("wrong.txt"));
   expect(!!row("wrong.txt")).toBe(false);

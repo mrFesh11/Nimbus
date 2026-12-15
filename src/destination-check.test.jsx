@@ -45,6 +45,10 @@ const step = (fn) =>
 const toast = vi.fn();
 let tree;
 const rows = (className) => tree.root.findAllByProps({ className });
+const rowNamed = (name) =>
+  rows("frow").find((r) =>
+    r.findByProps({ className: "fname" }).findAllByType("span").at(-1).children.includes(name),
+  );
 const press = (index) => step(() => rows("btn-ghost")[index].props.onClick());
 const click = (label) =>
   step(() =>
@@ -91,14 +95,14 @@ it.each(["button", "drop"])(
 it("blocks download if local listing fails", async () => {
   await mount();
   ipc.localList.mockRejectedValue(new Error("unavailable"));
-  await step(() => rows("frow")[3].props.onClick());
+  await step(() => rowNamed("server.txt").props.onClick());
   await press(1);
   expect(ipc.sftpDownload).not.toHaveBeenCalled();
   expect(toast).toHaveBeenCalled();
 });
 it("uses create for a new file in FilesView", async () => {
   await mount();
-  await step(() => rows("frow")[3].props.onClick());
+  await step(() => rowNamed("server.txt").props.onClick());
   await press(1);
   expect(ipc.sftpDownload).toHaveBeenCalledWith(
     server,

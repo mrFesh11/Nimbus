@@ -218,6 +218,7 @@ export const RU_EN: Record<string, string> = {
     "Showing first 600 — switch to table view for the full list",
   "Сервер недоступен": "Server unreachable",
   "Повторить": "Retry",
+  "На уровень вверх": "Up one level",
   "Подключение к": "Connecting to",
   "обновлено": "updated",
   "с назад": "s ago",
