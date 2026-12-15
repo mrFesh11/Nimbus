@@ -81,7 +81,7 @@ export function errText(e: unknown, tr: (s: string) => string = (s) => s): strin
   }
   const m = /NOTE\t([a-z_]+)/.exec(s);
   const code = m?.[1] as ExecNote | undefined;
-  return code && code in NOTE_TEXT ? NOTE_TEXT[code] : s;
+  return code && code in NOTE_TEXT ? NOTE_TEXT[code] : tr(s);
 }
 
 export function withNote(t: (s: string) => string, res: ExecOut, empty: string): string {

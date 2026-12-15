@@ -53,11 +53,14 @@ fn stat_entry(name: String, st: &FileStat, owners: &HashMap<u32, String>) -> Fil
     let is_link = perm & 0o170000 == 0o120000;
     let is_dir = st.is_dir();
     let hidden = name.starts_with('.');
+    let special = matches!(perm & 0o170000, 0o140000 | 0o060000 | 0o020000 | 0o010000);
     FileEntry {
         ftype: if is_dir {
             "dir".into()
         } else if is_link {
             "link".into()
+        } else if special {
+            "other".into()
         } else {
             "file".into()
         },
@@ -341,6 +344,10 @@ async fn sftp_preview(
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            let pre = sftp.stat(Path::new(&path)).map_err(|e| e.to_string())?;
+            if pre.perm.map(|p| p & 0o170000 != 0o100000).unwrap_or(true) {
+                return Ok(PreviewOut { text: None, size: pre.size.unwrap_or(0) });
+            }
             let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
             let size = f.stat().map(|s| s.size.unwrap_or(0)).unwrap_or(0);
             let mut buf = vec![0u8; 16384];
@@ -369,22 +376,22 @@ async fn sftp_read_text(
     state: State<'_, AppState>,
     cfg: ServerCfg,
     path: String,
-) -> Result<String, String> {
+) -> Result<fsops::TextRead, String> {
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
-            let size = f.stat().map(|s| s.size.unwrap_or(0)).unwrap_or(0);
-            if size > 4 * 1024 * 1024 {
+            let pre = sftp.stat(Path::new(&path)).map_err(|e| e.to_string())?;
+            if pre.perm.map(|p| p & 0o170000 != 0o100000).unwrap_or(true) {
+                return Err("Это не обычный файл — редактирование недоступно".into());
+            }
+            if pre.size.unwrap_or(0) > 4 * 1024 * 1024 {
                 return Err("Файл слишком большой для редактора (> 4 МБ)".into());
             }
+            let mut f = sftp.open(Path::new(&path)).map_err(|e| e.to_string())?;
             let mut buf = Vec::new();
-            f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            if buf.contains(&0) {
-                return Err("Бинарный файл — редактирование недоступно".into());
-            }
-            Ok(String::from_utf8_lossy(&buf).into_owned())
+            std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 4 * 1024 * 1024 + 1), &mut buf).map_err(|e| e.to_string())?;
+            fsops::decode_text(buf)
         })
     })
     .await
@@ -966,7 +973,7 @@ async fn local_copy(
 }
 
 #[tauri::command]
-async fn local_read_text(path: String) -> Result<String, String> {
+async fn local_read_text(path: String) -> Result<fsops::TextRead, String> {
     blocking(move || fsops::read_text_local(&path)).await
 }
 
@@ -1051,8 +1058,10 @@ fn local_list(path: String) -> Result<Vec<FileEntry>, String> {
                 "link".into()
             } else if md.is_dir() {
                 "dir".into()
-            } else {
+            } else if md.is_file() {
                 "file".into()
+            } else {
+                "other".into()
             },
             size: md.len(),
             perms,

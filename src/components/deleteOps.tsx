@@ -108,7 +108,9 @@ export function useDeleteFlow(opts: DeleteOpts) {
   };
 
   const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false) =>
-    requestTargets(toTargets(entries), [...order], permanent);
+    entries.some((e) => e.ftype === "other")
+      ? void o.current.toast(t("Этот тип объекта нельзя удалить из панели"), true)
+      : requestTargets(toTargets(entries), [...order], permanent);
 
   const finish = (ctx: Ctx, permanent: boolean, report: RemoveReport | null, error: string | null) => {
     const prefix = ctx.side.kind === "remote" ? `${ctx.serverName}: ` : "";

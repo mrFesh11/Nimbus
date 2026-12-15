@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { DirResult, ExecOut, FsInfo, FileEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, WriteInfo, WriteMode } from "./types";
+import type { DirResult, ExecOut, FsInfo, FileEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, TextRead, WriteInfo, WriteMode } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -51,7 +51,7 @@ export const ipc = {
   sftpList: (cfg: ServerCfg, path: string) => invoke<FileEntry[]>("sftp_list", { cfg, path }),
   sftpPreview: (cfg: ServerCfg, path: string) =>
     invoke<{ text: string | null; size: number }>("sftp_preview", { cfg, path }),
-  sftpReadText: (cfg: ServerCfg, path: string) => invoke<string>("sftp_read_text", { cfg, path }),
+  sftpReadText: (cfg: ServerCfg, path: string) => invoke<TextRead>("sftp_read_text", { cfg, path }),
   sftpWriteText: (cfg: ServerCfg, path: string, content: string, allowDirect = false) =>
     invoke<WriteInfo>("sftp_write_text", { cfg, path, content, allowDirect }),
   sftpDownload: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false) =>
@@ -89,7 +89,7 @@ export const ipc = {
     invoke<DirResult>("sftp_copy", { cfg, fromDir, fromName, toDir, toName, mode, allowDirect, opId }),
   localCopy: (fromDir: string, fromName: string, toDir: string, toName: string, opId: string, mode: WriteMode = "create", allowDirect = false) =>
     invoke<DirResult>("local_copy", { fromDir, fromName, toDir, toName, mode, allowDirect, opId }),
-  localReadText: (path: string) => invoke<string>("local_read_text", { path }),
+  localReadText: (path: string) => invoke<TextRead>("local_read_text", { path }),
   localWriteText: (path: string, content: string, allowDirect = false) =>
     invoke<WriteInfo>("local_write_text", { path, content, allowDirect }),
   homeDir: () => invoke<string>("home_dir"),

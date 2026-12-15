@@ -337,7 +337,13 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     }
   };
 
-  dialogOpen.current = !!dialog || delL.open || delR.open;
+  const anyDialog = !!dialog || opsL.open || opsR.open || delL.open || delR.open;
+  dialogOpen.current = anyDialog;
+  const wasDialog = useRef(false);
+  useEffect(() => {
+    if (wasDialog.current && !anyDialog) listEls.current[activeSide.current]?.focus?.();
+    wasDialog.current = anyDialog;
+  }, [anyDialog]);
 
   const localAtRoot = !local.path || localPaths.isRoot(local.path);
   const remoteAtRoot = remotePaths.isRoot(remote.path);
@@ -358,26 +364,43 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     return n.length === 1 ? n[0] : null;
   };
 
+  const scrollNow = useRef({ L: saved?.view?.local.scroll ?? 0, R: saved?.view?.remote.scroll ?? 0 });
+  const scrollPending = useRef({ L: scrollNow.current.L > 0, R: scrollNow.current.R > 0 });
+  const viewNow = () => ({
+    local: { sort: ui.L.sort, showHidden: ui.L.showHidden, scroll: scrollNow.current.L },
+    remote: { sort: ui.R.sort, showHidden: ui.R.showHidden, scroll: scrollNow.current.R },
+  });
+  const viewRef = useRef(viewNow);
+  viewRef.current = viewNow;
   useEffect(() => {
     if (!memory || !tabId) return;
-    memory.write(tabId, key, {
-      view: {
-        local: { sort: ui.L.sort, showHidden: ui.L.showHidden },
-        remote: { sort: ui.R.sort, showHidden: ui.R.showHidden },
-      },
-    });
+    memory.write(tabId, key, { view: viewNow() });
   }, [ui.L.sort, ui.L.showHidden, ui.R.sort, ui.R.showHidden]);
+  useEffect(
+    () => () => {
+      if (memory && tabId) memory.write(tabId, key, { view: viewRef.current() });
+    },
+    []
+  );
 
   useEffect(() => {
     ui.L.setSel(EMPTY_SELECTION);
     ui.L.setMenu(null);
-    if (listEls.current.L) listEls.current.L.scrollTop = 0;
+    if (!scrollPending.current.L && listEls.current.L) listEls.current.L.scrollTop = 0;
   }, [local.path]);
   useEffect(() => {
     ui.R.setSel(EMPTY_SELECTION);
     ui.R.setMenu(null);
-    if (listEls.current.R) listEls.current.R.scrollTop = 0;
+    if (!scrollPending.current.R && listEls.current.R) listEls.current.R.scrollTop = 0;
   }, [remote.path]);
+  const restoreScroll = (side: SideId, files: FileEntry[]) => {
+    if (!scrollPending.current[side] || files.length === 0) return;
+    scrollPending.current[side] = false;
+    const el = listEls.current[side];
+    if (el) el.scrollTop = scrollNow.current[side];
+  };
+  useEffect(() => restoreScroll("L", local.files), [local.files]);
+  useEffect(() => restoreScroll("R", remote.files), [remote.files]);
   useEffect(() => {
     ui.L.setSel((s) => (s.names.length ? { ...s, names: s.names.filter((n) => local.files.some((f) => f.name === n)) } : s));
   }, [local.files]);
@@ -472,6 +495,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
 
   const openEntry = async (side: SideId, f: FileEntry) => {
     if (f.name === "..") return void goUp(side);
+    if (f.ftype === "other") return;
     const pane = panes[side];
     const dir = pane.path;
     if (f.ftype === "dir") {
@@ -689,6 +713,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           role="listbox"
           aria-multiselectable="true"
           onKeyDown={(e) => listKeys(side, e)}
+          onScroll={(e) => {
+            scrollNow.current[side] = e.currentTarget.scrollTop;
+          }}
           onClick={(e) => e && e.target === e.currentTarget && u.setSel(EMPTY_SELECTION)}
           onContextMenu={(e) => blankContext(side, e)}
         >

@@ -66,7 +66,9 @@ export function NameDialog({ title, label, initial, submitLabel, onSubmit, onCan
               setError(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void submit();
+              if (e.key === "Enter") {
+                if (!e.nativeEvent?.isComposing) void submit();
+              }
               else if (e.key === "Escape" && !busy) onCancel();
             }}
           />

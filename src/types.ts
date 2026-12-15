@@ -130,7 +130,7 @@ export interface Tab {
 
 export interface FileEntry {
   name: string;
-  ftype: "dir" | "file" | "link";
+  ftype: "dir" | "file" | "link" | "other";
   size: number;
   perms: string;
   owner: string;
@@ -203,6 +203,11 @@ export interface DirResult {
   direct: number;
   warnings: string[];
   skipped?: string[];
+}
+
+export interface TextRead {
+  text: string;
+  lossy: boolean;
 }
 
 export type WriteMode = "create" | "replace";

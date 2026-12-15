@@ -9,6 +9,7 @@ export interface ExplorerMemory {
 export interface PaneView {
   sort: SortSpec;
   showHidden: boolean;
+  scroll?: number;
 }
 
 export interface ViewMemory {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { guarded } from "./navGuard";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
@@ -276,7 +277,7 @@ function AppInner() {
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
-  const openTab = useCallback((serverId: string | null, mode: TabMode) => {
+  const openTabNow = useCallback((serverId: string | null, mode: TabMode) => {
     setTabs((ts) => {
       const existing = ts.find((t) => t.serverId === serverId && t.mode === mode);
       if (existing) {
@@ -293,8 +294,10 @@ function AppInner() {
     }
     setPalette(false);
   }, [pollServer]);
+  const openTab = useCallback((serverId: string | null, mode: TabMode) => guarded(() => openTabNow(serverId, mode)), [openTabNow]);
+  const selectTab = useCallback((id: string) => guarded(() => setActiveTabId(id)), []);
 
-  const closeTab = useCallback((id: string) => {
+  const closeTabNow = useCallback((id: string) => {
     setTabs((ts) => {
       const idx = ts.findIndex((t) => t.id === id);
       const next = ts.filter((t) => t.id !== id);
@@ -304,6 +307,7 @@ function AppInner() {
       return next;
     });
   }, []);
+  const closeTab = useCallback((id: string) => (id === activeTabIdRef.current ? guarded(() => closeTabNow(id)) : closeTabNow(id)), [closeTabNow]);
 
   const applySave = useCallback(async (cfg: ServerCfg, renew: boolean) => {
     const termTabs = tabsRef.current.filter((x) => x.serverId === cfg.id && x.mode === "terminal");
@@ -393,9 +397,9 @@ function AppInner() {
         setPalette((p) => !p);
       } else if ((e.ctrlKey || e.metaKey) && /^[1-9]$/.test(e.key)) {
         const t = tabs[+e.key - 1];
-        if (t) {
+        if (t && !(e.target as Element | null)?.closest?.(".editor-area")) {
           e.preventDefault();
-          setActiveTabId(t.id);
+          selectTab(t.id);
         }
       } else if (e.key === "Escape") {
         setPalette(false);
@@ -403,7 +407,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs]);
+  }, [tabs, selectTab]);
 
   const shownServers = useMemo(() => ordered(servers, serverOrder), [servers, serverOrder]);
 
@@ -500,7 +504,7 @@ function AppInner() {
             servers={servers}
             runtimes={runtimes}
             activeTabId={activeTabId}
-            onSelect={setActiveTabId}
+            onSelect={selectTab}
             onClose={closeTab}
             onPlus={() => setPalette(true)}
           />

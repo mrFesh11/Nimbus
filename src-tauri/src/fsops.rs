@@ -1457,7 +1457,26 @@ impl Ops for RemoteTree<'_> {
     }
 }
 
-pub fn read_text_local(path: &str) -> Result<String, String> {
+#[derive(Clone, Debug, Serialize)]
+pub struct TextRead {
+    pub text: String,
+    pub lossy: bool,
+}
+
+pub fn decode_text(buf: Vec<u8>) -> Result<TextRead, String> {
+    if buf.len() as u64 > TEXT_MAX {
+        return Err("Файл слишком большой для редактора (> 4 МБ)".into());
+    }
+    if buf.contains(&0) {
+        return Err("Бинарный файл — редактирование недоступно".into());
+    }
+    Ok(match String::from_utf8(buf) {
+        Ok(text) => TextRead { text, lossy: false },
+        Err(e) => TextRead { text: String::from_utf8_lossy(e.as_bytes()).into_owned(), lossy: true },
+    })
+}
+
+pub fn read_text_local(path: &str) -> Result<TextRead, String> {
     valid_path(true, path)?;
     let not_regular = || "Это не обычный файл — редактирование недоступно".to_string();
     if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
@@ -1481,13 +1500,7 @@ pub fn read_text_local(path: &str) -> Result<String, String> {
     }
     let mut buf = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, TEXT_MAX + 1), &mut buf).map_err(|e| e.to_string())?;
-    if buf.len() as u64 > TEXT_MAX {
-        return Err("Файл слишком большой для редактора (> 4 МБ)".into());
-    }
-    if buf.contains(&0) {
-        return Err("Бинарный файл — редактирование недоступно".into());
-    }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    decode_text(buf)
 }
 
 pub fn write_text_local(path: &str, content: &str, allow_direct: bool) -> Result<Written, String> {
@@ -1502,6 +1515,14 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn decode_text_flags_lossy_and_rejects_binary() {
+        let r = decode_text(vec![0xff, b'a']).unwrap();
+        assert!(r.lossy && r.text.contains('\u{FFFD}'));
+        assert!(!decode_text("текст".as_bytes().to_vec()).unwrap().lossy);
+        assert!(decode_text(vec![0, 1]).is_err());
+    }
 
     fn no_progress(_: &Progress) {}
 
@@ -1983,9 +2004,9 @@ mod tests {
         let d = tmp("txt");
         let p = s(&d.join("t файл.txt"));
         write_text_local(&p, "первая\nстрока", false).unwrap();
-        assert_eq!(read_text_local(&p).unwrap(), "первая\nстрока");
+        assert_eq!(read_text_local(&p).unwrap().text, "первая\nстрока");
         write_text_local(&p, "вторая", false).unwrap();
-        assert_eq!(read_text_local(&p).unwrap(), "вторая");
+        assert_eq!(read_text_local(&p).unwrap().text, "вторая");
         std::fs::write(d.join("bin"), [1u8, 0, 2]).unwrap();
         assert!(read_text_local(&s(&d.join("bin"))).is_err());
         assert_eq!(read_text_local("rel.txt").unwrap_err(), ERR_PATH);
@@ -2164,7 +2185,7 @@ mod tests {
         assert!(read_text_local("/dev/null").is_err());
         std::fs::write(d.join("f.txt"), "текст").unwrap();
         std::os::unix::fs::symlink("f.txt", d.join("l.txt")).unwrap();
-        assert_eq!(read_text_local(&s(&d.join("l.txt"))).unwrap(), "текст");
+        assert_eq!(read_text_local(&s(&d.join("l.txt"))).unwrap().text, "текст");
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -2197,6 +2218,27 @@ mod tests {
         assert_eq!(verbatim_path("\\\\?\\UNC\\s\\h\\a"), "\\\\?\\UNC\\s\\h\\a");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn local_remove_is_cancelled_between_top_level_objects() {
+        let d = tmp("rm-cancel-win");
+        for n in ["a", "b", "c"] {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+            std::fs::write(d.join(n).join("f"), b"x").unwrap();
+        }
+        let flag = AtomicBool::new(false);
+        let stop = |_: &Progress| flag.store(true, Ordering::SeqCst);
+        let items = [tgt("a", "dir"), tgt("b", "dir"), tgt("c", "dir")];
+        let r = remove_all(&LocalFs, true, &s(&d), &items, &flag, &stop).unwrap();
+        assert!(r.cancelled);
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert_ne!(r.items[1].status, Status::Removed);
+        assert_ne!(r.items[2].status, Status::Removed);
+        assert!(d.join("c").is_dir());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn local_remove_is_cancelled_in_the_middle_of_the_tree() {
         let d = tmp("rm-cancel");

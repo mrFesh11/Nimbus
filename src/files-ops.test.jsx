@@ -77,8 +77,8 @@ beforeEach(() => {
     sftpCreateFile: vi.fn(async (_s, d, n) => (await add("R", d, entry(n)), { direct: false, warning: null })),
     localMove: vi.fn((fd, fn, td, tn) => move("L", fd, fn, td, tn)),
     sftpMove: vi.fn((_s, fd, fn, td, tn) => move("R", fd, fn, td, tn)),
-    localReadText: vi.fn(async (p) => fsys.text[p]),
-    sftpReadText: vi.fn(async (_s, p) => fsys.text[p]),
+    localReadText: vi.fn(async (p) => ({ text: fsys.text[p], lossy: false })),
+    sftpReadText: vi.fn(async (_s, p) => ({ text: fsys.text[p], lossy: false })),
     localWriteText: vi.fn(async (p, c) => ((fsys.text[p] = c), { direct: false, warning: null })),
     sftpWriteText: vi.fn(async (_s, p, c) => ((fsys.text[p] = c), { direct: false, warning: null })),
     localStat: vi.fn(async (p) => ({ name: p.split("/").pop(), path: p, ftype: "file", size: 10, mtime: 100, mode: 0o100644, perms: "", owner: "", children: null, target: null, error: null })),
@@ -87,10 +87,10 @@ beforeEach(() => {
   });
 });
 
-async function mount() {
+async function mount(extra = {}) {
   const { FilesView } = await import("./components/FilesView");
   await step(() => {
-    ui = create(<FilesView server={server} toast={(m, e) => toasts.push([m, !!e])} />);
+    ui = create(<FilesView server={server} toast={(m, e) => toasts.push([m, !!e])} {...extra} />);
   });
 }
 afterEach(async () => {
@@ -190,10 +190,10 @@ for (const s of ["L", "R"]) {
     await step(() => ui.root.findAllByProps({ className: "modal-x" })[0].props.onClick());
     expect(ui.root.findAllByProps({ role: "alertdialog" })).toHaveLength(1);
     expect(write).toHaveBeenCalledTimes(1);
-    await step(() => btn("Продолжить редактирование").props.onClick());
+    await step(() => btn("Отмена").props.onClick());
     expect(area().props.value).toBe("more");
     await step(() => ui.root.findAllByProps({ className: "modal-x" })[0].props.onClick());
-    await step(() => btn("Закрыть без сохранения").props.onClick());
+    await step(() => btn("Не сохранять").props.onClick());
     expect(ui.root.findAllByType("textarea")).toHaveLength(0);
     expect(write).toHaveBeenCalledTimes(1);
   });
@@ -309,4 +309,142 @@ it("a case-only rename on a case-insensitive side is not a conflict", async () =
     if (saved) Object.defineProperty(globalThis, "navigator", saved);
     else delete globalThis.navigator;
   }
+});
+
+const openEditor = async (name = "a.txt") => {
+  await mount();
+  await step(() => row(0, name).props.onDoubleClick());
+};
+const area = () => ui.root.findByType("textarea");
+const ctrlS = () => step(() => ui.root.findByProps({ className: "modal" }).props.onKeyDown({ ctrlKey: true, code: "KeyS", key: "s", preventDefault() {} }));
+
+it("a non-UTF-8 file opens read-only with an explanation", async () => {
+  ipc.localReadText.mockImplementation(async () => ({ text: "x�", lossy: true }));
+  await openEditor();
+  expect(area().props.readOnly).toBe(true);
+  expect(textOf(ui.root)).toContain("не в UTF-8");
+  await step(() => ui.root.findByProps({ className: "modal" }).props.onKeyDown({ ctrlKey: true, code: "KeyS", key: "s", preventDefault() {} }));
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+});
+
+it("CRLF files are saved with CRLF", async () => {
+  ipc.localReadText.mockImplementation(async () => ({ text: "a\r\nb\r\n", lossy: false }));
+  await openEditor();
+  expect(area().props.value).toBe("a\nb\n");
+  await step(() => area().props.onChange({ target: { value: "a\nb\nc\n" } }));
+  await ctrlS();
+  expect(ipc.localWriteText.mock.calls[0][1]).toBe("a\r\nb\r\nc\r\n");
+});
+
+it("a file changed on disk asks before overwriting", async () => {
+  await openEditor();
+  await step(() => area().props.onChange({ target: { value: "mine" } }));
+  ipc.localStat.mockImplementation(async (p) => ({ name: "a.txt", path: p, ftype: "file", size: 99, mtime: 500, mode: 0, perms: "", owner: "", children: null, target: null, error: null }));
+  await ctrlS();
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+  expect(textOf(ui.root)).toContain("Файл изменён на диске");
+  await step(() => btn("Перезаписать").props.onClick());
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+});
+
+it("a file deleted from disk asks before being created again", async () => {
+  await openEditor();
+  await step(() => area().props.onChange({ target: { value: "mine" } }));
+  ipc.localStat.mockImplementation(async () => Promise.reject("NOT_FOUND"));
+  await ctrlS();
+  expect(ipc.localWriteText).not.toHaveBeenCalled();
+  expect(textOf(ui.root)).toContain("Файл удалён");
+  await step(() => btn("Создать заново").props.onClick());
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+});
+
+it("a dirty editor blocks navigation until the user decides", async () => {
+  const { guarded } = await import("./navGuard");
+  await openEditor();
+  await step(() => area().props.onChange({ target: { value: "mine" } }));
+  const go = vi.fn();
+  await step(() => guarded(go));
+  expect(go).not.toHaveBeenCalled();
+  await step(() => btn("Отмена").props.onClick());
+  expect(go).not.toHaveBeenCalled();
+  await step(() => guarded(go));
+  await step(() => btn("Сохранить").props.onClick());
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+  expect(go).toHaveBeenCalledTimes(1);
+  await step(() => area().props.onChange({ target: { value: "again" } }));
+  await step(() => guarded(go));
+  await step(() => btn("Не сохранять").props.onClick());
+  expect(go).toHaveBeenCalledTimes(2);
+  expect(ipc.localWriteText).toHaveBeenCalledTimes(1);
+});
+
+it("a clean editor does not block navigation", async () => {
+  const { guarded } = await import("./navGuard");
+  await openEditor();
+  const go = vi.fn();
+  guarded(go);
+  expect(go).toHaveBeenCalledTimes(1);
+});
+
+it("rename holds both the source and the target while it runs", async () => {
+  const { BusyPaths } = await import("./busyPaths");
+  const busy = new BusyPaths(false);
+  let release;
+  ipc.localMove.mockImplementation(() => new Promise((r) => (release = r)));
+  await mount({ busy });
+  await click(0, "a.txt");
+  await keys(0, { key: "F2" });
+  await type("z.txt");
+  const pendingEnter = enter();
+  await step(() => new Promise((r) => setTimeout(r, 10)));
+  expect(busy.has("local", "a", "/home/a.txt")).toBe(true);
+  expect(busy.has("local", "a", "/home/z.txt")).toBe(true);
+  release();
+  await pendingEnter;
+  expect(busy.size).toBe(0);
+});
+
+it("special files are not opened on double click", async () => {
+  fsys.L["/home"].push(entry("fifo", "other"));
+  await mount();
+  await step(() => row(0, "fifo").props.onDoubleClick());
+  expect(ipc.localReadText).not.toHaveBeenCalled();
+  expect(ui.root.findAllByType("textarea")).toHaveLength(0);
+});
+
+it("properties show an error reported by stat", async () => {
+  ipc.localStat.mockImplementation(async (p) => ({ name: "a.txt", path: p, ftype: "other", size: 0, mtime: 0, mode: 0, perms: "", owner: "", children: null, target: null, error: "DENIED\tno access" }));
+  await mount();
+  await click(0, "a.txt");
+  await step(() => pane(0).findAllByProps({ className: "link" }).find((n) => n.children.includes("Свойства")).props.onClick());
+  expect(textOf(ui.root)).toContain("no access");
+});
+
+it("cancelling the conflict returns to the name dialog with the typed text", async () => {
+  await mount();
+  await step(() => titled(0, "Новая папка").props.onClick());
+  await type("a.txt");
+  await enter();
+  await step(() => btn("Отмена").props.onClick());
+  expect(hasDialogInput()).toBe(true);
+  expect(dialogInput().props.value).toBe("a.txt");
+});
+
+it("Enter during IME composition does not submit", async () => {
+  await mount();
+  await step(() => titled(0, "Новая папка").props.onClick());
+  await type("новая");
+  await step(() => dialogInput().props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: true } }));
+  expect(ipc.localMakeDir).not.toHaveBeenCalled();
+});
+
+it("scroll position is kept in the tab memory", async () => {
+  const { PaneMemory } = await import("./paneMemory");
+  const { connKey } = await import("./pollState");
+  const memory = new PaneMemory();
+  await mount({ memory, tabId: "t1" });
+  await step(() => list(0).props.onScroll({ currentTarget: { scrollTop: 120 } }));
+  await step(() => ui.unmount());
+  ui = null;
+  expect(memory.read("t1", connKey(server)).view.local.scroll).toBe(120);
 });

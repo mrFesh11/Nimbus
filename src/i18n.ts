@@ -614,6 +614,15 @@ export const RU_EN: Record<string, string> = {
   "объект изменился, пропущен": "the object changed, skipped",
   "уже отсутствует": "already gone",
   "корзина недоступна": "trash unavailable",
+  "Этот тип объекта нельзя удалить из панели": "This kind of object cannot be deleted from the panel",
+  "Файл не в UTF-8: он открыт только для чтения, иначе при сохранении часть символов была бы повреждена": "The file is not UTF-8: it is read-only, otherwise saving would corrupt some characters",
+  "Не сохранять": "Discard",
+  "Файл изменён на диске": "The file was changed on disk",
+  "Файл удалён": "The file was deleted",
+  "Перезаписать": "Overwrite",
+  "Создать заново": "Create again",
+  "Файл слишком большой для редактора (> 4 МБ)": "The file is too large for the editor (> 4 MB)",
+  "Бинарный файл — редактирование недоступно": "Binary file — editing is unavailable",
 };
 
 export const LangContext = createContext<{ lang: Lang; setLang: (l: Lang) => void }>({

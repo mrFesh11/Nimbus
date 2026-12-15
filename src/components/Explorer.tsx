@@ -6,6 +6,7 @@ import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
 import { remoteSide } from "../fileSide";
 import { useFileOps } from "./fileOps";
 import { useDeleteFlow } from "./deleteOps";
+import { fileKey } from "../fileKeys";
 import { useConflict } from "./Conflict";
 import { errCode, writeLoop } from "./transfer";
 import { localCaseInsensitive, splitDest } from "../fileNames";
@@ -478,8 +479,8 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
     setBusy(true);
     try {
       if (modal.kind === "chmod") {
+        if (!/^[0-7]{3,4}$/.test(modal.value.trim())) throw new Error(t("некорректный режим"));
         const mode = parseInt(modal.value.trim(), 8);
-        if (isNaN(mode)) throw new Error(t("некорректный режим"));
         for (const f of modal.files) await ipc.sftpChmod(server, joinPath(path, f.name), mode);
         toast(`chmod ${modal.value} ${t("применён")}`);
       } else if (modal.kind === "move") {
@@ -501,6 +502,12 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
   };
 
   blockedRef.current = !!(ops.open || del.open || modal || menu);
+  const anyDialog = blockedRef.current || !!dialog;
+  const wasDialog = useRef(false);
+  useEffect(() => {
+    if (wasDialog.current && !anyDialog) scrollBodyRef.current?.focus?.();
+    wasDialog.current = anyDialog;
+  }, [anyDialog]);
 
   const crumbs = path === "/" ? [""] : path.split("/");
   const arw = (k: SortKey) => (sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : "");
@@ -729,7 +736,18 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
               </div>
               <div
                 ref={scrollBodyRef}
-                style={{ flex: 1, overflowY: "auto", padding: "3px 0" }}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  const act = fileKey(e);
+                  if (act === "rename" && selFiles.length === 1) {
+                    e.preventDefault();
+                    ops.rename(path, selFiles[0]);
+                  } else if (act === "delete" && selFiles.length > 0) {
+                    e.preventDefault();
+                    requestDel(selFiles);
+                  }
+                }}
+                style={{ flex: 1, overflowY: "auto", padding: "3px 0", outline: "none" }}
                 onScroll={(e) => visible.length > 80 && setVScroll(e.currentTarget.scrollTop)}
               >
                 {(() => {

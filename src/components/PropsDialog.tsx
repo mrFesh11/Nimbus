@@ -95,6 +95,7 @@ export function PropsDialog({ side, path, onClose, toast }: Props) {
         </div>
         <div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 14 }}>
           {error && <div className="path-err" role="alert">{error}</div>}
+          {info?.error && <div className="path-err" role="alert">{errText(info.error, t)}</div>}
           {!info && !error && <span style={{ color: "var(--muted)", fontSize: 12 }}>…</span>}
           {info && (
             <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "8px 14px", fontSize: 12 }}>

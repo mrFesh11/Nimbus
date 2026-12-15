@@ -1,7 +1,7 @@
 import { ipc } from "./ipc";
 import { localPaths, remotePaths, type PathOps } from "./paths";
 import type { BusySide } from "./busyPaths";
-import type { FileEntry, FsInfo, RemoveReport, RemoveTarget, ServerCfg, WriteInfo } from "./types";
+import type { FileEntry, FsInfo, RemoveReport, RemoveTarget, ServerCfg, TextRead, WriteInfo } from "./types";
 
 export interface Side {
   kind: BusySide;
@@ -12,7 +12,7 @@ export interface Side {
   makeDir(dir: string, name: string): Promise<void>;
   createFile(dir: string, name: string): Promise<WriteInfo>;
   move(fromDir: string, fromName: string, toDir: string, toName: string): Promise<void>;
-  readText(path: string): Promise<string>;
+  readText(path: string): Promise<TextRead>;
   writeText(path: string, content: string, allowDirect: boolean): Promise<WriteInfo>;
   inspect(dir: string, names: string[]): Promise<FsInfo[]>;
   remove(dir: string, items: RemoveTarget[], opId: string): Promise<RemoveReport>;

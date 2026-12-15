@@ -75,8 +75,8 @@ export function useFileOps(opts: FileOpsOpts) {
         kind === "folder" ? o.current.side.makeDir(dir, plan.name) : o.current.side.createFile(dir, plan.name)
       );
       if (!o.current.alive()) return null;
-      setDlg(null);
       if (done) {
+        setDlg(null);
         o.current.toast(`${kind === "folder" ? t("Папка создана") : t("Файл создан")}: ${done.plan.name}`);
         o.current.onChanged(dir, done.plan.name);
       }
@@ -94,23 +94,23 @@ export function useFileOps(opts: FileOpsOpts) {
       setDlg(null);
       return null;
     }
-    const { side, registry, serverId, toast } = o.current;
-    if (registry.has(side.kind, serverId, side.paths.join(dir, entry.name))) {
-      toast(t("Эта передача уже выполняется"), true);
-      return t("Эта передача уже выполняется");
-    }
+    const { side, toast } = o.current;
+    const caseOnly = side.ci && name.toLowerCase() === entry.name.toLowerCase();
+    const srcHeld = !caseOnly;
+    if (srcHeld && !claim(dir, entry.name)) return t("Эта передача уже выполняется");
     try {
-      const caseOnly = side.ci && name.toLowerCase() === entry.name.toLowerCase();
       const done = await exclusive(dir, name, (plan) => side.move(dir, entry.name, dir, plan.name), caseOnly ? entry.name : undefined);
       if (!o.current.alive()) return null;
-      setDlg(null);
       if (done) {
+        setDlg(null);
         toast(`${t("Переименовано")}: ${done.plan.name}`);
         o.current.onChanged(dir, done.plan.name);
       }
       return null;
     } catch (e) {
       return errText(e, t);
+    } finally {
+      if (srcHeld) release(dir, entry.name);
     }
   };
 
@@ -124,8 +124,7 @@ export function useFileOps(opts: FileOpsOpts) {
     let failed = 0;
     for (const e of entries) {
       if (!o.current.alive()) break;
-      if (registry.has(side.kind, serverId, side.paths.join(dir, e.name))) {
-        toast(t("Эта передача уже выполняется"), true);
+      if (!claim(dir, e.name)) {
         failed++;
         continue;
       }
@@ -144,6 +143,8 @@ export function useFileOps(opts: FileOpsOpts) {
       } catch (err) {
         failed++;
         toast(`${e.name}: ${errText(err, t)}`, true);
+      } finally {
+        release(dir, e.name);
       }
     }
     if (o.current.alive()) {
