@@ -18,6 +18,7 @@ import { BusyPaths } from "../busyPaths";
 import type { PaneMemory, PaneView } from "../paneMemory";
 import { localSide, remoteSide, type Side } from "../fileSide";
 import { useFileOps } from "./fileOps";
+import { useDeleteFlow } from "./deleteOps";
 import { FileMenu, type MenuItem } from "./FileMenu";
 import { EMPTY_SELECTION, clickSelect, contextSelect, effective, selectAll, stepSelect, type Selection } from "../selection";
 import { DEFAULT_SORT, hiddenReason, toggleSort, visibleRows, type SortKey } from "../fileSort";
@@ -166,6 +167,33 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const opsR = useFileOps({ ...opsCommon, side: sides.R, onChanged: (d, n) => void changed("R", d, n) });
   const ops = { L: opsL, R: opsR };
 
+  const nowOf = (side: SideId) => {
+    const pane = panes[side];
+    const st = pane.stateRef.current;
+    return {
+      dir: st.path,
+      ready: st.ready && !pane.loadingRef.current && !pane.failed,
+      files: st.files,
+      editing: editRef.current[side],
+      connKey: key,
+    };
+  };
+  const delCommon = {
+    serverId: server.id,
+    serverName: server.name,
+    userHost: `${server.user}@${server.host}`,
+    registry,
+    toast,
+    alive: () => aliveRef.current,
+  };
+  const delL = useDeleteFlow({ ...delCommon, side: sides.L, now: () => nowOf("L"), refresh: (d, n) => void changed("L", d, n) });
+  const delR = useDeleteFlow({ ...delCommon, side: sides.R, now: () => nowOf("R"), refresh: (d, n) => void changed("R", d, n) });
+  const del = { L: delL, R: delR };
+  const requestDelete = (side: SideId, names: string[], permanent = false) => {
+    const entries = names.map((n) => entryOf(side, n)).filter((f): f is FileEntry => !!f);
+    void del[side].request(entries, namesOf(side).filter((n) => n !== ".."), permanent);
+  };
+
   const canTransfer = (): boolean => {
     if (editRef.current.L || editRef.current.R) {
       toastRef.current(t("Завершите ввод адреса"), true);
@@ -309,7 +337,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     }
   };
 
-  dialogOpen.current = !!dialog;
+  dialogOpen.current = !!dialog || delL.open || delR.open;
 
   const localAtRoot = !local.path || localPaths.isRoot(local.path);
   const remoteAtRoot = remotePaths.isRoot(remote.path);
@@ -495,6 +523,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       if (panes[side].stateRef.current.ready) ops[side].newFolder(dir);
     } else if (act === "open") {
       if (entry) void openEntry(side, entry);
+    } else if (act === "delete" || act === "deletePermanent") {
+      requestDelete(side, selNames(side), act === "deletePermanent");
     } else if (act === "selectAll") u.setSel((s) => selectAll(names, s));
     else if (act === "clear") {
       if (u.menu) u.setMenu(null);
@@ -568,7 +598,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
         },
       },
       { id: "props", icon: "ⓘ", label: t("Свойства"), disabled: !one, onSelect: () => one && ops[side].props(dir, one.name) },
-      { id: "delete", icon: "✕", label: t("Удалить"), hint: mac ? "⌘⌫" : "Del", danger: true, disabled: true, divider: true, onSelect: () => {} },
+      { id: "delete", icon: "✕", label: t("Удалить"), hint: mac ? "⌘⌫" : "Del", danger: true, disabled: entries.length === 0, divider: true, onSelect: () => requestDelete(side, m.names) },
     ];
     return { title: one ? one.name : `${entries.length} ${t("объектов")}`, items };
   };
@@ -638,6 +668,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
               {oneEntry && <span className="link" onClick={() => ops[side].rename(pane.path, oneEntry)}>{t("Переименовать")}</span>}
               {oneEntry && <span className="link" onClick={() => ops[side].props(pane.path, oneEntry.name)}>{t("Свойства")}</span>}
               <span className="link" onClick={() => u.setSel(EMPTY_SELECTION)}>{t("Снять")}</span>
+              <span className="link pane-del" role="button" onClick={() => requestDelete(side, selNames(side))}>{t("Удалить")}</span>
             </div>
           )}
         </div>
@@ -727,6 +758,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
 
       {opsL.dialogs}
       {opsR.dialogs}
+      {delL.dialog}
+      {delR.dialog}
       {dialog}
       <div className={"dropzone" + (dragOver ? " over" : "")}>
         <span style={{ fontSize: 15 }}>↥</span>

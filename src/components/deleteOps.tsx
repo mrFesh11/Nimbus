@@ -1,0 +1,351 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { ipc } from "../ipc";
+import { useT } from "../i18n";
+import { errText } from "../execNote";
+import { checkInspect, itemLine, nearestRemaining, outcome, stillListed, toTargets } from "../deleteFlow";
+import type { Side } from "../fileSide";
+import type { BusyPaths } from "../busyPaths";
+import type { FileEntry, FsInfo, FsProgress, RemoveReport, RemoveTarget } from "../types";
+import type { ToastFn } from "./Toasts";
+
+interface Ctx {
+  side: Side;
+  serverId: string;
+  serverName: string;
+  userHost: string;
+  connKey: string;
+  dir: string;
+  items: RemoveTarget[];
+  order: string[];
+  infos: FsInfo[];
+  nonEmpty: string[];
+}
+
+type State =
+  | { phase: "confirm"; ctx: Ctx; permanent: boolean; consent: boolean; dirConsent: boolean; list: boolean }
+  | { phase: "running"; ctx: Ctx; opId: string; permanent: boolean; stopping: boolean }
+  | { phase: "report"; ctx: Ctx; report: RemoveReport | null; error: string | null; permanent: boolean };
+
+export interface DeleteNow {
+  dir: string;
+  ready: boolean;
+  files: FileEntry[];
+  editing: boolean;
+  connKey: string;
+}
+
+export interface DeleteOpts {
+  side: Side;
+  serverId: string;
+  serverName: string;
+  userHost: string;
+  registry: BusyPaths;
+  toast: ToastFn;
+  alive: () => boolean;
+  now: () => DeleteNow;
+  refresh: (dir: string, select: string | null) => void;
+}
+
+let opSeq = 0;
+const TYPE_LABEL = { dir: "Папка", file: "Файл", link: "Ссылка" } as const;
+
+export function useDeleteFlow(opts: DeleteOpts) {
+  const t = useT();
+  const o = useRef(opts);
+  o.current = opts;
+  const [state, setStateRaw] = useState<State | null>(null);
+  const stateRef = useRef<State | null>(null);
+  const setState = (s: State | null) => {
+    stateRef.current = s;
+    setStateRaw(s);
+  };
+  const [prog, setProg] = useState<{ done: number; total: number; name: string } | null>(null);
+  const opIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const un = getCurrentWebview().listen<FsProgress>("fs-progress", (e) => {
+      if (e.payload.opId === opIdRef.current) setProg({ done: e.payload.done, total: e.payload.total, name: e.payload.name });
+    });
+    return () => {
+      void un.then((u) => u());
+    };
+  }, []);
+
+  const stale = (dir: string) => {
+    o.current.toast(t("Список устарел: папка обновлена, повторите действие"), true);
+    if (o.current.alive()) o.current.refresh(dir, null);
+  };
+
+  const requestTargets = async (targets: RemoveTarget[], order: string[], permanent: boolean): Promise<void> => {
+    const c = o.current;
+    if (stateRef.current || targets.length === 0) return;
+    const n = c.now();
+    if (n.editing) return void c.toast(t("Завершите ввод адреса"), true);
+    if (!n.ready) return void c.toast(t("Дождитесь загрузки списка"), true);
+    const side = c.side;
+    let infos: FsInfo[];
+    try {
+      infos = await side.inspect(n.dir, targets.map((x) => x.name));
+    } catch (e) {
+      if (o.current.alive()) o.current.toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
+      return;
+    }
+    if (!o.current.alive()) return;
+    const n2 = o.current.now();
+    if (n2.dir !== n.dir || n2.connKey !== n.connKey || !n2.ready) return;
+    const v = checkInspect(targets, infos);
+    if (!v.ok) return stale(n.dir);
+    setProg(null);
+    setState({
+      phase: "confirm",
+      ctx: { side, serverId: c.serverId, serverName: c.serverName, userHost: c.userHost, connKey: n.connKey, dir: n.dir, items: targets, order, infos, nonEmpty: v.nonEmpty },
+      permanent: side.trash === null || permanent,
+      consent: false,
+      dirConsent: false,
+      list: false,
+    });
+  };
+
+  const request = (entries: readonly FileEntry[], order: readonly string[], permanent = false) =>
+    requestTargets(toTargets(entries), [...order], permanent);
+
+  const finish = (ctx: Ctx, permanent: boolean, report: RemoveReport | null, error: string | null) => {
+    const prefix = ctx.side.kind === "remote" ? `${ctx.serverName}: ` : "";
+    const names = ctx.items.map((i) => i.name);
+    if (report) {
+      const out = outcome(report);
+      const clean = out.gone === out.total && !out.unknown;
+      const verb = permanent || ctx.side.trash === null ? t("Удалено") : t("Перемещено в корзину");
+      o.current.toast(
+        clean ? `${prefix}${verb}: ${out.gone}` : `${prefix}${verb}: ${out.gone} ${t("из")} ${out.total}. ${out.unknown ? t("Результат неизвестен, обновите папку") : t("Часть объектов осталась")}`,
+        !clean
+      );
+    } else o.current.toast(`${prefix}${error ?? ""}. ${t("Результат неизвестен, обновите папку")}`, true);
+    if (!o.current.alive()) return;
+    const n = o.current.now();
+    if (n.dir === ctx.dir && n.connKey === ctx.connKey) o.current.refresh(ctx.dir, nearestRemaining(ctx.order, names, report));
+    if (stateRef.current) setState({ phase: "report", ctx, report, error, permanent });
+  };
+
+  const confirm = async () => {
+    const st = stateRef.current;
+    if (!st || st.phase !== "confirm") return;
+    const { ctx } = st;
+    if (!o.current.alive()) return setState(null);
+    const n = o.current.now();
+    if (n.connKey !== ctx.connKey || n.dir !== ctx.dir || !n.ready || n.editing || !stillListed(ctx.items, n.files)) {
+      setState(null);
+      return stale(ctx.dir);
+    }
+    const local = ctx.side.kind === "local";
+    if (st.permanent && local && !st.consent) return;
+    if (st.permanent && ctx.nonEmpty.length > 0 && !st.dirConsent) return;
+    const claimed: string[] = [];
+    for (const it of ctx.items) {
+      if (!o.current.registry.claim(ctx.side.kind, ctx.serverId, ctx.side.paths.join(ctx.dir, it.name))) {
+        for (const p of claimed) o.current.registry.release(ctx.side.kind, ctx.serverId, p);
+        setState(null);
+        return void o.current.toast(t("Эта передача уже выполняется"), true);
+      }
+      claimed.push(ctx.side.paths.join(ctx.dir, it.name));
+    }
+    const opId = `rm-${Date.now().toString(36)}-${++opSeq}`;
+    opIdRef.current = opId;
+    setProg(null);
+    setState({ phase: "running", ctx, opId, permanent: st.permanent, stopping: false });
+    let report: RemoveReport | null = null;
+    let error: string | null = null;
+    try {
+      report = await (st.permanent || !ctx.side.trash ? ctx.side.remove : ctx.side.trash)(ctx.dir, ctx.items, opId);
+    } catch (e) {
+      error = errText(e, t);
+    } finally {
+      for (const p of claimed) o.current.registry.release(ctx.side.kind, ctx.serverId, p);
+      opIdRef.current = null;
+    }
+    finish(ctx, st.permanent, report, error);
+  };
+
+  const stop = () => {
+    const st = stateRef.current;
+    if (!st || st.phase !== "running" || st.stopping) return;
+    setState({ ...st, stopping: true });
+    void ipc.opCancel(st.opId).catch(() => {});
+  };
+
+  const close = () => {
+    if (stateRef.current?.phase !== "running") setState(null);
+  };
+
+  const patch = (p: Partial<Extract<State, { phase: "confirm" }>>) => {
+    const st = stateRef.current;
+    if (st?.phase === "confirm") setState({ ...st, ...p });
+  };
+
+  const onKeys = (e: { key: string; preventDefault(): void }) => {
+    const st = stateRef.current;
+    if (!st) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (st.phase !== "running") close();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      if (st.phase === "running") stop();
+      else close();
+    }
+  };
+
+  const body = (st: State): ReactNode => {
+    const { ctx } = st;
+    const remote = ctx.side.kind === "remote";
+    const counts = { dir: 0, file: 0, link: 0 };
+    for (const it of ctx.items) counts[it.ftype]++;
+    const where = remote ? `${ctx.serverName} · ${ctx.userHost}` : t("Мой компьютер");
+    const full = (name: string) => ctx.side.paths.join(ctx.dir, name);
+
+    if (st.phase === "running")
+      return (
+        <>
+          <div className="modal-head">{st.permanent ? t("Удаление…") : t("Перемещение в корзину…")}</div>
+          <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)", display: "flex", flexDirection: "column", gap: 8 }}>
+            <div className="mono">{where}</div>
+            <div className="mono">{prog ? `${prog.done}/${prog.total} · ${prog.name}` : "…"}</div>
+            {st.stopping && <div>{t("Останавливаю: уже начатый объект будет доведён")}</div>}
+          </div>
+          <div className="modal-foot">
+            <span style={{ flex: 1 }} />
+            <button className="btn-text" autoFocus disabled={st.stopping} onClick={stop}>{t("Остановить")}</button>
+          </div>
+        </>
+      );
+
+    if (st.phase === "report") {
+      const rep = st.report;
+      const out = rep ? outcome(rep) : null;
+      const clean = !!out && out.gone === out.total && !out.unknown;
+      return (
+        <>
+          <div className="modal-head">{clean ? t("Готово") : t("Итог удаления")}</div>
+          <div style={{ padding: 18, fontSize: 12.5, color: "var(--body)", display: "flex", flexDirection: "column", gap: 10, maxHeight: "50vh", overflowY: "auto" }}>
+            <div className="mono" style={{ color: "var(--muted)" }}>{where} · {ctx.dir}</div>
+            {out && <div>{t("Удалено")}: <b>{out.gone}</b> {t("из")} {out.total}</div>}
+            {st.error && <div className="path-err" role="alert">{st.error}</div>}
+            {(!rep || out!.unknown) && <div role="alert" style={{ color: "var(--yellow)" }}>{t("Результат неизвестен, обновите папку")}</div>}
+            {out && out.problems.map((it) => (
+              <div key={it.name}>
+                <div className="mono" style={{ wordBreak: "break-all" }}>{it.path || full(it.name)}</div>
+                <div style={{ color: "var(--muted)" }}>{itemLine(it, t)}</div>
+                {it.left.length > 0 && (
+                  <div className="mono" style={{ fontSize: 11, color: "var(--dim)", wordBreak: "break-all" }}>
+                    {t("Осталось")}: {it.left.slice(0, 10).join(", ")}{it.left.length > 10 ? ` … +${it.left.length - 10}` : ""}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="modal-foot">
+            {out && out.unavailable.length > 0 && (
+              <button
+                className="btn-text"
+                onClick={() => {
+                  const names = out.unavailable.map((i) => i.name);
+                  const targets = ctx.items.filter((i) => names.includes(i.name));
+                  setState(null);
+                  void requestTargets(targets, ctx.order, true);
+                }}
+              >
+                {t("Удалить безвозвратно…")}
+              </button>
+            )}
+            <span style={{ flex: 1 }} />
+            {(!rep || out!.unknown) && (
+              <button className="btn-text" onClick={() => o.current.alive() && o.current.refresh(ctx.dir, null)}>{t("Обновить папку")}</button>
+            )}
+            <button className="btn-accent" autoFocus onClick={close}>{t("Закрыть")}</button>
+          </div>
+        </>
+      );
+    }
+
+    const perm = st.permanent;
+    const needConsent = perm && !remote;
+    const needDir = perm && ctx.nonEmpty.length > 0;
+    const can = (!needConsent || st.consent) && (!needDir || st.dirConsent);
+    const single = ctx.items.length === 1 ? ctx.items[0] : null;
+    return (
+      <>
+        <div className="modal-head">{perm ? t("Удалить безвозвратно") : t("Переместить в корзину")}</div>
+        <div style={{ padding: 18, fontSize: 12.5, color: "var(--body)", display: "flex", flexDirection: "column", gap: 10, maxHeight: "60vh", overflowY: "auto" }}>
+          <div className="mono" style={{ color: "var(--muted)" }}>{where}</div>
+          {perm && (
+            <div role="alert" style={{ color: "var(--red)" }}>
+              {remote ? t("На сервере нет корзины: удалённое нельзя вернуть.") : t("Объекты не попадут в корзину и не будут восстановлены.")}
+            </div>
+          )}
+          {single ? (
+            <div>
+              <div style={{ color: "var(--muted)" }}>{t(TYPE_LABEL[single.ftype])}</div>
+              <div className="mono" style={{ wordBreak: "break-all" }}>{full(single.name)}</div>
+            </div>
+          ) : (
+            <div>
+              <div>
+                {t("Объектов")}: <b>{ctx.items.length}</b> ({t("папок")} {counts.dir}, {t("файлов")} {counts.file}, {t("ссылок")} {counts.link})
+              </div>
+              <div className="link" role="button" onClick={() => patch({ list: !st.list })}>{st.list ? t("Скрыть список") : t("Показать список")}</div>
+              {st.list && (
+                <div className="mono" style={{ fontSize: 11, marginTop: 6, wordBreak: "break-all" }}>
+                  {ctx.items.map((it) => (
+                    <div key={it.name}>{t(TYPE_LABEL[it.ftype])} · {full(it.name)}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {counts.link > 0 && <div style={{ color: "var(--muted)" }}>{t("Ссылки удаляются как ссылки, их цель не затрагивается")}</div>}
+          {needDir && (
+            <div role="alert" style={{ color: "var(--yellow)" }}>
+              {t("Папки не пусты, их содержимое будет удалено:")} <span className="mono">{ctx.nonEmpty.join(", ")}</span>
+            </div>
+          )}
+          {needDir && (
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input type="checkbox" checked={st.dirConsent} onChange={(e) => patch({ dirConsent: !!e.target.checked })} />
+              {t("Удалить папки вместе с содержимым")}
+            </label>
+          )}
+          {needConsent && (
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input type="checkbox" checked={st.consent} onChange={(e) => patch({ consent: !!e.target.checked })} />
+              {t("Я понимаю, что удалённое не вернуть")}
+            </label>
+          )}
+        </div>
+        <div className="modal-foot">
+          {!perm && <button className="btn-text" onClick={() => patch({ permanent: true })}>{t("Удалить безвозвратно…")}</button>}
+          <span style={{ flex: 1 }} />
+          <button className="btn-text" autoFocus onClick={close}>{t("Отмена")}</button>
+          <button
+            className={perm ? "btn-danger" : "btn-accent"}
+            disabled={!can}
+            onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
+            onClick={() => void confirm()}
+          >
+            {perm ? t("Удалить безвозвратно") : t("Переместить в корзину")}
+          </button>
+        </div>
+      </>
+    );
+  };
+
+  const dialog: ReactNode = state ? (
+    <div className="overlay dlg" style={{ zIndex: 125 }} onKeyDown={onKeys}>
+      <div className="modal" role="alertdialog" style={{ width: 480 }} onClick={(e) => e.stopPropagation()}>
+        {body(state)}
+      </div>
+    </div>
+  ) : null;
+
+  return { request, dialog, open: state !== null };
+}

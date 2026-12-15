@@ -5,6 +5,7 @@ import { ipc } from "../ipc";
 import { errText, isIncomplete, writeSuffix, writeWarning } from "../execNote";
 import { remoteSide } from "../fileSide";
 import { useFileOps } from "./fileOps";
+import { useDeleteFlow } from "./deleteOps";
 import { useConflict } from "./Conflict";
 import { errCode, writeLoop } from "./transfer";
 import { localCaseInsensitive, splitDest } from "../fileNames";
@@ -76,7 +77,7 @@ type SortKey = "name" | "size" | "perms" | "owner" | "mtime";
 type ExState = "loading" | "ready" | "denied" | "error";
 
 interface Modal {
-  kind: "chmod" | "delete" | "move";
+  kind: "chmod" | "move";
   files: FileEntry[];
   value: string;
 }
@@ -148,6 +149,22 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
   queryRef.current = query;
   const hiddenRef = useRef(showHidden);
   hiddenRef.current = showHidden;
+  const del = useDeleteFlow({
+    side,
+    serverId: server.id,
+    serverName: server.name,
+    userHost: `${server.user}@${server.host}`,
+    registry,
+    toast,
+    alive: () => aliveRef.current,
+    now: () => ({ dir: pathRef.current, ready: stateRef.current === "ready", files: entriesRef.current, editing: editingRef.current, connKey: key }),
+    refresh: (dir, select) => {
+      if (!aliveRef.current || pathRef.current !== dir) return;
+      void load(dir);
+      setSelected(select ? { [select]: true } : {});
+    },
+  });
+  const requestDel = (files: FileEntry[]) => void del.request(files, visible.map((f) => f.name));
   const ops = useFileOps({
     side,
     serverId: server.id,
@@ -465,10 +482,6 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
         if (isNaN(mode)) throw new Error(t("некорректный режим"));
         for (const f of modal.files) await ipc.sftpChmod(server, joinPath(path, f.name), mode);
         toast(`chmod ${modal.value} ${t("применён")}`);
-      } else if (modal.kind === "delete") {
-        for (const f of modal.files)
-          await ipc.sftpDelete(server, joinPath(path, f.name), f.ftype === "dir");
-        toast(`${t("Удалено:")} ${modal.files.length}`);
       } else if (modal.kind === "move") {
         const dest = remotePaths.resolve(path, modal.value);
         const files = modal.files;
@@ -487,7 +500,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
     }
   };
 
-  blockedRef.current = !!(ops.open || modal || menu);
+  blockedRef.current = !!(ops.open || del.open || modal || menu);
 
   const crumbs = path === "/" ? [""] : path.split("/");
   const arw = (k: SortKey) => (sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : "");
@@ -838,7 +851,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
               <span className="vline" />
               <div className="bulk-btn" onClick={() => void download(selFiles)}>{t("↓ Скачать")}</div>
               <div className="bulk-btn" onClick={() => setModal({ kind: "move", files: selFiles, value: path })}>{t("→ Переместить")}</div>
-              <div className="bulk-btn danger" onClick={() => setModal({ kind: "delete", files: selFiles, value: "" })}>{t("✕ Удалить")}</div>
+              <div className="bulk-btn danger" onClick={() => requestDel(selFiles)}>{t("✕ Удалить")}</div>
               <span className="vline" />
               <div className="bulk-btn" style={{ color: "var(--muted)" }} onClick={() => setSelected({})}>{t("Снять")}</div>
             </div>
@@ -889,7 +902,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
                   <div className="btn-ghost" onClick={() => void download([preview])}>{t("↓ Скачать")}</div>
                   <div className="btn-ghost" onClick={() => setModal({ kind: "chmod", files: [preview], value: preview.perms.slice(1).replace(/[^rwx-]/g, "") ? octalOf(preview.perms) : "644" })}>chmod</div>
                   <div className="btn-ghost" onClick={() => ops.rename(path, preview)}>{t("Переименовать")}</div>
-                  <div className="btn-danger" onClick={() => setModal({ kind: "delete", files: [preview], value: "" })}>{t("Удалить")}</div>
+                  <div className="btn-danger" onClick={() => requestDel([preview])}>{t("Удалить")}</div>
                 </div>
               </>
             ) : (
@@ -980,7 +993,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
             <div
               className="ctx-item danger"
               style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 9 }}
-              onClick={() => { setModal({ kind: "delete", files: selFiles.length > 1 ? selFiles : [menu.f], value: "" }); setMenu(null); }}
+              onClick={() => { requestDel(selFiles.length > 1 ? selFiles : [menu.f]); setMenu(null); }}
             >
               <span style={{ width: 16, textAlign: "center" }}>✕</span>
               <span>{t("Удалить")}</span>
@@ -995,17 +1008,11 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
           <div className="modal" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               {modal.kind === "chmod" && t("Права (chmod)")}
-              {modal.kind === "delete" && t("Удалить")}
               {modal.kind === "move" && t("Переместить")}
               <span className="modal-x" onClick={() => setModal(null)}>×</span>
             </div>
             <div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
-              {modal.kind === "delete" ? (
-                <div style={{ fontSize: 13, color: "var(--body)", lineHeight: 1.5 }}>
-                  Удалить <b>{modal.files.length === 1 ? modal.files[0].name : `${modal.files.length} объектов`}</b>
-                  {modal.files.some((f) => f.ftype === "dir") && " (включая содержимое директорий)"}? Это действие необратимо.
-                </div>
-              ) : (
+              {(
                 <div>
                   <div className="field-label">
                     {modal.kind === "chmod" && `Режим (октально) для ${modal.files.length} объект(ов)`}
@@ -1027,11 +1034,10 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
               <span style={{ flex: 1 }} />
               <div className="btn-text" onClick={() => setModal(null)}>{t("Отмена")}</div>
               <div
-                className={(modal.kind === "delete" ? "btn-danger" : "btn-accent") + (busy ? " disabled" : "")}
-                style={modal.kind === "delete" ? { padding: "9px 18px" } : undefined}
+                className={"btn-accent" + (busy ? " disabled" : "")}
                 onClick={() => void applyModal()}
               >
-                {busy ? "…" : modal.kind === "delete" ? t("Удалить") : t("Применить")}
+                {busy ? "…" : t("Применить")}
               </div>
             </div>
           </div>
@@ -1039,6 +1045,7 @@ export function Explorer({ server, toast, memory, tabId, busy: sharedBusy }: Pro
       )}
       {dialog}
       {ops.dialogs}
+      {del.dialog}
     </div>
   );
 }

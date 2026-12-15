@@ -11,6 +11,7 @@ const FILES = [
   "components/FilesView.tsx",
   "components/Explorer.tsx",
   "components/Conflict.tsx",
+  "components/deleteOps.tsx",
 ];
 
 const DYNAMIC = [
@@ -24,6 +25,16 @@ const DYNAMIC = [
   "Сортировать по имени",
   "Сортировать по размеру",
   "Сортировать по дате",
+  "удалено",
+  "удалено частично",
+  "не удалось",
+  "результат неизвестен",
+  "не тронуто",
+  "остановлено, не тронуто",
+  "объект изменился, пропущен",
+  "уже отсутствует",
+  "корзина недоступна",
+  "Windows удалила безвозвратно (не поместилось в корзину)",
 ];
 
 describe("file operation texts", () => {

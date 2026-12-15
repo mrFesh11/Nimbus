@@ -55,10 +55,10 @@ export function useFileOps(opts: FileOpsOpts) {
     registry.release(side.kind, serverId, side.paths.join(dir, name));
   };
 
-  const exclusive = <T,>(dir: string, name: string, run: (plan: Plan, allow: boolean) => Promise<T>) =>
+  const exclusive = <T,>(dir: string, name: string, run: (plan: Plan, allow: boolean) => Promise<T>, self?: string) =>
     writeLoop<T>({
       fresh: () => o.current.side.list(dir),
-      pick: (entries) => o.current.pick(name, entries, o.current.side.ci, null, false),
+      pick: (entries) => o.current.pick(name, self ? entries.filter((e) => e.name !== self) : entries, o.current.side.ci, null, false),
       claim: (n) => claim(dir, n),
       release: (n) => release(dir, n),
       confirmDirect: () => o.current.confirmDirect(),
@@ -100,7 +100,8 @@ export function useFileOps(opts: FileOpsOpts) {
       return t("Эта передача уже выполняется");
     }
     try {
-      const done = await exclusive(dir, name, (plan) => side.move(dir, entry.name, dir, plan.name));
+      const caseOnly = side.ci && name.toLowerCase() === entry.name.toLowerCase();
+      const done = await exclusive(dir, name, (plan) => side.move(dir, entry.name, dir, plan.name), caseOnly ? entry.name : undefined);
       if (!o.current.alive()) return null;
       setDlg(null);
       if (done) {

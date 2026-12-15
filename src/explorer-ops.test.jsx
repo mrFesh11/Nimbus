@@ -38,6 +38,10 @@ beforeEach(() => {
     sftpRename: vi.fn(async () => {}),
     sftpMkdir: vi.fn(async () => {}),
     sftpPreview: vi.fn(async () => ({ text: null, size: 0 })),
+    sftpDelete: vi.fn(async () => {}),
+    sftpInspect: vi.fn(async (_s, d, names) => names.map((n) => { const e = fsys[d].find((x) => x.name === n); return { name: n, path: d + "/" + n, ftype: e.ftype, size: 1, mtime: 1, mode: 0, perms: "", owner: "", children: e.ftype === "dir" ? 0 : null, target: null, error: null }; })),
+    sftpRemove: vi.fn(async (_s, d, items) => ({ items: items.map((i, k) => ({ name: i.name, path: d + "/" + i.name, status: k === 1 ? "failed" : "removed", removed: k === 1 ? 0 : 1, left: [], code: k === 1 ? "DENIED" : null, message: k === 1 ? "no rights" : null })), removed: 1, unknown: false, cancelled: false })),
+    opCancel: vi.fn(async () => true),
     sftpReadText: vi.fn(async () => "x"),
   });
 });
@@ -99,4 +103,22 @@ it("bulk move checks names in the target folder", async () => {
     ["/", "b.conf", "/sub", "b.conf"],
   ]);
   expect(ipc.sftpRename).not.toHaveBeenCalled();
+});
+
+const btnB = (label) => ui.root.findAll((n) => n.type === "button" && n.children.includes(label))[0];
+
+it("delete goes through the shared dialog and reports every object without stopping at the first error", async () => {
+  await mount();
+  await step(() => trow("a.conf").props.onClick());
+  const check = trow("b.conf").find((n) => typeof n.props.className === "string" && n.props.className.startsWith("check"));
+  await step(() => check.parent.props.onClick({ stopPropagation() {} }));
+  await step(() => ui.root.find((n) => n.props.className === "bulk-btn danger").props.onClick());
+  expect(ipc.sftpInspect).toHaveBeenCalledWith(server, "/", ["a.conf", "b.conf"]);
+  expect(ipc.sftpRemove).not.toHaveBeenCalled();
+  await step(() => btnB("Удалить безвозвратно").props.onClick());
+  expect(ipc.sftpRemove.mock.calls[0].slice(1, 3)).toEqual(["/", [{ name: "a.conf", ftype: "file" }, { name: "b.conf", ftype: "file" }]]);
+  expect(ipc.sftpDelete).not.toHaveBeenCalled();
+  const text = ui.root.findAllByProps({ role: "alertdialog" })[0].findAll((n) => typeof n.children[0] === "string").map((n) => n.children[0]).join("|");
+  expect(text).toContain("no rights");
+  expect(text).toContain("1");
 });

@@ -293,3 +293,20 @@ it("a created name hidden by the filter is reported", async () => {
   await enter();
   expect(toasts.some(([m]) => m.startsWith("Фильтр скрывает"))).toBe(true);
 });
+
+it("a case-only rename on a case-insensitive side is not a conflict", async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { platform: "MacIntel", userAgent: "" }, configurable: true });
+  try {
+    await mount();
+    await click(0, "a.txt");
+    await keys(0, { key: "F2" });
+    await type("A.txt");
+    await enter();
+    expect(btn("Сохранить под другим именем")).toBeUndefined();
+    expect(ipc.localMove).toHaveBeenCalledWith("/home", "a.txt", "/home", "A.txt");
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "navigator", saved);
+    else delete globalThis.navigator;
+  }
+});
