@@ -68,16 +68,9 @@ jobs:
 
       - name: Rust write tests (Windows)
         if: matrix.platform == 'windows-latest'
-        shell: bash
         run: |
           npm run build
-          set +e
-          cargo test --manifest-path src-tauri/Cargo.toml atomic:: > rust-test.log 2>&1
-          st=$?
-          cat rust-test.log
-          msg=$(tr -d "\r" < rust-test.log | grep -E -A3 "^error|panicked|^test .* FAILED|left:|right:" | head -60 | sed "s/%/%25/g" | awk 1 ORS="%0A")
-          [ -n "$msg" ] && echo "::error::$msg"
-          exit $st
+          cargo test --manifest-path src-tauri/Cargo.toml atomic::
 
       - name: Build & release
         if: github.ref == 'refs/heads/main'
