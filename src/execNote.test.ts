@@ -73,3 +73,16 @@ describe("file operation codes", () => {
     expect(errText("CANCELLED\t(уже записано файлов: 2, из них без временного файла: 0)")).toBe("Операция остановлена (уже записано файлов: 2, из них без временного файла: 0)");
   });
 });
+
+describe("review codes", () => {
+  it("explains why a name was refused and the new codes", () => {
+    const en = (s: string) => RU_EN[s] ?? s;
+    expect(errText("PATH_INVALID\tbackslash")).toContain("обратная косая черта");
+    expect(errText("PATH_INVALID\treserved", en)).toBe("Invalid path or name: this is a reserved Windows name");
+    expect(errText("PATH_INVALID")).toBe("Недопустимый путь или имя");
+    for (const c of ["SAME_FILE", "NAME_NOT_UTF8"]) {
+      expect(errText(c)).not.toBe(c);
+      expect(errText(c, en)).not.toBe(errText(c));
+    }
+  });
+});

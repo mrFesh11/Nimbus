@@ -743,3 +743,51 @@ fn it_first_list_time_and_owner_wait() {
     assert!(d1 < std::time::Duration::from_secs(8), "first list too slow: {d1:?}");
     assert!(d2 < std::time::Duration::from_secs(2), "cached list too slow: {d2:?}");
 }
+
+#[test]
+#[ignore]
+fn it_fsops_copy_replace_over_hardlink_keeps_data_and_refuses_links() {
+    use crate::fsops;
+    let hd = host_dir();
+    in_container(&format!(
+        "cd '{hd}' && rm -rf rp && mkdir rp && echo payload > rp/a && ln rp/a rp/b && echo real > rp/real && ln -s real rp/lnk && mkdir -p rp/dir/in && ln -s dir rp/alias"
+    ));
+    let rp = at("rp");
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let replace = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: false };
+    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+    let r = on_tree(|t| fsops::copy_item(t, &rp, "a", &rp, "b", replace, &flag, &|_| {}));
+    println!("IT hardlink copy: {r:?}");
+    assert!(r.is_ok() || r.as_ref().unwrap_err() == "SAME_FILE");
+    assert_eq!(read_remote(&dir().join("rp/a")), b"payload\n");
+    assert_eq!(read_remote(&dir().join("rp/b")), b"payload\n");
+    assert!(parts().iter().all(|p| p.contains("abort")) && !names().iter().any(|n| n.ends_with(".part") && n.contains("rp")));
+    let e = on_tree(|t| fsops::copy_item(t, &rp, "a", &rp, "lnk", replace, &flag, &|_| {})).unwrap_err();
+    assert_eq!(e, "CONFLICT");
+    assert_eq!(read_remote(&dir().join("rp/real")), b"real\n");
+    let aliased = format!("{rp}/alias");
+    assert_eq!(on_tree(|t| fsops::copy_item(t, &rp, "dir", &aliased, "x", create, &flag, &|_| {})).unwrap_err(), "INSIDE_SELF");
+    assert_eq!(on_tree(|t| fsops::move_item(t, &rp, "dir", &aliased, "x")).unwrap_err(), "INSIDE_SELF");
+    assert_eq!(on_tree(|t| fsops::move_item(t, &rp, "dir", &format!("{rp}/dir/in"), "x")).unwrap_err(), "INSIDE_SELF");
+    let r = remove(&rp, &[tgt("alias", "nondir"), tgt("dir", "nondir")]).unwrap();
+    assert_eq!(r.items[0].status, crate::fsops::Status::Removed);
+    assert_eq!(r.items[1].status, crate::fsops::Status::Changed);
+    assert!(exists_remote("rp"));
+    let r = remove(&dstr(), &[tgt("rp", "dir")]).unwrap();
+    assert_eq!(r.items[0].status, crate::fsops::Status::Removed, "{:?}", r.items[0]);
+}
+
+#[test]
+#[ignore]
+fn it_fsops_non_utf8_name_is_failed_not_success() {
+    use crate::fsops::Status;
+    let hd = host_dir();
+    in_container(&format!("cd '{hd}' && rm -rf nu && mkdir nu && echo x > nu/ok && printf 'y' > \"nu/bad$(printf '\\377')\""));
+    let r = remove(&dstr(), &[tgt("nu", "dir")]).unwrap();
+    println!("IT non-utf8: {:?}", r.items[0]);
+    assert_eq!(r.items[0].status, Status::Failed);
+    assert_eq!(r.items[0].code.as_deref(), Some("NAME_NOT_UTF8"));
+    assert!(exists_remote("nu"));
+    assert_eq!(remove(&dstr(), &[tgt("nu\u{FFFD}", "dir")]).unwrap_err(), "NAME_NOT_UTF8");
+    in_container(&format!("rm -rf '{hd}/nu'"));
+}

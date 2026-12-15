@@ -233,7 +233,7 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
     Ok(Written { direct: false, warning })
 }
 
-pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek, o: Opts) -> Result<Written, String> {
+fn write_remote_with(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Source, o: Opts) -> Result<Written, String> {
     let ops = Ops {
         create_tmp: &|p, m| fs.create_tmp(p, m),
         open_trunc: &|p| fs.open_trunc(p),
@@ -244,7 +244,15 @@ pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek, o:
         unlink: &|p| fs.unlink(p),
         kind: &|p| fs.kind(p),
     };
-    write_with(&ops, target, &mut Seekable(src), o)
+    write_with(&ops, target, src, o)
+}
+
+pub fn write_remote(fs: &dyn RemoteFs, target: &Path, src: &mut dyn ReadSeek, o: Opts) -> Result<Written, String> {
+    write_remote_with(fs, target, &mut Seekable(src), o)
+}
+
+pub fn write_remote_stream(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Read, o: Opts) -> Result<Written, String> {
+    write_remote_with(fs, target, &mut Plain(src), o)
 }
 
 fn local_kind(target: &Path) -> Kind {

@@ -30,6 +30,15 @@ const CODE_TEXT: Record<string, string> = {
   DENIED: "Нет прав",
   FAILED: "Операция не выполнена",
   UNKNOWN: "Связь прервалась, результат неизвестен",
+  SAME_FILE: "Источник и цель — один и тот же файл",
+  NAME_NOT_UTF8: "Имя не в UTF-8: объект пропущен, ничего не удалено",
+};
+
+const PATH_REASON: Record<string, string> = {
+  backslash: "обратная косая черта в имени на сервере недопустима",
+  chars: "в имени есть символы, запрещённые в Windows",
+  trailing: "имя не может заканчиваться точкой или пробелом",
+  reserved: "это зарезервированное имя Windows",
 };
 
 const DETAILED = ["DENIED", "FAILED", "UNKNOWN"];
@@ -46,6 +55,7 @@ function codeText(code: string, a: string, b: string, tr: (s: string) => string)
     return `${tr("Не удалось сохранить файл")}: ${reason}. ${tr("Полная копия сохранена")}: ${a}`;
   }
   if (code === "DIRECT_PARTIAL") return tr("Файл записан частично, временной копии нет");
+  if (code === "PATH_INVALID" && PATH_REASON[a]) return `${tr(CODE_TEXT[code])}: ${tr(PATH_REASON[a])}`;
   if (DETAILED.includes(code)) return a ? `${tr(CODE_TEXT[code])}: ${a}` : tr(CODE_TEXT[code]);
   return tr(CODE_TEXT[code]);
 }
@@ -57,7 +67,7 @@ function folderCtx(ctx: string, tr: (s: string) => string): string {
 
 export function errText(e: unknown, tr: (s: string) => string = (s) => s): string {
   const s = String(e);
-  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|PUBLISH_FAILED|CONN_CHANGED|CONFLICT|NEED_DIRECT|PATH_INVALID|INSIDE_SELF|EXDEV|NOT_FOUND|TOO_MANY|TOO_DEEP|CANCELLED|OP_BUSY|CHANGED|DENIED|FAILED|UNKNOWN)(?:[\t ](.*))?$/s.exec(s);
+  const known = /^(DIR_EXISTS|INPLACE_OPEN|INPLACE_UNKNOWN|INPLACE_PARTIAL|DIRECT_PARTIAL|PUBLISH_FAILED|CONN_CHANGED|CONFLICT|NEED_DIRECT|PATH_INVALID|INSIDE_SELF|EXDEV|NOT_FOUND|TOO_MANY|TOO_DEEP|CANCELLED|OP_BUSY|CHANGED|DENIED|FAILED|UNKNOWN|SAME_FILE|NAME_NOT_UTF8)(?:[\t ](.*))?$/s.exec(s);
   if (known) {
     const fields = (known[2] ?? "").split("\t");
     const last = fields[fields.length - 1];

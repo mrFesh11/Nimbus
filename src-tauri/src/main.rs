@@ -699,14 +699,6 @@ fn progress_to<'a>(app: &'a AppHandle, op_id: &'a str, op: &'static str) -> impl
     }
 }
 
-fn ftype_name(n: fsops::Node) -> &'static str {
-    match n {
-        fsops::Node::Dir => "dir",
-        fsops::Node::Link => "link",
-        _ => "file",
-    }
-}
-
 fn owner_lookup(names: &HashMap<u32, String>) -> impl Fn(Option<u32>) -> String + '_ {
     move |u| u.map(|x| names.get(&x).cloned().unwrap_or_else(|| x.to_string())).unwrap_or_default()
 }
@@ -718,15 +710,13 @@ async fn sftp_delete(
     path: String,
     is_dir: bool,
 ) -> Result<(), String> {
-    let _ = is_dir;
     let (dir, name) = split_remote(&path)?;
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let tree = fsops::RemoteTree(&sftp);
-            let meta = fsops::Tree::lstat(&tree, &fsops::Tree::join(&tree, &dir, &name)).map_err(|e| e.msg().to_string())?;
-            let items = [fsops::Target { name: name.clone(), ftype: ftype_name(meta.node).into() }];
+            let items = [fsops::Target { name: name.clone(), ftype: if is_dir { "dir" } else { "nondir" }.into() }];
             single_result(fsops::remove_all(&tree, false, &dir, &items, &AtomicBool::new(false), &|_| {})?)
         })
     })

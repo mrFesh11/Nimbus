@@ -15,7 +15,9 @@ pub const ERR_TOO_DEEP: &str = "TOO_DEEP";
 pub const ERR_CANCELLED: &str = "CANCELLED";
 pub const ERR_BUSY: &str = "OP_BUSY";
 pub const MAX_DEPTH: usize = 256;
-pub const MAX_OBJECTS: usize = 10_000;
+pub const MAX_OBJECTS: usize = 200_000;
+pub const ERR_SAME: &str = "SAME_FILE";
+pub const ERR_UTF8: &str = "NAME_NOT_UTF8";
 const NAME_MAX: usize = 255;
 const TEXT_MAX: u64 = 4 * 1024 * 1024;
 
@@ -57,6 +59,8 @@ impl Fail {
             Fail::Denied(_) => "DENIED",
             Fail::Missing(_) => ERR_NOT_FOUND,
             Fail::Transport(_) => "UNKNOWN",
+            Fail::Other(m) if m == ERR_UTF8 => ERR_UTF8,
+            Fail::Other(m) if m == "CHANGED" => "CHANGED",
             Fail::Other(_) => "FAILED",
         }
     }
@@ -89,6 +93,12 @@ pub trait Tree {
     fn unlink(&self, p: &str) -> Result<(), Fail>;
     fn rmdir(&self, p: &str) -> Result<(), Fail>;
     fn readlink(&self, p: &str) -> Result<String, Fail>;
+    fn bulk(&self) -> bool {
+        false
+    }
+    fn remove_tree(&self, _p: &str) -> Result<(), Fail> {
+        Err(Fail::Other("unsupported".into()))
+    }
     fn join(&self, dir: &str, name: &str) -> String {
         format!("{}/{}", dir.trim_end_matches('/'), name)
     }
@@ -99,6 +109,9 @@ pub trait Ops: Tree {
     fn make_dir(&self, p: &str) -> Result<(), Fail>;
     fn write_empty(&self, p: &str) -> Result<Written, String>;
     fn rename_raw(&self, from: &str, to: &str) -> Result<(), String>;
+    fn same_object(&self, a: &str, b: &str) -> bool;
+    fn same_file(&self, a: &str, b: &str) -> bool;
+    fn real(&self, p: &str) -> Option<String>;
     fn local(&self) -> bool;
 }
 
@@ -106,19 +119,43 @@ fn exists(t: &dyn Tree, p: &str) -> bool {
     !matches!(t.lstat(p), Err(Fail::Missing(_)))
 }
 
-pub fn valid_name(local: bool, name: &str) -> Result<(), String> {
-    let bad = name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.len() > NAME_MAX
-        || name.contains(['/', '\0'])
-        || (local && cfg!(windows) && name.contains(['\\', ':']));
-    if bad {
+const WIN_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
+    "LPT7", "LPT8", "LPT9",
+];
+
+fn path_err(reason: &str) -> String {
+    format!("{ERR_PATH}\t{reason}")
+}
+
+pub fn valid_name_for(local: bool, windows: bool, name: &str) -> Result<(), String> {
+    if name.contains('\u{FFFD}') {
+        return Err(ERR_UTF8.into());
+    }
+    if name.is_empty() || name == "." || name == ".." || name.len() > NAME_MAX || name.contains(['/', '\0']) {
         return Err(ERR_PATH.into());
+    }
+    if !local && name.contains('\\') {
+        return Err(path_err("backslash"));
+    }
+    if local && windows {
+        if name.contains(['\\', ':', '<', '>', '"', '|', '?', '*']) || name.chars().any(|c| c.is_control()) {
+            return Err(path_err("chars"));
+        }
+        if name.ends_with('.') || name.ends_with(' ') {
+            return Err(path_err("trailing"));
+        }
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+        if WIN_RESERVED.contains(&stem.as_str()) {
+            return Err(path_err("reserved"));
+        }
     }
     Ok(())
 }
 
+pub fn valid_name(local: bool, name: &str) -> Result<(), String> {
+    valid_name_for(local, cfg!(windows), name)
+}
 pub fn valid_dir(local: bool, dir: &str) -> Result<(), String> {
     if dir.is_empty() || dir.contains('\0') {
         return Err(ERR_PATH.into());
@@ -270,6 +307,53 @@ impl Run<'_> {
         }
     }
 
+    fn still_dir(&self, path: &str, w: &mut Walk) -> Result<bool, Stop> {
+        match self.t.lstat(path) {
+            Ok(m) if m.node == Node::Dir => Ok(true),
+            Ok(_) => {
+                w.fail(path, &Fail::Other("CHANGED".into()));
+                Ok(false)
+            }
+            Err(Fail::Missing(_)) => Ok(false),
+            Err(Fail::Transport(m)) => Err(Stop::Transport(m)),
+            Err(f) => {
+                w.fail(path, &f);
+                Ok(false)
+            }
+        }
+    }
+
+    fn bulk(&self, path: &str, depth: usize, w: &mut Walk) -> bool {
+        let mut n = 0usize;
+        let _ = scan(self.t, path, depth, &mut n);
+        match self.t.remove_tree(path) {
+            Ok(()) | Err(Fail::Missing(_)) => {
+                self.gone(w, n as u64, path);
+                true
+            }
+            Err(f) => {
+                let mut left = Vec::new();
+                remaining(self.t, path, 0, &mut left);
+                self.gone(w, n.saturating_sub(left.len()) as u64, path);
+                if left.is_empty() {
+                    left.push(path.to_string());
+                }
+                if w.first.is_none() {
+                    w.first = Some((f.code().to_string(), format!("{path}: {}", f.msg())));
+                }
+                w.left.extend(left);
+                false
+            }
+        }
+    }
+
+    fn gone(&self, w: &mut Walk, n: u64, name: &str) {
+        w.removed += n;
+        let d = self.done.get() + n;
+        self.done.set(d);
+        (self.progress)(&Progress { done: d, total: self.total, name: name.to_string() });
+    }
+
     fn entry(&self, path: &str, depth: usize, w: &mut Walk) -> Result<bool, Stop> {
         let meta = match self.t.lstat(path) {
             Ok(m) => m,
@@ -302,6 +386,9 @@ impl Run<'_> {
             w.fail(path, &Fail::Other(ERR_TOO_DEEP.into()));
             return Ok(false);
         }
+        if self.t.bulk() {
+            return Ok(self.bulk(path, depth, w));
+        }
         let names = match self.t.list(path) {
             Ok(n) => n,
             Err(Fail::Missing(_)) => return Ok(true),
@@ -311,6 +398,9 @@ impl Run<'_> {
                 return Ok(false);
             }
         };
+        if !self.still_dir(path, w)? {
+            return Ok(false);
+        }
         let mut clean = true;
         for (i, n) in names.iter().enumerate() {
             let rest = |w: &mut Walk| {
@@ -340,6 +430,9 @@ impl Run<'_> {
             w.left.push(path.to_string());
             return Ok(false);
         }
+        if !self.still_dir(path, w)? {
+            return Ok(false);
+        }
         match self.t.rmdir(path) {
             Ok(()) => {
                 self.tick(w, path, false);
@@ -357,10 +450,26 @@ impl Run<'_> {
 
 fn expected_ok(expect: &str, node: Node) -> bool {
     match expect {
+        "nondir" => node != Node::Dir,
         "dir" => node == Node::Dir,
         "link" => node == Node::Link,
         _ => node == Node::File || node == Node::Other,
     }
+}
+
+fn remaining(t: &dyn Tree, path: &str, depth: usize, out: &mut Vec<String>) {
+    if depth > MAX_DEPTH || out.len() > MAX_OBJECTS {
+        return;
+    }
+    let Ok(m) = t.lstat(path) else { return };
+    if m.node == Node::Dir {
+        if let Ok(names) = t.list(path) {
+            for n in names {
+                remaining(t, &t.join(path, &n), depth + 1, out);
+            }
+        }
+    }
+    out.push(path.to_string());
 }
 
 fn scan(t: &dyn Tree, path: &str, depth: usize, count: &mut usize) -> Result<(), String> {
@@ -399,7 +508,7 @@ pub fn check_targets(local: bool, dir: &str, items: &[Target]) -> Result<(), Str
     let mut seen = std::collections::HashSet::new();
     for it in items {
         valid_name(local, &it.name)?;
-        if !["dir", "file", "link"].contains(&it.ftype.as_str()) || !seen.insert(it.name.as_str()) {
+        if !["dir", "file", "link", "nondir"].contains(&it.ftype.as_str()) || !seen.insert(it.name.as_str()) {
             return Err(ERR_PATH.into());
         }
     }
@@ -608,6 +717,13 @@ fn inside(parent: &str, child: &str) -> bool {
     child == p || (child.starts_with(p) && matches!(child.as_bytes().get(p.len()), Some(b'/') | Some(b'\\')))
 }
 
+fn same_or_inside(fs: &dyn Ops, src: &str, to_dir: &str) -> bool {
+    match (fs.real(src), fs.real(to_dir)) {
+        (Some(s), Some(d)) => inside(&s, &d),
+        _ => false,
+    }
+}
+
 pub fn move_item(fs: &dyn Ops, from_dir: &str, from_name: &str, to_dir: &str, to_name: &str) -> Result<(), String> {
     let local = fs.local();
     valid_dir(local, from_dir)?;
@@ -623,21 +739,14 @@ pub fn move_item(fs: &dyn Ops, from_dir: &str, from_name: &str, to_dir: &str, to
         Fail::Missing(_) => ERR_NOT_FOUND.to_string(),
         f => f.msg().to_string(),
     })?;
-    if meta.node == Node::Dir && local {
-        if let (Ok(s), Ok(d)) = (std::fs::canonicalize(&src), std::fs::canonicalize(to_dir)) {
-            if d.starts_with(&s) {
-                return Err(ERR_INSIDE.into());
-            }
-        }
+    if meta.node == Node::Dir && same_or_inside(fs, &src, to_dir) {
+        return Err(ERR_INSIDE.into());
     }
     if src == dst {
         return Err(atomic::ERR_CONFLICT.into());
     }
     if exists(fs, &dst) {
-        let case_only = local
-            && from_dir == to_dir
-            && from_name.to_lowercase() == to_name.to_lowercase()
-            && matches!((std::fs::canonicalize(&src), std::fs::canonicalize(&dst)), (Ok(a), Ok(b)) if a == b);
+        let case_only = local && from_dir == to_dir && from_name.to_lowercase() == to_name.to_lowercase() && fs.same_object(&src, &dst);
         if !case_only {
             return Err(atomic::ERR_CONFLICT.into());
         }
@@ -651,26 +760,32 @@ pub fn move_item(fs: &dyn Ops, from_dir: &str, from_name: &str, to_dir: &str, to
     })
 }
 
-fn count_files(t: &dyn Tree, path: &str, depth: usize, n: &mut usize) -> Result<(), String> {
+struct Snap {
+    name: String,
+    node: Node,
+    kids: Vec<Snap>,
+}
+
+fn snapshot(t: &dyn Tree, path: &str, name: &str, depth: usize, files: &mut usize, objects: &mut usize) -> Result<Snap, String> {
     if depth > MAX_DEPTH {
         return Err(ERR_TOO_DEEP.into());
     }
-    match t.lstat(path) {
-        Ok(m) if m.node == Node::Dir => {
-            for c in t.list(path).map_err(|e| e.msg().to_string())? {
-                count_files(t, &t.join(path, &c), depth + 1, n)?;
-            }
-        }
-        Ok(m) if m.node == Node::Link => {}
-        Ok(_) => {
-            *n += 1;
-            if *n > MAX_OBJECTS {
-                return Err(ERR_TOO_MANY.into());
-            }
-        }
-        Err(f) => return Err(f.msg().to_string()),
+    *objects += 1;
+    if *objects > MAX_OBJECTS {
+        return Err(ERR_TOO_MANY.into());
     }
-    Ok(())
+    let meta = t.lstat(path).map_err(|f| f.msg().to_string())?;
+    let mut s = Snap { name: name.to_string(), node: meta.node, kids: Vec::new() };
+    match meta.node {
+        Node::Dir => {
+            for c in t.list(path).map_err(|e| e.msg().to_string())? {
+                s.kids.push(snapshot(t, &t.join(path, &c), &c, depth + 1, files, objects)?);
+            }
+        }
+        Node::Link => {}
+        _ => *files += 1,
+    }
+    Ok(s)
 }
 
 struct CopyRun<'a> {
@@ -682,28 +797,42 @@ struct CopyRun<'a> {
 }
 
 impl CopyRun<'_> {
-    fn node(&self, src: &str, dst: &str, depth: usize, agg: &mut DirResult) -> Result<(), String> {
-        if depth > MAX_DEPTH {
-            return Err(agg.ctx(ERR_TOO_DEEP.into()));
+    fn target_state(&self, src: &str, dst: &str) -> Result<Option<Meta>, String> {
+        match self.fs.lstat(dst) {
+            Ok(m) => {
+                if self.o.mode == WriteMode::Replace {
+                    if m.node == Node::Link {
+                        return Err(atomic::ERR_CONFLICT.into());
+                    }
+                    if self.fs.same_file(src, dst) {
+                        return Err(ERR_SAME.into());
+                    }
+                }
+                Ok(Some(m))
+            }
+            Err(Fail::Missing(_)) => Ok(None),
+            Err(f) => Err(f.msg().to_string()),
         }
+    }
+
+    fn node(&self, snap: &Snap, src: &str, dst: &str, agg: &mut DirResult) -> Result<(), String> {
         if self.cancel.load(Ordering::SeqCst) {
             return Err(agg.ctx(ERR_CANCELLED.into()));
         }
-        let meta = self.fs.lstat(src).map_err(|e| agg.ctx(e.msg().to_string()))?;
-        match meta.node {
+        match snap.node {
             Node::Link => {
                 agg.skipped.push(src.to_string());
                 Ok(())
             }
             Node::Dir => {
-                self.make(dst).map_err(|e| agg.ctx(e))?;
-                let names = self.fs.list(src).map_err(|e| agg.ctx(e.msg().to_string()))?;
-                for n in names {
-                    self.node(&self.fs.join(src, &n), &self.fs.join(dst, &n), depth + 1, agg)?;
+                self.make(src, dst).map_err(|e| agg.ctx(e))?;
+                for k in &snap.kids {
+                    self.node(k, &self.fs.join(src, &k.name), &self.fs.join(dst, &k.name), agg)?;
                 }
                 Ok(())
             }
             _ => {
+                self.target_state(src, dst).map_err(|e| agg.ctx(e))?;
                 let w = self.fs.copy_file(src, dst, self.o).map_err(|e| agg.ctx(e))?;
                 agg.add(&w);
                 (self.progress)(&Progress { done: agg.count as u64, total: self.total, name: src.to_string() });
@@ -712,12 +841,11 @@ impl CopyRun<'_> {
         }
     }
 
-    fn make(&self, dst: &str) -> Result<(), String> {
-        match self.fs.lstat(dst) {
-            Ok(m) if self.o.mode == WriteMode::Replace && m.node == Node::Dir => Ok(()),
-            Ok(_) => Err(atomic::ERR_CONFLICT.into()),
-            Err(Fail::Missing(_)) => self.fs.make_dir(dst).map_err(|e| if exists(self.fs, dst) { atomic::ERR_CONFLICT.to_string() } else { e.msg().to_string() }),
-            Err(f) => Err(f.msg().to_string()),
+    fn make(&self, src: &str, dst: &str) -> Result<(), String> {
+        match self.target_state(src, dst)? {
+            Some(m) if self.o.mode == WriteMode::Replace && m.node == Node::Dir => Ok(()),
+            Some(_) => Err(atomic::ERR_CONFLICT.into()),
+            None => self.fs.make_dir(dst).map_err(|e| if exists(self.fs, dst) { atomic::ERR_CONFLICT.to_string() } else { e.msg().to_string() }),
         }
     }
 }
@@ -749,18 +877,14 @@ pub fn copy_item(
         Fail::Missing(_) => ERR_NOT_FOUND.to_string(),
         f => f.msg().to_string(),
     })?;
-    if meta.node == Node::Dir && local {
-        if let (Ok(s), Ok(d)) = (std::fs::canonicalize(&src), std::fs::canonicalize(to_dir)) {
-            if d.starts_with(&s) {
-                return Err(ERR_INSIDE.into());
-            }
-        }
+    if meta.node == Node::Dir && same_or_inside(fs, &src, to_dir) {
+        return Err(ERR_INSIDE.into());
     }
-    let mut n = 0;
-    count_files(fs, &src, 0, &mut n)?;
-    let run = CopyRun { fs, o, cancel, total: n as u64, progress };
+    let (mut files, mut objects) = (0, 0);
+    let snap = snapshot(fs, &src, from_name, 0, &mut files, &mut objects)?;
+    let run = CopyRun { fs, o, cancel, total: files as u64, progress };
     let mut agg = DirResult::default();
-    run.node(&src, &dst, 0, &mut agg)?;
+    run.node(&snap, &src, &dst, &mut agg)?;
     Ok(agg)
 }
 
@@ -808,6 +932,84 @@ fn is_exdev(_: &std::io::Error) -> bool {
     false
 }
 
+#[cfg(unix)]
+fn file_id(p: &str, follow: bool) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = if follow { std::fs::metadata(p) } else { std::fs::symlink_metadata(p) }.ok()?;
+    Some((m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(p: &str, follow: bool) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let mut o = std::fs::OpenOptions::new();
+    o.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT });
+    let f = o.open(p).ok()?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } == 0 {
+        return None;
+    }
+    Some((info.dwVolumeSerialNumber as u64, ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id(_: &str, _: bool) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn rename_noreplace(from: &str, to: &str) -> Option<std::io::Result<()>> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(std::ffi::OsStr::new(from).as_bytes()).ok()?;
+    let b = std::ffi::CString::new(std::ffi::OsStr::new(to).as_bytes()).ok()?;
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), 1u32) };
+    if r == 0 {
+        return Some(Ok(()));
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOSYS) | Some(libc::EINVAL) | Some(libc::EPERM) => None,
+        _ => Some(Err(e)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_noreplace(from: &str, to: &str) -> Option<std::io::Result<()>> {
+    extern "C" {
+        fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(std::ffi::OsStr::new(from).as_bytes()).ok()?;
+    let b = std::ffi::CString::new(std::ffi::OsStr::new(to).as_bytes()).ok()?;
+    let r = unsafe { renamex_np(a.as_ptr(), b.as_ptr(), 0x4) };
+    if r == 0 {
+        return Some(Ok(()));
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::ENOSYS) => None,
+        _ => Some(Err(e)),
+    }
+}
+
+#[cfg(windows)]
+fn rename_noreplace(from: &str, to: &str) -> Option<std::io::Result<()>> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (a, b) = (wide(from), wide(to));
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(a.as_ptr(), b.as_ptr(), 0) };
+    Some(if ok != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_noreplace(_: &str, _: &str) -> Option<std::io::Result<()>> {
+    None
+}
+
 impl Tree for LocalFs {
     fn lstat(&self, p: &str) -> Result<Meta, Fail> {
         std::fs::symlink_metadata(p).map(|m| local_meta(&m)).map_err(Fail::from)
@@ -816,22 +1018,28 @@ impl Tree for LocalFs {
     fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(p)? {
-            out.push(e?.file_name().to_string_lossy().into_owned());
+            match e?.file_name().into_string() {
+                Ok(n) => out.push(n),
+                Err(_) => return Err(Fail::Other(ERR_UTF8.into())),
+            }
         }
         Ok(out)
     }
 
+    #[cfg(windows)]
     fn unlink(&self, p: &str) -> Result<(), Fail> {
-        match std::fs::remove_file(p) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                #[cfg(windows)]
-                if std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink() && m.is_dir()).unwrap_or(false) {
-                    return std::fs::remove_dir(p).map_err(Fail::from);
-                }
-                Err(e.into())
-            }
+        use std::os::windows::fs::FileTypeExt;
+        let ft = std::fs::symlink_metadata(p)?.file_type();
+        if ft.is_symlink_dir() {
+            std::fs::remove_dir(p).map_err(Fail::from)
+        } else {
+            std::fs::remove_file(p).map_err(Fail::from)
         }
+    }
+
+    #[cfg(not(windows))]
+    fn unlink(&self, p: &str) -> Result<(), Fail> {
+        std::fs::remove_file(p).map_err(Fail::from)
     }
 
     fn rmdir(&self, p: &str) -> Result<(), Fail> {
@@ -840,6 +1048,14 @@ impl Tree for LocalFs {
 
     fn readlink(&self, p: &str) -> Result<String, Fail> {
         Ok(std::fs::read_link(p)?.to_string_lossy().into_owned())
+    }
+
+    fn bulk(&self) -> bool {
+        true
+    }
+
+    fn remove_tree(&self, p: &str) -> Result<(), Fail> {
+        std::fs::remove_dir_all(p).map_err(Fail::from)
     }
 
     fn join(&self, dir: &str, name: &str) -> String {
@@ -863,8 +1079,26 @@ impl Ops for LocalFs {
     }
 
     fn rename_raw(&self, from: &str, to: &str) -> Result<(), String> {
-        let src_is_file = matches!(self.lstat(from), Ok(m) if m.node == Node::File);
-        if src_is_file && std::fs::symlink_metadata(to).is_err() {
+        let map = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                atomic::ERR_CONFLICT.to_string()
+            } else if is_exdev(&e) {
+                ERR_EXDEV.to_string()
+            } else {
+                e.to_string()
+            }
+        };
+        let to_exists = std::fs::symlink_metadata(to).is_ok();
+        if to_exists {
+            if self.same_object(from, to) {
+                return std::fs::rename(from, to).map_err(map);
+            }
+            return Err(atomic::ERR_CONFLICT.into());
+        }
+        if let Some(r) = rename_noreplace(from, to) {
+            return r.map_err(map);
+        }
+        if matches!(self.lstat(from), Ok(m) if m.node == Node::File) {
             match std::fs::hard_link(from, to) {
                 Ok(()) => {
                     return std::fs::remove_file(from).map_err(|e| {
@@ -872,15 +1106,26 @@ impl Ops for LocalFs {
                         e.to_string()
                     });
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(atomic::ERR_CONFLICT.into()),
-                Err(e) if is_exdev(&e) => return Err(ERR_EXDEV.into()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || is_exdev(&e) => return Err(map(e)),
                 Err(_) => {}
             }
         }
-        if std::fs::symlink_metadata(to).is_ok() && std::fs::canonicalize(from).ok() != std::fs::canonicalize(to).ok() {
+        if std::fs::symlink_metadata(to).is_ok() {
             return Err(atomic::ERR_CONFLICT.into());
         }
-        std::fs::rename(from, to).map_err(|e| if is_exdev(&e) { ERR_EXDEV.to_string() } else { e.to_string() })
+        std::fs::rename(from, to).map_err(map)
+    }
+
+    fn same_object(&self, a: &str, b: &str) -> bool {
+        matches!((file_id(a, false), file_id(b, false)), (Some(x), Some(y)) if x == y)
+    }
+
+    fn same_file(&self, a: &str, b: &str) -> bool {
+        matches!((file_id(a, true), file_id(b, true)), (Some(x), Some(y)) if x == y)
+    }
+
+    fn real(&self, p: &str) -> Option<String> {
+        std::fs::canonicalize(p).ok().map(|x| x.to_string_lossy().into_owned())
     }
 
     fn local(&self) -> bool {
@@ -907,7 +1152,15 @@ impl Tree for RemoteTree<'_> {
 
     fn list(&self, p: &str) -> Result<Vec<String>, Fail> {
         let l = self.0.readdir(std::path::Path::new(p))?;
-        Ok(l.into_iter().filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect())
+        let mut out = Vec::with_capacity(l.len());
+        for (path, _) in l {
+            let Some(name) = path.file_name() else { continue };
+            match name.to_str() {
+                Some(n) => out.push(n.to_string()),
+                None => return Err(Fail::Other(ERR_UTF8.into())),
+            }
+        }
+        Ok(out)
     }
 
     fn unlink(&self, p: &str) -> Result<(), Fail> {
@@ -926,7 +1179,7 @@ impl Tree for RemoteTree<'_> {
 impl Ops for RemoteTree<'_> {
     fn copy_file(&self, from: &str, to: &str, o: Opts) -> Result<Written, String> {
         let mut src = self.0.open(std::path::Path::new(from)).map_err(|e| e.to_string())?;
-        atomic::write_remote(&crate::ssh::SftpFs(self.0), std::path::Path::new(to), &mut src, o)
+        atomic::write_remote_stream(&crate::ssh::SftpFs(self.0), std::path::Path::new(to), &mut src, o)
     }
 
     fn make_dir(&self, p: &str) -> Result<(), Fail> {
@@ -944,6 +1197,18 @@ impl Ops for RemoteTree<'_> {
             .map_err(|e| e.to_string())
     }
 
+    fn same_object(&self, _: &str, _: &str) -> bool {
+        false
+    }
+
+    fn same_file(&self, a: &str, b: &str) -> bool {
+        matches!((self.real(a), self.real(b)), (Some(x), Some(y)) if x == y)
+    }
+
+    fn real(&self, p: &str) -> Option<String> {
+        self.0.realpath(std::path::Path::new(p)).ok().map(|x| x.to_string_lossy().into_owned())
+    }
+
     fn local(&self) -> bool {
         false
     }
@@ -951,8 +1216,16 @@ impl Ops for RemoteTree<'_> {
 
 pub fn read_text_local(path: &str) -> Result<String, String> {
     valid_path(true, path)?;
+    let not_regular = || "Это не обычный файл — редактирование недоступно".to_string();
+    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err(not_regular());
+    }
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(not_regular());
+    }
+    let size = meta.len();
     if size > TEXT_MAX {
         return Err("Файл слишком большой для редактора (> 4 МБ)".into());
     }
@@ -1494,5 +1767,147 @@ mod tests {
         assert!(!cancel("op-test-1"));
         assert!(begin("op-test-1").is_ok());
         assert_eq!(begin("").err().as_deref(), Some(ERR_PATH));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn case_only_rename_needs_the_same_object_not_a_link_with_that_name() {
+        let d = tmp("case");
+        let ds = s(&d);
+        std::fs::write(d.join("data"), b"DATA").unwrap();
+        std::os::unix::fs::symlink("data", d.join("Data")).unwrap();
+        assert_eq!(move_item(&LocalFs, &ds, "Data", &ds, "data").unwrap_err(), "CONFLICT");
+        assert_eq!(std::fs::read(d.join("data")).unwrap(), b"DATA");
+        assert!(std::fs::symlink_metadata(d.join("Data")).unwrap().file_type().is_symlink());
+        std::fs::write(d.join("other"), b"O").unwrap();
+        assert_eq!(move_item(&LocalFs, &ds, "other", &ds, "Other").map(|_| ()), Ok(()));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_copy_never_writes_through_links_or_onto_the_same_file() {
+        let d = tmp("cp-same");
+        let ds = s(&d);
+        let replace = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let flag = AtomicBool::new(false);
+        std::fs::write(d.join("a"), b"payload").unwrap();
+        std::fs::hard_link(d.join("a"), d.join("b")).unwrap();
+        assert_eq!(copy_item(&LocalFs, &ds, "a", &ds, "b", replace, &flag, &no_progress).unwrap_err(), ERR_SAME);
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"payload");
+        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"payload");
+        std::fs::write(d.join("real"), b"real").unwrap();
+        std::os::unix::fs::symlink("real", d.join("lnk")).unwrap();
+        assert_eq!(copy_item(&LocalFs, &ds, "a", &ds, "lnk", replace, &flag, &no_progress).unwrap_err(), "CONFLICT");
+        assert_eq!(std::fs::read(d.join("real")).unwrap(), b"real");
+        std::fs::create_dir_all(d.join("dir/in")).unwrap();
+        std::os::unix::fs::symlink(d.join("dir"), d.join("alias")).unwrap();
+        let create = Opts { mode: WriteMode::Create, allow_direct: false };
+        assert_eq!(copy_item(&LocalFs, &ds, "dir", &s(&d.join("alias")), "x", create, &flag, &no_progress).unwrap_err(), ERR_INSIDE);
+        assert_eq!(copy_item(&LocalFs, &ds, "dir", &s(&d.join("alias/in")), "x", create, &flag, &no_progress).unwrap_err(), ERR_INSIDE);
+        assert_eq!(move_item(&LocalFs, &ds, "dir", &s(&d.join("alias")), "x").unwrap_err(), ERR_INSIDE);
+        assert!(!d.join("dir/x").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_copy_replace_onto_the_same_directory_is_refused() {
+        let d = tmp("cp-samedir");
+        let ds = s(&d);
+        std::fs::create_dir_all(d.join("dir")).unwrap();
+        std::fs::write(d.join("dir/f"), b"1").unwrap();
+        std::os::unix::fs::symlink(d.join("dir"), d.join("alias")).unwrap();
+        let replace = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let flag = AtomicBool::new(false);
+        let e = copy_item(&LocalFs, &ds, "dir", &ds, "alias", replace, &flag, &no_progress).unwrap_err();
+        assert!(e.starts_with("CONFLICT") || e.starts_with(ERR_SAME), "{e}");
+        assert_eq!(std::fs::read(d.join("dir/f")).unwrap(), b"1");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn directory_swapped_for_a_link_during_listing_is_not_deleted_through() {
+        let m = tree();
+        m.add("/out", Node::Dir);
+        m.add("/out/precious", Node::File);
+        *m.swap.borrow_mut() = Some(("/d".into(), "/d".into(), "/out".into(), 1));
+        let r = rm(&m, &[tgt("d", "dir")]).unwrap();
+        assert_eq!(r.items[0].status, Status::Failed);
+        assert_eq!(r.items[0].code.as_deref(), Some("CHANGED"));
+        assert!(m.has("/out/precious") && m.has("/out"));
+        assert_eq!(m.mutations(), 0);
+    }
+
+    #[test]
+    fn nondir_expectation_accepts_links_and_files_but_not_folders() {
+        let m = tree();
+        m.link("/lnk", "/d");
+        let r = rm(&m, &[tgt("lnk", "nondir"), tgt("d", "nondir")]).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert_eq!(r.items[1].status, Status::Changed);
+        assert!(m.has("/d/a"));
+    }
+
+    #[test]
+    fn windows_names_are_checked_strictly_and_remote_rejects_backslash() {
+        for bad in ["con", "NUL.txt", "com1", "Lpt9.log", "a.", "a ", "a:b", "a|b", "a?b", "x\\y", "q\u{1}"] {
+            assert!(valid_name_for(true, true, bad).is_err(), "{bad}");
+        }
+        for ok in ["console", "com10", "файл (копия).txt", "a.b", "nul-x", "lpt"] {
+            assert!(valid_name_for(true, true, ok).is_ok(), "{ok}");
+        }
+        assert!(valid_name_for(true, false, "con").is_ok());
+        assert!(valid_name_for(true, false, "back\\slash").is_ok());
+        assert_eq!(valid_name_for(false, false, "back\\slash").unwrap_err(), "PATH_INVALID\tbackslash");
+        assert!(valid_name_for(false, true, "con").is_ok());
+        assert_eq!(valid_name_for(false, false, "bad\u{FFFD}name").unwrap_err(), ERR_UTF8);
+        assert_eq!(rm(&tree(), &[tgt("d\u{FFFD}", "dir")]).unwrap_err(), ERR_UTF8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_names_are_an_explicit_failure_and_bulk_removal_still_works() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tmp("utf8");
+        let ds = s(&d);
+        std::fs::create_dir_all(d.join("t")).unwrap();
+        std::fs::write(d.join("t").join(std::ffi::OsStr::from_bytes(b"bad\xff")), b"x").unwrap();
+        std::fs::write(d.join("t/good"), b"y").unwrap();
+        assert_eq!(LocalFs.list(&s(&d.join("t"))).unwrap_err(), Fail::Other(ERR_UTF8.into()));
+        let create = Opts { mode: WriteMode::Create, allow_direct: false };
+        let e = copy_item(&LocalFs, &ds, "t", &ds, "t2", create, &AtomicBool::new(false), &no_progress).unwrap_err();
+        assert!(e.contains(ERR_UTF8), "{e}");
+        assert!(!d.join("t2").exists());
+        let r = remove_all(&LocalFs, true, &ds, &[tgt("t", "dir")], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!(r.items[0].status, Status::Removed);
+        assert!(!d.join("t").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_text_refuses_fifos_without_blocking_and_follows_links_to_files() {
+        let d = tmp("fifo");
+        let fifo = d.join("pipe");
+        let st = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(st.success());
+        assert!(read_text_local(&s(&fifo)).unwrap_err().contains("не обычный файл"));
+        assert!(read_text_local("/dev/null").is_err());
+        std::fs::write(d.join("f.txt"), "текст").unwrap();
+        std::os::unix::fs::symlink("f.txt", d.join("l.txt")).unwrap();
+        assert_eq!(read_text_local(&s(&d.join("l.txt"))).unwrap(), "текст");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn local_bulk_removal_counts_every_object() {
+        let d = tmp("bulk");
+        std::fs::create_dir_all(d.join("t/a/b")).unwrap();
+        std::fs::write(d.join("t/a/b/f"), b"1").unwrap();
+        std::fs::write(d.join("t/g"), b"1").unwrap();
+        let r = remove_all(&LocalFs, true, &s(&d), &[tgt("t", "dir")], &AtomicBool::new(false), &no_progress).unwrap();
+        assert_eq!((r.removed, r.items[0].removed), (5, 5));
+        std::fs::remove_dir_all(&d).ok();
     }
 }
