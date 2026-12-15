@@ -9,7 +9,8 @@ import { useConflict } from "./Conflict";
 import { writeLoop, type Plan } from "./transfer";
 import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
 import { localCaseInsensitive } from "../fileNames";
-import { useDirPane } from "./useDirPane";
+import { useDirPane, type OpenResult } from "./useDirPane";
+import { PathField } from "./PathField";
 import { localPaths, remotePaths, type PathOps } from "../paths";
 import { connKey } from "../pollState";
 import { BusyPaths } from "../busyPaths";
@@ -50,6 +51,10 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   if (!ownBusy.current) ownBusy.current = new BusyPaths(ci);
   const registry = sharedBusy ?? ownBusy.current;
   const [, setBusyCount] = useState(0);
+  const editRef = useRef({ L: false, R: false });
+  const [editing, setEditing] = useState(false);
+  const [openReq, setOpenReq] = useState({ L: 0, R: 0 });
+  const activeSide = useRef<"L" | "R">("L");
   const toastRef = useRef(toast);
   toastRef.current = toast;
 
@@ -94,14 +99,18 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   };
 
   const canTransfer = (): boolean => {
+    if (editRef.current.L || editRef.current.R) {
+      toastRef.current(t("Завершите ввод адреса"), true);
+      return false;
+    }
     const ok =
       remote.stateRef.current.ready && !remote.loadingRef.current && local.stateRef.current.ready && !local.loadingRef.current;
     if (!ok) toastRef.current(t("Дождитесь загрузки списка"), true);
     return ok;
   };
 
-  const uploadBlocked = (): boolean => !!local.sel && registry.has("remote", server.id, remotePaths.join(remote.path, local.sel));
-  const downloadBlocked = (): boolean => !!remote.sel && registry.has("local", server.id, localPaths.join(local.path, remote.sel));
+  const uploadBlocked = (): boolean => editing || !!local.sel && registry.has("remote", server.id, remotePaths.join(remote.path, local.sel));
+  const downloadBlocked = (): boolean => editing || !!remote.sel && registry.has("local", server.id, localPaths.join(local.path, remote.sel));
 
   const runWrite = <T,>(
     side: "L" | "R",
@@ -238,25 +247,64 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     return remoteAtRoot ? list : [up, ...list];
   }, [remote.files, remoteQ, remoteAtRoot]);
 
-  const goUp = (side: "L" | "R") => {
+  const goUp = async (side: "L" | "R", quiet = false): Promise<OpenResult> => {
     const pane = side === "L" ? local : remote;
     const ops = opsOf(side);
-    if (!pane.path || ops.isRoot(pane.path)) return;
+    if (!pane.path || ops.isRoot(pane.path)) return { kind: "ok" };
     if (side === "L") setLocalQ("");
     else setRemoteQ("");
-    const parent = ops.parent(pane.path);
-    void (pane.failed ? pane.restore(parent) : pane.go(parent));
+    const r = await pane.open(ops.parent(pane.path), !!pane.failed);
+    if (r.kind === "error" && !quiet && !pane.failed) (side === "L" ? onLocalError : onRemoteError)(r.error);
+    return r;
   };
+
+  const submitPath = async (side: "L" | "R", text: string): Promise<string | null> => {
+    const pane = side === "L" ? local : remote;
+    const raw = text.trim();
+    if (!raw) return null;
+    let r: OpenResult;
+    if (raw === "..") r = await goUp(side, true);
+    else {
+      const home = raw.startsWith("~") && side === "L" ? await ipc.homeDir().catch(() => undefined) : undefined;
+      r = await pane.open(opsOf(side).resolve(pane.path, raw, home));
+    }
+    return r.kind === "error" ? errText(r.error, t) : null;
+  };
+
+  const fieldOf = (side: "L" | "R") => (
+    <PathField
+      path={side === "L" ? local.path : remote.path}
+      openRequest={openReq[side]}
+      onOpenChange={(open) => {
+        editRef.current[side] = open;
+        setEditing(editRef.current.L || editRef.current.R);
+      }}
+      onSubmit={(text) => submitPath(side, text)}
+      onCancel={() => (side === "L" ? local : remote).cancel()}
+    />
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "l" && e.code !== "KeyL") return;
+      e.preventDefault();
+      const side = activeSide.current;
+      setOpenReq((r) => ({ ...r, [side]: r[side] + 1 }));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const openLocal = (f: FileEntry) => {
     if (f.ftype !== "dir") return;
-    if (f.name === "..") return goUp("L");
+    if (f.name === "..") return void goUp("L");
     setLocalQ("");
     void local.go(localPaths.join(local.path, f.name));
   };
   const openRemote = (f: FileEntry) => {
     if (f.ftype !== "dir") return;
-    if (f.name === "..") return goUp("R");
+    if (f.name === "..") return void goUp("R");
     setRemoteQ("");
     void remote.go(remotePaths.join(remote.path, f.name));
   };
@@ -303,12 +351,12 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       </div>
 
       <div className="files-panes">
-        <div className="pane">
+        <div className="pane" onMouseDown={() => (activeSide.current = "L")}>
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Локально")}</div>
             <div className="pane-addr">
               <div className={"nav-btn" + (localAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={localAtRoot} onClick={() => goUp("L")}>↑</div>
-              <div className="pane-path">{local.path}</div>
+              {fieldOf("L")}
             </div>
             <div className="pane-filter">
               <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>
@@ -340,12 +388,12 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           </div>
         </div>
 
-        <div className="pane">
+        <div className="pane" onMouseDown={() => (activeSide.current = "R")}>
           <div className="pane-head">
             <div className="sec-label" style={{ marginBottom: 5 }}>{t("Удалённо")} · {server.name}</div>
             <div className="pane-addr">
               <div className={"nav-btn" + (remoteAtRoot ? " disabled" : "")} title={t("На уровень вверх")} aria-label={t("На уровень вверх")} aria-disabled={remoteAtRoot} onClick={() => goUp("R")}>↑</div>
-              <div className="pane-path">{remote.path}</div>
+              {fieldOf("R")}
             </div>
             <div className="pane-filter">
               <span style={{ color: "var(--dim)", fontSize: 11 }}>⌕</span>

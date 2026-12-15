@@ -580,3 +580,9 @@ input[type="checkbox"] { width: auto; padding: 0; margin: 0; accent-color: var(-
 .pane-addr .pane-path { flex: 1; min-width: 0; }
 .pane-addr .nav-btn { flex: none; }
 .pane-failed { display: flex; flex-direction: column; gap: 8px; padding: 14px 10px; align-items: flex-start; }
+.path-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.path-edit input { width: 100%; padding: 3px 6px; font-size: 11.5px; }
+.path-edit input[aria-invalid="true"] { border-color: var(--red); }
+.path-err { font-size: 11px; color: var(--red); word-break: break-word; }
+.path-note { font-size: 11px; color: var(--dim); }
+.pane-path { cursor: text; }

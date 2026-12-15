@@ -21,6 +21,8 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 
+Object.assign(globalThis, { window: { addEventListener() {}, removeEventListener() {} } });
+
 const server = {
   id: "test",
   name: "test",

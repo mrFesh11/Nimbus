@@ -9,6 +9,8 @@ export function sortEntries(list: FileEntry[]): FileEntry[] {
   });
 }
 
+export type OpenResult = { kind: "ok" } | { kind: "error"; error: unknown } | { kind: "stale" };
+
 interface PaneState {
   path: string;
   files: FileEntry[];
@@ -43,13 +45,13 @@ export function useDirPane(
     []
   );
 
-  const load = useCallback(async (path: string, keepOnError: boolean): Promise<boolean> => {
+  const open = useCallback(async (path: string, failInPlace = false): Promise<OpenResult> => {
     const mine = ++seq.current;
     loadingRef.current = true;
     setLoading(true);
     try {
       const files = sortEntries(await listRef.current(path));
-      if (mine !== seq.current) return false;
+      if (mine !== seq.current) return { kind: "stale" };
       loadingRef.current = false;
       const next = { path, files, sel: null, ready: true };
       stateRef.current = next;
@@ -57,26 +59,38 @@ export function useDirPane(
       setFailed(null);
       setLoading(false);
       commitRef.current?.(path);
-      return true;
-    } catch (e) {
-      if (mine !== seq.current) return false;
+      return { kind: "ok" };
+    } catch (error) {
+      if (mine !== seq.current) return { kind: "stale" };
       loadingRef.current = false;
       setLoading(false);
-      if (keepOnError) errRef.current(e);
-      else {
+      if (failInPlace) {
         const next = { path, files: [], sel: null, ready: false };
         stateRef.current = next;
         setState(next);
-        setFailed({ error: e });
+        setFailed({ error });
       }
-      return false;
+      return { kind: "error", error };
     }
   }, []);
 
-  const go = useCallback((path: string) => load(path, true), [load]);
-  const restore = useCallback((path: string) => load(path, false), [load]);
+  const go = useCallback(
+    async (path: string): Promise<boolean> => {
+      const r = await open(path);
+      if (r.kind === "error") errRef.current(r.error);
+      return r.kind === "ok";
+    },
+    [open]
+  );
+  const restore = useCallback(async (path: string): Promise<boolean> => (await open(path, true)).kind === "ok", [open]);
+
+  const cancel = useCallback(() => {
+    seq.current++;
+    loadingRef.current = false;
+    setLoading(false);
+  }, []);
 
   const select = useCallback((name: string | null) => setState((s) => ({ ...s, sel: name })), []);
 
-  return { ...state, failed, loading, go, restore, select, stateRef, loadingRef };
+  return { ...state, failed, loading, go, open, restore, cancel, select, stateRef, loadingRef };
 }

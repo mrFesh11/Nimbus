@@ -11,6 +11,8 @@ import { fmtBytes, fmtMtime } from "../metrics";
 import type { FileEntry, ServerCfg } from "../types";
 import type { ToastFn } from "./Toasts";
 import { connKey } from "../pollState";
+import { PathField } from "./PathField";
+import { remotePaths } from "../paths";
 import type { PaneMemory } from "../paneMemory";
 
 const PINS = ["/home", "/etc", "/var/log", "/var/www", "/opt", "/root"];
@@ -129,6 +131,8 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
   entriesRef.current = entries;
   const pathRef = useRef(path);
   pathRef.current = path;
+  const navSeq = useRef(0);
+  const [openReq, setOpenReq] = useState(0);
   const histRef = useRef({ hist, histIdx });
   histRef.current = { hist, histIdx };
 
@@ -277,6 +281,34 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
     }
     if (aliveRef.current && pathRef.current === dir) void load(dir);
   };
+
+  const submitPath = async (text: string): Promise<string | null> => {
+    const raw = text.trim();
+    if (!raw) return null;
+    const target = remotePaths.resolve(pathRef.current, raw);
+    const mine = ++navSeq.current;
+    try {
+      await ipc.sftpList(server, target);
+    } catch (e) {
+      if (mine !== navSeq.current) return null;
+      return errText(e, t);
+    }
+    if (mine !== navSeq.current || !aliveRef.current) return null;
+    if (target === pathRef.current) void load(target);
+    else go(target);
+    return null;
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "l" && e.code !== "KeyL") return;
+      e.preventDefault();
+      setOpenReq((n) => n + 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const deepSearch = async () => {
     const q = query.trim();
@@ -542,6 +574,12 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
               <div className="nav-btn" onClick={() => go(parentOf(path))}>↑</div>
               <div className="nav-btn" onClick={() => void load(path)}>⟳</div>
             </div>
+            <PathField
+              path={path}
+              openRequest={openReq}
+              onSubmit={submitPath}
+              onCancel={() => void navSeq.current++}
+              display={
             <div className="crumbs">
               {crumbs.map((seg, i) => (
                 <span key={i} style={{ display: "inline-flex", gap: 3 }}>
@@ -555,6 +593,9 @@ export function Explorer({ server, toast, memory, tabId }: Props) {
                 </span>
               ))}
             </div>
+              }
+            />
+            <div className="nav-btn" title={t("Ввести адрес")} aria-label={t("Ввести адрес")} onClick={() => setOpenReq((n) => n + 1)}>✎</div>
             <div className="ex-search" title={t("Enter — глубокий поиск по поддиректориям")}>
               <span style={{ color: "var(--dim)", fontSize: 12 }}>⌕</span>
               <input
