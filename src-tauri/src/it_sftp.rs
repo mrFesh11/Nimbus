@@ -1066,6 +1066,12 @@ fn it_hash_exec_large_file() {
     let t = std::time::Instant::now();
     let r = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| Ok(crate::hashing::exec_sha256(sess, &[p.as_str()], mb << 20, &|| false)));
     println!("EXEC {mb} MB: {:?} in {:?}", r, t.elapsed());
+    if sftponly() {
+        assert!(matches!(r, Ok(Ok(ref v)) if v.is_empty()) || matches!(r, Ok(Err(_))), "sftp-only exec must give no hash");
+        assert!(t.elapsed() < std::time::Duration::from_secs(25));
+        in_container(&format!("cd '{}' && rm -f hs-x.bin", host_dir()));
+        return;
+    }
     assert!(matches!(r, Ok(Ok(ref v)) if v.len() == 1), "exec gave no hash");
     let t = std::time::Instant::now();
     if mb < 512 {
