@@ -485,3 +485,25 @@ it("source check can be cancelled before anything is copied", async () => {
   expect(toastText()).toContain("Перенос отменён");
   expect(status()).not.toContain("Проверка исходника");
 });
+it("cancel during inspect skips the folder walk and blocks a second move", async () => {
+  const real = ipc.sftpInspect;
+  let go;
+  ipc.sftpInspect = vi.fn(
+    (...a) => new Promise((res) => (go = () => res(real(...a)))),
+  );
+  await mount();
+  ipc.sftpInspect.mockClear();
+  await click(1, "srv");
+  await cutKey(1);
+  await pasteKey(0);
+  await pasteKey(0);
+  expect(toastText()).toContain("Дождитесь окончания проверки исходника");
+  await step(() => btn("Отменить").props.onClick());
+  expect(status()).toContain("Отменяю");
+  expect(btn("Отменить")).toBeUndefined();
+  ipc.sftpInspect = real;
+  await step(() => go());
+  expect(ipc.sftpTreeManifest).not.toHaveBeenCalled();
+  expect(ipc.sftpDownloadDir).not.toHaveBeenCalled();
+  expect(toastText()).toContain("Перенос отменён");
+});

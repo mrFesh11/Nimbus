@@ -317,7 +317,7 @@ pub enum Retry {
 
 pub fn is_logical(e: &str) -> bool {
     let l = e.to_lowercase();
-    ["DIR_EXISTS", "CONFLICT", "NEED_DIRECT", "INPLACE_OPEN", "INPLACE_PARTIAL", "DIRECT_PARTIAL", "PUBLISH_FAILED", "CONN_CHANGED"].iter().any(|c| e.starts_with(c))
+    ["DIR_EXISTS", "CONFLICT", "NEED_DIRECT", "INPLACE_OPEN", "INPLACE_PARTIAL", "DIRECT_PARTIAL", "PUBLISH_FAILED", "CONN_CHANGED", "CANCELLED", "TOO_MANY", "TOO_DEEP"].iter().any(|c| e.starts_with(c))
         || l.contains("no such file")
         || l.contains("no such path")
         || l.contains("not found")
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn logical_errors_neither_reset_the_session_nor_retry() {
-        for msg in ["DIR_EXISTS", "CONFLICT", "NEED_DIRECT", "INPLACE_PARTIAL\tx", "DIRECT_PARTIAL\tx", "CONN_CHANGED", "[SFTP(2)] no such file", "[SFTP(10)] no such path"] {
+        for msg in ["DIR_EXISTS", "CONFLICT", "NEED_DIRECT", "INPLACE_PARTIAL\tx", "DIRECT_PARTIAL\tx", "CONN_CHANGED", "CANCELLED", "TOO_MANY", "TOO_DEEP", "[SFTP(2)] no such file", "[SFTP(10)] no such path"] {
             let mut slot = Some(1u8);
             let mut calls = 0;
             let mut connects = 0;

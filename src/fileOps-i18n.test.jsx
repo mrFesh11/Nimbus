@@ -13,6 +13,7 @@ const FILES = [
   "components/Conflict.tsx",
   "components/deleteOps.tsx",
   "components/transferOps.tsx",
+  "components/ServerModal.tsx",
 ];
 
 const DYNAMIC = [

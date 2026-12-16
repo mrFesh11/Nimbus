@@ -103,6 +103,13 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   const { pick, confirmDirect, confirmKeep, dialog } = useConflict();
   const [checking, setChecking] = useState<string | null>(null);
   const snapOp = useRef<{ id: string; stop: boolean } | null>(null);
+  const cancelSnap = () => {
+    const op = snapOp.current;
+    if (!op || op.stop) return false;
+    op.stop = true;
+    void ipc.opCancel(op.id).catch(() => {});
+    return true;
+  };
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
   const ownBusy = useRef<BusyPaths | null>(null);
@@ -126,6 +133,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      cancelSnap();
     };
   }, []);
 
@@ -230,13 +238,14 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     let keepAll = false;
     const unsnapped: { name: string; reason: Reason }[] = [];
     if (cut) {
+      if (snapOp.current) return void toastRef.current(t("Дождитесь окончания проверки исходника"), true);
       const op = { id: `snap-${Date.now().toString(36)}-${++snapSeq}`, stop: false };
       snapOp.current = op;
       setChecking(t("Проверка исходника…"));
       try {
         for (const u of units) {
           if (op.stop) break;
-          const r = await takeSnap(sides[from], srcDir, u.name, op.id);
+          const r = await takeSnap(sides[from], srcDir, u.name, op.id, () => op.stop);
           if (r.ok) snaps.set(u.name, r.snap);
           else unsnapped.push({ name: u.name, reason: r.reason });
         }
@@ -882,12 +891,9 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
           {checking
             ? <>
                 {checking}
-                {snapOp.current && (
+                {snapOp.current && !snapOp.current.stop && (
                   <button type="button" className="btn-text" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }} onClick={() => {
-                    const op = snapOp.current;
-                    if (!op) return;
-                    op.stop = true;
-                    void ipc.opCancel(op.id).catch(() => {});
+                    if (cancelSnap()) setChecking(t("Отменяю…"));
                   }}>{t("Отменить")}</button>
                 )}
               </>

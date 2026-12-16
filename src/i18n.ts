@@ -323,6 +323,8 @@ export const RU_EN: Record<string, string> = {
   "Проверка…": "Checking…",
   "Подготовка…": "Preparing…",
   "Перенос отменён, ничего не скопировано": "Move cancelled, nothing was copied",
+  "Отменяю…": "Cancelling…",
+  "Дождитесь окончания проверки исходника": "Wait for the source check to finish",
   "Проверка соединения…": "Testing connection…",
   "вкладка закрыта": "tab closed",
   "Папка слишком большая для проверки": "Folder is too large to verify",

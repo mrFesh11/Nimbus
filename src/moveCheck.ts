@@ -42,7 +42,7 @@ export function sameSnap(a: Snap, b: Snap): boolean {
 
 const tooBig = (e: unknown): boolean => /TOO_MANY|TOO_DEEP/.test(String(e));
 
-export async function takeSnap(side: Side, dir: string, name: string, opId?: string): Promise<SnapResult> {
+export async function takeSnap(side: Side, dir: string, name: string, opId?: string, stopped?: () => boolean): Promise<SnapResult> {
   let info: FsInfo | undefined;
   try {
     info = (await side.inspect(dir, [name]))[0];
@@ -54,6 +54,7 @@ export async function takeSnap(side: Side, dir: string, name: string, opId?: str
   if (info.ftype === "link" || info.ftype === "other") return { ok: false, reason: "link" };
   const snap: Snap = { ftype: info.ftype, size: info.size ?? 0, mtime: info.mtime ?? 0, mtimeNs: info.mtimeNs ?? 0, manifest: null };
   if (info.ftype === "dir") {
+    if (stopped?.()) return { ok: false, reason: "unreadable" };
     try {
       snap.manifest = await side.manifest(dir, name, opId);
     } catch (e) {
