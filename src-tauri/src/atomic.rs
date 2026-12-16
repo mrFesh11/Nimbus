@@ -1,5 +1,6 @@
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -24,12 +25,19 @@ pub enum WriteMode {
 pub struct Opts {
     pub mode: WriteMode,
     pub allow_direct: bool,
+    pub hash: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize)]
 pub struct Written {
     pub direct: bool,
     pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+pub fn hex(d: &[u8]) -> String {
+    d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -145,11 +153,32 @@ struct Ops<'a> {
     is_link: &'a dyn Fn(&Path) -> Result<bool, String>,
 }
 
-fn fill(src: &mut dyn Read, dst: &mut dyn Sink) -> io::Result<u64> {
-    let n = io::copy(src, dst)?;
+const CHUNK: usize = 256 * 1024;
+
+fn fill(src: &mut dyn Read, dst: &mut dyn Sink, hash: bool) -> io::Result<(u64, Option<String>)> {
+    if !hash {
+        let n = io::copy(src, dst)?;
+        dst.flush()?;
+        dst.sync()?;
+        return Ok((n, None));
+    }
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; CHUNK];
+    let mut n = 0u64;
+    loop {
+        let k = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(k) => k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        dst.write_all(&buf[..k])?;
+        h.update(&buf[..k]);
+        n += k as u64;
+    }
     dst.flush()?;
     dst.sync()?;
-    Ok(n)
+    Ok((n, Some(hex(&h.finalize()))))
 }
 
 fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result<Written, String> {
@@ -173,14 +202,14 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
                 return Err(ERR_CONFLICT.into());
             }
             let mut d = (ops.open_trunc)(target).map_err(|e| e.msg)?;
-            fill(src, &mut *d).map_err(|e| format!("{ERR_DIRECT}\t{e}"))?;
-            return Ok(Written { direct: true, warning: None });
+            let (_, sha256) = fill(src, &mut *d, o.hash).map_err(|e| format!("{ERR_DIRECT}\t{e}"))?;
+            return Ok(Written { direct: true, warning: None, sha256 });
         }
         Err(e) => return Err(e.msg),
     };
-    let copied = fill(src, &mut *dst);
+    let copied = fill(src, &mut *dst, o.hash);
     drop(dst);
-    let first = match copied {
+    let (first, first_sha) = match copied {
         Ok(n) => n,
         Err(e) => {
             (ops.unlink)(&tmp).ok();
@@ -193,7 +222,7 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
             return Err(ERR_CONFLICT.into());
         }
         return match (ops.rename)(&tmp, target) {
-            Ok(warning) => Ok(Written { direct: false, warning }),
+            Ok(warning) => Ok(Written { direct: false, warning, sha256: first_sha }),
             Err(Publish::Exists) => {
                 (ops.unlink)(&tmp).ok();
                 Err(ERR_CONFLICT.into())
@@ -240,16 +269,16 @@ fn write_with(ops: &Ops, target: &Path, src: &mut dyn Source, o: Opts) -> Result
         }
         Err(e) => return Err(format!("{ERR_UNKNOWN}\t{}\t{}", tmp.display(), e.msg)),
     };
-    match fill(from, &mut *to) {
+    let sha256 = match fill(from, &mut *to, o.hash) {
         Err(e) => return Err(format!("{ERR_PARTIAL}\t{}\t{e}", tmp.display())),
-        Ok(second) if second != first => {
+        Ok((second, sha)) if second != first || sha != first_sha => {
             return Err(format!("{ERR_PARTIAL}\t{}\tисходный файл изменился во время передачи", tmp.display()));
         }
-        Ok(_) => {}
-    }
+        Ok((_, sha)) => sha,
+    };
     drop(to);
     let warning = (ops.unlink)(&tmp).err().map(|e| format!("{}: {e}", tmp.display()));
-    Ok(Written { direct: false, warning })
+    Ok(Written { direct: false, warning, sha256 })
 }
 
 fn write_remote_with(fs: &dyn RemoteFs, target: &Path, src: &mut dyn Source, o: Opts) -> Result<Written, String> {
@@ -386,8 +415,8 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::rc::Rc;
 
-    const REP: Opts = Opts { mode: WriteMode::Replace, allow_direct: true };
-    const NEW: Opts = Opts { mode: WriteMode::Create, allow_direct: false };
+    const REP: Opts = Opts { mode: WriteMode::Replace, allow_direct: true, hash: false };
+    const NEW: Opts = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
 
     fn write_remote(fs: &dyn RemoteFs, t: &Path, s: &mut dyn ReadSeek) -> Result<Written, String> {
         super::write_remote(fs, t, s, REP)
@@ -951,7 +980,7 @@ mod tests {
         let mut m = Mem::default();
         m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
         for allow in [false, true] {
-            let o = Opts { mode: WriteMode::Create, allow_direct: allow };
+            let o = Opts { mode: WriteMode::Create, allow_direct: allow, hash: false };
             let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"x"[..]), o).unwrap_err();
             assert_eq!(e, "permission denied");
             assert!(m.files.borrow().is_empty());
@@ -962,7 +991,7 @@ mod tests {
     fn remote_replace_without_temp_permission_needs_consent_and_keeps_target() {
         let mut m = with_file("/r/a.txt", "old");
         m.tmp_err = Some(FsErr { denied: true, definite: true, msg: "permission denied".into() });
-        let o = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let o = Opts { mode: WriteMode::Replace, allow_direct: false, hash: false };
         let e = super::write_remote(&m, Path::new("/r/a.txt"), &mut io::Cursor::new(&b"new"[..]), o).unwrap_err();
         assert_eq!(e, "NEED_DIRECT");
         assert_eq!(m.files.borrow()[Path::new("/r/a.txt")], b"old");
@@ -1056,7 +1085,7 @@ mod tests {
         let t = d.join("a.txt");
         std::fs::write(&t, "old").unwrap();
         let deny = |_: &Path, _: u32| -> io::Result<std::fs::File> { Err(io::Error::from(io::ErrorKind::PermissionDenied)) };
-        let o = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let o = Opts { mode: WriteMode::Replace, allow_direct: false, hash: false };
         assert_eq!(super::write_local_with(&t, &mut &b"new"[..], &deny, o).unwrap_err(), "NEED_DIRECT");
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "old");
         std::fs::remove_dir_all(&d).ok();

@@ -31,8 +31,8 @@ fn fresh() -> ControlMap {
     Arc::new(Mutex::new(HashMap::new()))
 }
 
-const REPLACE: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: false };
-const CREATE: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+const REPLACE: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: false, hash: false };
+const CREATE: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false, hash: false };
 
 fn upload_opts(remote: &Path, src: &mut dyn atomic::ReadSeek, o: atomic::Opts) -> Result<Written, String> {
     let src = std::cell::RefCell::new(src);
@@ -427,7 +427,7 @@ fn it_need_direct_in_unwritable_directory_keeps_target() {
     let e = upload_opts(&t, &mut std::io::Cursor::new(&b"new content"[..]), REPLACE).unwrap_err();
     assert_eq!(e, "NEED_DIRECT");
     assert_eq!(remote_sha(&t, &s), before);
-    let allow = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: true };
+    let allow = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: true, hash: false };
     let w = upload_opts(&t, &mut std::io::Cursor::new(&b"new content"[..]), allow).unwrap();
     assert!(w.direct);
     assert_eq!(read_remote(&t), b"new content");
@@ -509,7 +509,7 @@ fn it_fsops_mkdir_create_rename_copy_move_delete_file() {
     on_tree(|t| fsops::make_dir(t, &b, "copy")).unwrap();
     let bc = format!("{b}/copy");
     let flag = std::sync::atomic::AtomicBool::new(false);
-    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false, hash: false };
     let r = on_tree(|t| fsops::copy_item(t, &b, "b.txt", &bc, "b.txt", create, &flag, &|_| {})).unwrap();
     assert_eq!(r.count, 1);
     assert_eq!(read_remote(&dir().join(base).join("copy/b.txt")), b"hello");
@@ -750,7 +750,7 @@ fn it_fsops_cyrillic_name_roundtrip_by_sha256() {
     assert_eq!(sha(&src), sha(&back1.join(name)));
 
     let flag = std::sync::atomic::AtomicBool::new(false);
-    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false, hash: false };
     on_tree(|t| fsops::copy_item(t, &dstr(), name, &dstr(), "отчёт за май (копия) 2.txt", create, &flag, &|_| {})).unwrap();
     on_tree(|t| fsops::move_item(t, &dstr(), "отчёт за май (копия) 2.txt", &dstr(), "итог 'финал' $x.txt")).unwrap();
     let back2 = s.join("back2.txt");
@@ -815,8 +815,8 @@ fn it_fsops_copy_replace_over_hardlink_keeps_data_and_refuses_links() {
     ));
     let rp = at("rp");
     let flag = std::sync::atomic::AtomicBool::new(false);
-    let replace = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: false };
-    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false };
+    let replace = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct: false, hash: false };
+    let create = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false, hash: false };
     let r = on_tree(|t| fsops::copy_item(t, &rp, "a", &rp, "b", replace, &flag, &|_| {}));
     println!("IT hardlink copy: {r:?}");
     assert!(r.is_ok() || r.as_ref().unwrap_err() == "SAME_FILE");

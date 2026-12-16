@@ -5,6 +5,7 @@ mod close_flow;
 mod conn_log;
 mod exec_core;
 mod fsops;
+mod hashing;
 #[cfg(test)]
 mod it_sftp;
 mod ssh;
@@ -404,7 +405,7 @@ async fn sftp_write_text(
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let fs = ssh::SftpFs(&sftp);
-            let o = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct };
+            let o = atomic::Opts { mode: atomic::WriteMode::Replace, allow_direct, hash: false };
             atomic::write_remote(&fs, Path::new(&path), &mut std::io::Cursor::new(content.as_bytes()), o)
         })
     })
@@ -419,13 +420,15 @@ async fn sftp_download(
     local: String,
     mode: atomic::WriteMode,
     allow_direct: bool,
+    hash: Option<bool>,
 ) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
+    let hash = hash.unwrap_or(false);
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = sftp.open(Path::new(&remote)).map_err(|e| e.to_string())?;
-            atomic::write_local(Path::new(&local), &mut src, atomic::Opts { mode, allow_direct })
+            atomic::write_local(Path::new(&local), &mut src, atomic::Opts { mode, allow_direct, hash })
         })
     })
     .await
@@ -439,14 +442,16 @@ async fn sftp_upload(
     remote: String,
     mode: atomic::WriteMode,
     allow_direct: bool,
+    hash: Option<bool>,
 ) -> Result<atomic::Written, String> {
     let controls = state.controls.clone();
+    let hash = hash.unwrap_or(false);
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let mut src = std::fs::File::open(&local).map_err(|e| e.to_string())?;
             let fs = ssh::SftpFs(&sftp);
-            atomic::write_remote(&fs, Path::new(&remote), &mut src, atomic::Opts { mode, allow_direct })
+            atomic::write_remote(&fs, Path::new(&remote), &mut src, atomic::Opts { mode, allow_direct, hash })
         })
     })
     .await
@@ -461,6 +466,8 @@ struct DirResult {
     skipped: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hashes: Vec<hashing::FileHash>,
 }
 
 impl DirResult {
@@ -471,7 +478,10 @@ impl DirResult {
         format!("{e}\t(уже записано файлов: {}, из них без временного файла: {})", self.count, self.direct)
     }
 
-    fn add(&mut self, w: &atomic::Written) {
+    fn add(&mut self, w: &atomic::Written, rel: &str) {
+        if let Some(sha256) = &w.sha256 {
+            self.hashes.push(hashing::FileHash { path: rel.to_string(), sha256: sha256.clone() });
+        }
         self.count += 1;
         if w.direct {
             self.direct += 1;
@@ -550,12 +560,21 @@ fn ensure_local_dir(p: &Path, o: atomic::Opts) -> Result<(), String> {
     })
 }
 
+fn child_rel(rel: &str, name: &str) -> String {
+    if rel.is_empty() {
+        name.to_string()
+    } else {
+        format!("{rel}/{name}")
+    }
+}
+
 fn upload_dir_rec(
     app: &AppHandle,
     op: Option<&str>,
     fs: &ssh::SftpFs,
     local: &Path,
     remote: &str,
+    rel: &str,
     total: usize,
     agg: &mut DirResult,
     o: atomic::Opts,
@@ -570,11 +589,11 @@ fn upload_dir_rec(
         if kind == LocalKind::Link {
             agg.warnings.push(format!("{}: символическая ссылка пропущена", path.display()));
         } else if kind == LocalKind::Dir {
-            upload_dir_rec(app, op, fs, &path, &child_remote, total, agg, o)?;
+            upload_dir_rec(app, op, fs, &path, &child_remote, &child_rel(rel, &name), total, agg, o)?;
         } else {
             let mut src = std::fs::File::open(&path).map_err(|e| e.to_string())?;
             let w = atomic::write_remote(fs, Path::new(&child_remote), &mut src, o).map_err(|e| agg.ctx(e))?;
-            agg.add(&w);
+            agg.add(&w, &child_rel(rel, &name));
             emit_progress(app, op, agg.count, total, &name);
         }
     }
@@ -587,6 +606,7 @@ fn download_dir_rec(
     sftp: &ssh2::Sftp,
     remote: &str,
     local: &Path,
+    rel: &str,
     total: usize,
     agg: &mut DirResult,
     o: atomic::Opts,
@@ -601,11 +621,11 @@ fn download_dir_rec(
         let child_remote = format!("{}/{}", remote.trim_end_matches('/'), name);
         let child_local = local.join(&name);
         if st.is_dir() {
-            download_dir_rec(app, op, sftp, &child_remote, &child_local, total, agg, o)?;
+            download_dir_rec(app, op, sftp, &child_remote, &child_local, &child_rel(rel, &name), total, agg, o)?;
         } else {
             let mut src = sftp.open(Path::new(&child_remote)).map_err(|e| e.to_string())?;
             let w = atomic::write_local(&child_local, &mut src, o).map_err(|e| agg.ctx(e))?;
-            agg.add(&w);
+            agg.add(&w, &child_rel(rel, &name));
             emit_progress(app, op, agg.count, total, &name);
         }
     }
@@ -637,15 +657,17 @@ async fn sftp_upload_dir(
     mode: atomic::WriteMode,
     allow_direct: bool,
     op_id: Option<String>,
+    hash: Option<bool>,
 ) -> Result<DirResult, String> {
     let controls = state.controls.clone();
+    let hash = hash.unwrap_or(false);
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Never, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_local_files(Path::new(&local));
             let mut agg = DirResult { total: Some(total), ..DirResult::default() };
             let fs = ssh::SftpFs(&sftp);
-            upload_dir_rec(&app, op_id.as_deref(), &fs, Path::new(&local), &remote, total, &mut agg, atomic::Opts { mode, allow_direct })?;
+            upload_dir_rec(&app, op_id.as_deref(), &fs, Path::new(&local), &remote, "", total, &mut agg, atomic::Opts { mode, allow_direct, hash })?;
             Ok(agg)
         })
     })
@@ -662,14 +684,16 @@ async fn sftp_download_dir(
     mode: atomic::WriteMode,
     allow_direct: bool,
     op_id: Option<String>,
+    hash: Option<bool>,
 ) -> Result<DirResult, String> {
     let controls = state.controls.clone();
+    let hash = hash.unwrap_or(false);
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
             let total = count_remote_files(&sftp, &remote);
             let mut agg = DirResult { total: Some(total), ..DirResult::default() };
-            download_dir_rec(&app, op_id.as_deref(), &sftp, &remote, Path::new(&local), total, &mut agg, atomic::Opts { mode, allow_direct })?;
+            download_dir_rec(&app, op_id.as_deref(), &sftp, &remote, Path::new(&local), "", total, &mut agg, atomic::Opts { mode, allow_direct, hash })?;
             Ok(agg)
         })
     })
@@ -842,6 +866,104 @@ async fn local_tree_manifest(dir: String, name: String, op_id: Option<String>) -
     blocking(move || fsops::tree_manifest_with(&fsops::LocalFs, true, &dir, &name, &|| stopped(&op))).await
 }
 
+const HASH_BATCH_FILES: usize = 64;
+const HASH_BATCH_BYTES: u64 = 128 << 20;
+
+fn hash_progress<'a>(app: &'a AppHandle, op_id: &'a str, total: u64) -> impl Fn(u64, &str) + 'a {
+    let shown = std::cell::Cell::new(0u64);
+    move |done, name| {
+        if done < shown.get() {
+            return;
+        }
+        shown.set(done);
+        let _ = app.emit("fs-progress", serde_json::json!({"opId": op_id, "op": "hash", "done": done, "total": total, "name": name}));
+    }
+}
+
+fn remote_sha256(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, String)>, String> {
+    use std::io::Write;
+    let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
+    ch.exec("env LC_ALL=C xargs -0 sha256sum -b --").map_err(|e| e.to_string())?;
+    let mut input = Vec::new();
+    for p in paths {
+        input.extend_from_slice(p.as_bytes());
+        input.push(0);
+    }
+    ch.write_all(&input).map_err(|e| e.to_string())?;
+    ch.send_eof().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    ch.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    let _ = ch.wait_close();
+    Ok(hashing::parse_sha256sum(&String::from_utf8_lossy(&out)))
+}
+
+#[tauri::command]
+async fn sftp_hash_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cfg: ServerCfg,
+    dir: String,
+    name: String,
+    paths: Vec<String>,
+    op_id: String,
+) -> Result<Vec<hashing::HashItem>, String> {
+    let (flag, guard) = fsops::begin(&op_id)?;
+    let controls = state.controls.clone();
+    blocking(move || {
+        let _guard = guard;
+        let stop = || flag.load(std::sync::atomic::Ordering::SeqCst);
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            let planned = hashing::plan(&fsops::RemoteTree(&sftp), false, &dir, &name, &paths)?;
+            let emit = hash_progress(&app, &op_id, hashing::total(&planned));
+            let mut known: HashMap<String, String> = HashMap::new();
+            let mut remote_done = 0u64;
+            for batch in hashing::batches(&planned, HASH_BATCH_FILES, HASH_BATCH_BYTES) {
+                if stop() {
+                    return Err(fsops::ERR_CANCELLED.into());
+                }
+                let want: Vec<&str> = batch.iter().map(|&i| planned[i].full.as_str()).collect();
+                let found = match remote_sha256(sess, &want) {
+                    Ok(f) => f,
+                    Err(_) => break,
+                };
+                let before = known.len();
+                for (p, h) in found {
+                    if want.contains(&p.as_str()) {
+                        known.insert(p, h);
+                    }
+                }
+                if known.len() == before {
+                    break;
+                }
+                remote_done += batch.iter().filter_map(|&i| planned[i].size.as_ref().ok()).sum::<u64>();
+                emit(remote_done, &planned[*batch.last().unwrap_or(&0)].rel);
+            }
+            let open = |p: &str| -> std::io::Result<Box<dyn Read + '_>> {
+                sftp.open(Path::new(p)).map(|f| Box::new(f) as Box<dyn Read>).map_err(std::io::Error::other)
+            };
+            let mut done = 0u64;
+            hashing::hash_planned(&planned, &|f| known.get(f).cloned(), &open, &stop, &mut done, &emit)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn local_hash_files(app: AppHandle, dir: String, name: String, paths: Vec<String>, op_id: String) -> Result<Vec<hashing::HashItem>, String> {
+    let (flag, guard) = fsops::begin(&op_id)?;
+    blocking(move || {
+        let _guard = guard;
+        let stop = || flag.load(std::sync::atomic::Ordering::SeqCst);
+        let planned = hashing::plan(&fsops::LocalFs, true, &dir, &name, &paths)?;
+        let emit = hash_progress(&app, &op_id, hashing::total(&planned));
+        let open = |p: &str| -> std::io::Result<Box<dyn Read>> { std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>) };
+        let mut done = 0u64;
+        hashing::hash_planned(&planned, &|_| None, &open, &stop, &mut done, &emit)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn local_inspect(dir: String, names: Vec<String>) -> Result<Vec<fsops::Info>, String> {
     blocking(move || fsops::inspect(&fsops::LocalFs, true, &dir, &names, &|u| u.map(|x| x.to_string()).unwrap_or_default())).await
@@ -940,7 +1062,7 @@ async fn sftp_copy(
                 &from_name,
                 &to_dir,
                 &to_name,
-                atomic::Opts { mode, allow_direct },
+                atomic::Opts { mode, allow_direct, hash: false },
                 &flag,
                 &progress_to(&app, &op_id, "copy"),
             )
@@ -969,7 +1091,7 @@ async fn local_copy(
             &from_name,
             &to_dir,
             &to_name,
-            atomic::Opts { mode, allow_direct },
+            atomic::Opts { mode, allow_direct, hash: false },
             &flag,
             &progress_to(&app, &op_id, "copy"),
         )
@@ -1316,6 +1438,8 @@ fn main() {
             sftp_inspect,
             sftp_tree_manifest,
             local_tree_manifest,
+            sftp_hash_files,
+            local_hash_files,
             sftp_stat,
             sftp_remove,
             sftp_make_dir,

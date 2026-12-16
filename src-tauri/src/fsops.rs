@@ -1032,7 +1032,7 @@ impl CopyRun<'_> {
             _ => {
                 self.target_state(src, dst).map_err(|e| agg.ctx(e))?;
                 let w = self.fs.copy_file(src, dst, self.o).map_err(|e| agg.ctx(e))?;
-                agg.add(&w);
+                agg.add(&w, "");
                 (self.progress)(&Progress { done: agg.count as u64, total: self.total, name: src.to_string() });
                 Ok(())
             }
@@ -1531,7 +1531,7 @@ impl Ops for LocalFs {
     }
 
     fn write_empty(&self, p: &str) -> Result<Written, String> {
-        let o = Opts { mode: WriteMode::Create, allow_direct: false };
+        let o = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
         atomic::write_local(std::path::Path::new(p), &mut std::io::empty(), o)
     }
 
@@ -1660,7 +1660,7 @@ impl Ops for RemoteTree<'_> {
     }
 
     fn write_empty(&self, p: &str) -> Result<Written, String> {
-        let o = Opts { mode: WriteMode::Create, allow_direct: false };
+        let o = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
         atomic::write_remote(&crate::ssh::SftpFs(self.0), std::path::Path::new(p), &mut std::io::Cursor::new(&b""[..]), o)
     }
 
@@ -1768,7 +1768,7 @@ pub fn read_text_local(path: &str) -> Result<TextRead, String> {
 
 pub fn write_text_local(path: &str, content: &str, allow_direct: bool) -> Result<Written, String> {
     valid_path(true, path)?;
-    let o = Opts { mode: WriteMode::Replace, allow_direct };
+    let o = Opts { mode: WriteMode::Replace, allow_direct, hash: false };
     atomic::write_local(std::path::Path::new(path), &mut content.as_bytes(), o)
 }
 
@@ -2370,7 +2370,7 @@ mod tests {
         std::fs::write(d.join("src/inner/two"), b"2").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(d.join("src/one"), d.join("src/ln")).unwrap();
-        let create = Opts { mode: WriteMode::Create, allow_direct: false };
+        let create = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
         let flag = AtomicBool::new(false);
         let r = copy_item(&LocalFs, &ds, "src", &ds, "dst", create, &flag, &no_progress).unwrap();
         assert_eq!(r.count, 2);
@@ -2385,7 +2385,7 @@ mod tests {
         copy_item(&LocalFs, &ds, name, &ds, "копия 2.txt", create, &flag, &no_progress).unwrap();
         assert_eq!(std::fs::read(d.join("копия 2.txt")).unwrap(), "данные".as_bytes());
         assert_eq!(copy_item(&LocalFs, &ds, name, &ds, "копия 2.txt", create, &flag, &no_progress).unwrap_err(), "CONFLICT");
-        let replace = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let replace = Opts { mode: WriteMode::Replace, allow_direct: false, hash: false };
         assert_eq!(copy_item(&LocalFs, &ds, name, &ds, name, replace, &flag, &no_progress).unwrap_err(), "CONFLICT");
         assert_eq!(std::fs::read(d.join(name)).unwrap(), "данные".as_bytes());
         let leftovers: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).collect();
@@ -2402,7 +2402,7 @@ mod tests {
             std::fs::write(d.join(format!("src/f{i}")), b"x").unwrap();
         }
         let flag = AtomicBool::new(false);
-        let create = Opts { mode: WriteMode::Create, allow_direct: false };
+        let create = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
         let stop = |_: &Progress| flag.store(true, Ordering::SeqCst);
         let e = copy_item(&LocalFs, &ds, "src", &ds, "dst", create, &flag, &stop).unwrap_err();
         assert!(e.starts_with("CANCELLED\t(уже записано файлов: 1"), "{e}");
@@ -2484,7 +2484,7 @@ mod tests {
     fn local_copy_never_writes_through_links_or_onto_the_same_file() {
         let d = tmp("cp-same");
         let ds = s(&d);
-        let replace = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let replace = Opts { mode: WriteMode::Replace, allow_direct: false, hash: false };
         let flag = AtomicBool::new(false);
         std::fs::write(d.join("a"), b"payload").unwrap();
         std::fs::hard_link(d.join("a"), d.join("b")).unwrap();
@@ -2497,7 +2497,7 @@ mod tests {
         assert_eq!(std::fs::read(d.join("real")).unwrap(), b"real");
         std::fs::create_dir_all(d.join("dir/in")).unwrap();
         std::os::unix::fs::symlink(d.join("dir"), d.join("alias")).unwrap();
-        let create = Opts { mode: WriteMode::Create, allow_direct: false };
+        let create = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
         assert_eq!(copy_item(&LocalFs, &ds, "dir", &s(&d.join("alias")), "x", create, &flag, &no_progress).unwrap_err(), ERR_INSIDE);
         assert_eq!(copy_item(&LocalFs, &ds, "dir", &s(&d.join("alias/in")), "x", create, &flag, &no_progress).unwrap_err(), ERR_INSIDE);
         assert_eq!(move_item(&LocalFs, &ds, "dir", &s(&d.join("alias")), "x").unwrap_err(), ERR_INSIDE);
@@ -2513,7 +2513,7 @@ mod tests {
         std::fs::create_dir_all(d.join("dir")).unwrap();
         std::fs::write(d.join("dir/f"), b"1").unwrap();
         std::os::unix::fs::symlink(d.join("dir"), d.join("alias")).unwrap();
-        let replace = Opts { mode: WriteMode::Replace, allow_direct: false };
+        let replace = Opts { mode: WriteMode::Replace, allow_direct: false, hash: false };
         let flag = AtomicBool::new(false);
         let e = copy_item(&LocalFs, &ds, "dir", &ds, "alias", replace, &flag, &no_progress).unwrap_err();
         assert!(e.starts_with("CONFLICT") || e.starts_with(ERR_SAME), "{e}");
@@ -2574,7 +2574,7 @@ mod tests {
         }
         std::fs::write(d.join("t/good"), b"y").unwrap();
         assert_eq!(LocalFs.list(&s(&d.join("t"))).unwrap_err(), Fail::Other(ERR_UTF8.into()));
-        let create = Opts { mode: WriteMode::Create, allow_direct: false };
+        let create = Opts { mode: WriteMode::Create, allow_direct: false, hash: false };
         let e = copy_item(&LocalFs, &ds, "t", &ds, "t2", create, &AtomicBool::new(false), &no_progress).unwrap_err();
         assert!(e.contains(ERR_UTF8), "{e}");
         assert!(!d.join("t2").exists());
