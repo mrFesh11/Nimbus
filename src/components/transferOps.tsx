@@ -24,6 +24,7 @@ export interface TransferBatch {
   to: PaneId;
   dstDir: string;
   units: TransferUnit[];
+  onPlaced?: (p: Placed) => Promise<void>;
 }
 
 export interface Placed {
@@ -147,7 +148,9 @@ export function useTransfer(opts: TransferOpts) {
           break;
         }
         ok++;
-        placed.push({ name: u.name, dstName: done.plan.name, isDir: u.isDir });
+        const result = { name: u.name, dstName: done.plan.name, isDir: u.isDir };
+        placed.push(result);
+        if (b.onPlaced) await b.onPlaced(result);
         const where = toRemote ? "" : ` → ${b.dstDir}`;
         if (u.isDir) {
           const r = done.value as DirResult;

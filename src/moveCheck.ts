@@ -66,6 +66,7 @@ export async function takeSnap(side: Side, dir: string, name: string): Promise<S
 export interface MoveUnit {
   name: string;
   dstName: string;
+  destination: Snap;
   snap: Snap;
 }
 
@@ -79,7 +80,7 @@ export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: s
 export async function verifyDest(dst: Side, dstDir: string, u: MoveUnit): Promise<Reason | null> {
   const got = await takeSnap(dst, dstDir, u.dstName);
   if (!got.ok) return got.reason === "link" ? "mismatch" : got.reason;
-  if (got.snap.ftype !== u.snap.ftype) return "mismatch";
+  if (got.snap.ftype !== u.snap.ftype || !sameSnap(u.destination, got.snap)) return "mismatch";
   if (u.snap.ftype === "file") return got.snap.size === u.snap.size ? null : "mismatch";
   return covers(u.snap.manifest ?? [], got.snap.manifest ?? []) ? null : "mismatch";
 }

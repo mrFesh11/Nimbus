@@ -328,7 +328,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
             ))}
           </div>
           <div className="modal-foot">
-            {out && out.unavailable.length > 0 && (
+            {out && !ctx.move && out.unavailable.length > 0 && (
               <button
                 className="btn-text"
                 onClick={() => {

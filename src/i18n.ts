@@ -324,6 +324,7 @@ export const RU_EN: Record<string, string> = {
   "Папка слишком большая для проверки": "Folder is too large to verify",
   "Папка слишком большая для проверки (>20 000 объектов) — скопировать без удаления исходников?": "The folder is too large to verify (>20,000 objects) — copy without deleting the sources?",
   "Скопировать без удаления": "Copy without deleting",
+  "Все исходники оставлены: в папке слишком много объектов для проверки": "All originals kept because a folder is too large to verify",
   "в папке слишком много объектов для проверки": "too many objects in the folder to verify",
   "ссылки и особые файлы не удаляются при переносе": "links and special files are not removed by a move",
   "Ошибка скачивания:": "Download error:",

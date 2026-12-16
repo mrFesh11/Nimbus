@@ -85,8 +85,8 @@ export function useConflict() {
             </div>
             <div className="modal-foot">
               <span style={{ flex: 1 }} />
-              <div className="btn-text" onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</div>
-              <div className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Скопировать без удаления")}</div>
+              <button type="button" className="btn-text" autoFocus onClick={() => finish({ kind: "cancel" })}>{t("Отмена")}</button>
+              <button type="button" className="btn-accent" onClick={() => finish({ kind: "replace" })}>{t("Скопировать без удаления")}</button>
             </div>
           </>
         ) : pending.kind === "direct" ? (

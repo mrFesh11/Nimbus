@@ -223,6 +223,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     const k = connKey(srv);
     const loopback = cut && isLoopbackHost(srv.host);
     const snaps = new Map<string, Snap>();
+    const copies = new Map<string, Snap>();
+    let keepAll = false;
     const unsnapped: { name: string; reason: Reason }[] = [];
     if (cut) {
       setChecking(t("Проверка исходника…"));
@@ -235,9 +237,18 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       } finally {
         if (aliveRef.current) setChecking(null);
       }
-      if (unsnapped.some((x) => x.reason === "too_big") && !(await confirmKeep())) return;
+      keepAll = unsnapped.some((x) => x.reason === "too_big");
+      if (keepAll && !(await confirmKeep())) return;
     }
-    const outcome = await xfer.run({ server: srv, from, to, dstDir, units });
+    const outcome = await xfer.run({
+      server: srv, from, to, dstDir, units,
+      onPlaced: cut && !keepAll && !loopback ? async (p) => {
+        if (!snaps.has(p.name) || !aliveRef.current) return;
+        const copy = await takeSnap(sides[to], dstDir, p.dstName);
+        if (copy.ok) copies.set(p.name, copy.snap);
+        else unsnapped.push({ name: p.name, reason: copy.reason });
+      } : undefined,
+    });
     const refreshDst = () => {
       if (aliveRef.current && panes[to].stateRef.current.path === dstDir) void panes[to].go(dstDir);
     };
@@ -245,6 +256,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     if (!cut) return;
     const say = (m: string, err = false) => toastRef.current(aliveRef.current ? m : `${srv.name}: ${m}`, err);
     if (!outcome.clean) return say(t("Исходники оставлены: копирование завершено не полностью"), true);
+    if (keepAll) return say(t("Все исходники оставлены: в папке слишком много объектов для проверки"));
     if (!aliveRef.current) return say(t("Исходники оставлены: вкладка была закрыта"));
     const relation = loopback ? "same" : await folderRelation(sides[to], dstDir, sides[from], srcDir);
     if (!loopback) refreshDst();
@@ -255,7 +267,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     const kept: { name: string; reason: Reason }[] = [];
     for (const p of outcome.placed) {
       const snap = snaps.get(p.name);
-      if (snap) moves.push({ name: p.name, dstName: p.dstName, snap });
+      const destination = copies.get(p.name);
+      if (snap && destination) moves.push({ name: p.name, dstName: p.dstName, snap, destination });
       else kept.push(unsnapped.find((x) => x.name === p.name) ?? { name: p.name, reason: "unreadable" });
     }
     const checked = await verifyDestAll(sides[to], dstDir, moves);
