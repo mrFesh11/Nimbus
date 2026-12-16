@@ -223,6 +223,10 @@ export function useDeleteFlow(opts: DeleteOpts) {
     }
     if (stateRef.current !== st) return;
     if (!o.current.alive()) return setState(null);
+    if (check?.stop) {
+      setState(null);
+      return void o.current.toast(t("Проверка копии остановлена, исходники оставлены"), true);
+    }
     const v = checkInspect(ctx.items, infos);
     if (!v.ok || !fresh()) {
       setState(null);

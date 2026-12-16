@@ -98,14 +98,17 @@ async function sourceFresh(src: Side, srcDir: string, u: MoveUnit): Promise<Reas
   return sameSnap(u.snap, now.snap) ? null : "changed";
 }
 
-export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: string, u: MoveUnit, opId?: string): Promise<Reason | null> {
+export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: string, u: MoveUnit, opId?: string, stopped: () => boolean = () => false): Promise<Reason | null> {
   const before = await sourceFresh(src, srcDir, u);
   if (before) return before;
   const dest = await verifyDest(dst, dstDir, u);
   if (dest || opId === undefined) return dest;
+  if (stopped()) return "cancelled";
   const content = await verifyHashes(dst, dstDir, u, opId);
   if (content) return content;
-  return sourceFresh(src, srcDir, u);
+  if (stopped()) return "cancelled";
+  const after = await sourceFresh(src, srcDir, u);
+  return after ?? (stopped() ? "cancelled" : null);
 }
 
 export async function verifyDest(dst: Side, dstDir: string, u: MoveUnit): Promise<Reason | null> {
@@ -135,7 +138,7 @@ async function checkEach(units: readonly MoveUnit[], one: (u: MoveUnit) => Promi
 }
 
 export const verifyAll = (src: Side, srcDir: string, dst: Side, dstDir: string, units: readonly MoveUnit[], opId?: string, stopped: () => boolean = () => false): Promise<Checked> =>
-  checkEach(units, (u) => (stopped() ? Promise.resolve<Reason>("cancelled") : verifyUnit(src, srcDir, dst, dstDir, u, opId)));
+  checkEach(units, (u) => (stopped() ? Promise.resolve<Reason>("cancelled") : verifyUnit(src, srcDir, dst, dstDir, u, opId, stopped)));
 
 export const verifyDestAll = (dst: Side, dstDir: string, units: readonly MoveUnit[]): Promise<Checked> => checkEach(units, (u) => verifyDest(dst, dstDir, u));
 

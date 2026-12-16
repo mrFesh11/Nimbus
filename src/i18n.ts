@@ -328,6 +328,7 @@ export const RU_EN: Record<string, string> = {
   "Проверка копии…": "Verifying copy…",
   "Останавливаю проверку…": "Stopping the check…",
   "Остановить проверку": "Stop checking",
+  "Проверка копии остановлена, исходники оставлены": "Copy check stopped, the originals were kept",
   "проверка копии остановлена": "copy check was stopped",
   "нет контрольной суммы копии": "no checksum for the copy",
   "Дождитесь окончания проверки исходника": "Wait for the source check to finish",

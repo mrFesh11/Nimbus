@@ -36,7 +36,7 @@ pub fn full_path(t: &dyn Tree, base: &str, rel: &str) -> String {
     rel.split('/').filter(|c| !c.is_empty()).fold(base.to_string(), |p, c| t.join(&p, c))
 }
 
-pub fn plan(t: &dyn Tree, local: bool, dir: &str, name: &str, rels: &[String]) -> Result<Vec<Planned>, String> {
+pub fn plan(t: &dyn Tree, local: bool, dir: &str, name: &str, rels: &[String], cancel: &dyn Fn() -> bool) -> Result<Vec<Planned>, String> {
     fsops::valid_dir(local, dir)?;
     fsops::valid_name(local, name)?;
     for r in rels {
@@ -47,19 +47,21 @@ pub fn plan(t: &dyn Tree, local: bool, dir: &str, name: &str, rels: &[String]) -
         }
     }
     let base = t.join(dir, name);
-    Ok(rels
-        .iter()
-        .map(|rel| {
-            let full = full_path(t, &base, rel);
-            let size = match t.lstat(&full) {
-                Ok(m) if m.node == Node::File => Ok(m.size),
-                Ok(_) => Err(ERR_NOT_FILE.to_string()),
-                Err(Fail::Missing(_)) => Err(fsops::ERR_NOT_FOUND.to_string()),
-                Err(f) => Err(f.msg().to_string()),
-            };
-            Planned { rel: rel.clone(), full, size }
-        })
-        .collect())
+    let mut out = Vec::with_capacity(rels.len());
+    for rel in rels {
+        if cancel() {
+            return Err(fsops::ERR_CANCELLED.into());
+        }
+        let full = full_path(t, &base, rel);
+        let size = match t.lstat(&full) {
+            Ok(m) if m.node == Node::File => Ok(m.size),
+            Ok(_) => Err(ERR_NOT_FILE.to_string()),
+            Err(Fail::Missing(_)) => Err(fsops::ERR_NOT_FOUND.to_string()),
+            Err(f) => Err(f.msg().to_string()),
+        };
+        out.push(Planned { rel: rel.clone(), full, size });
+    }
+    Ok(out)
 }
 
 pub fn hash_reader(r: &mut dyn Read, cancel: &dyn Fn() -> bool, on: &mut dyn FnMut(u64)) -> io::Result<Option<String>> {
@@ -221,7 +223,17 @@ pub fn batches(planned: &[Planned], max_files: usize, max_bytes: u64) -> Vec<Vec
 const BATCH_FILES: usize = 64;
 const BATCH_BYTES: u64 = 128 << 20;
 
-fn exec_sha256(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, String)>, String> {
+const EXEC_MIN_RATE: u64 = 10 << 20;
+
+fn exec_sha256(sess: &ssh2::Session, paths: &[&str], bytes: u64) -> Result<Vec<(String, String)>, String> {
+    let budget = crate::ssh::SESSION_TIMEOUT_MS as u64 + bytes / EXEC_MIN_RATE * 1000;
+    sess.set_timeout(budget.min(u32::MAX as u64) as u32);
+    let r = exec_sha256_raw(sess, paths);
+    sess.set_timeout(crate::ssh::SESSION_TIMEOUT_MS);
+    r
+}
+
+fn exec_sha256_raw(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, String)>, String> {
     let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
     ch.exec("env LC_ALL=C xargs -0 sha256sum -b --").map_err(|e| e.to_string())?;
     let mut input = Vec::new();
@@ -247,7 +259,7 @@ pub fn remote_hash(
     emit: &dyn Fn(u64, u64, &str),
 ) -> Result<(Vec<HashItem>, usize), String> {
     let sftp = sess.sftp().map_err(|e| e.to_string())?;
-    let planned = plan(&fsops::RemoteTree(&sftp), false, dir, name, paths)?;
+    let planned = plan(&fsops::RemoteTree(&sftp), false, dir, name, paths, stop)?;
     let all = total(&planned);
     let mut known: HashMap<String, String> = HashMap::new();
     let mut remote_done = 0u64;
@@ -257,20 +269,17 @@ pub fn remote_hash(
                 return Err(fsops::ERR_CANCELLED.into());
             }
             let want: Vec<&str> = batch.iter().map(|&i| planned[i].full.as_str()).collect();
-            let found = match exec_sha256(sess, &want) {
+            let bytes = batch.iter().filter_map(|&i| planned[i].size.as_ref().ok()).sum::<u64>();
+            let found = match exec_sha256(sess, &want, bytes) {
                 Ok(f) => f,
                 Err(_) => break,
             };
-            let before = known.len();
-            for (p, h) in found {
-                if want.contains(&p.as_str()) {
-                    known.insert(p, h);
-                }
-            }
-            if known.len() == before {
+            let got = accept(&want, found);
+            if got.is_empty() {
                 break;
             }
-            remote_done += batch.iter().filter_map(|&i| planned[i].size.as_ref().ok()).sum::<u64>();
+            known.extend(got);
+            remote_done += bytes;
             emit(remote_done, all, &planned[*batch.last().unwrap_or(&0)].rel);
         }
     }
@@ -281,8 +290,16 @@ pub fn remote_hash(
     Ok((items, via_exec))
 }
 
+pub fn accept(want: &[&str], found: Vec<(String, String)>) -> HashMap<String, String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (p, _) in &found {
+        *seen.entry(p.clone()).or_default() += 1;
+    }
+    found.into_iter().filter(|(p, _)| seen[p] == 1 && want.contains(&p.as_str())).collect()
+}
+
 pub fn local_hash(dir: &str, name: &str, paths: &[String], stop: &dyn Fn() -> bool, emit: &dyn Fn(u64, u64, &str)) -> Result<Vec<HashItem>, String> {
-    let planned = plan(&fsops::LocalFs, true, dir, name, paths)?;
+    let planned = plan(&fsops::LocalFs, true, dir, name, paths, stop)?;
     let all = total(&planned);
     let open = |p: &str| -> io::Result<Box<dyn Read>> { std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>) };
     let mut done = 0u64;
@@ -317,7 +334,7 @@ mod tests {
 
     fn run(d: &PathBuf, name: &str, rels: &[&str], cancel: &dyn Fn() -> bool) -> Result<Vec<HashItem>, String> {
         let rels: Vec<String> = rels.iter().map(|r| r.to_string()).collect();
-        let p = plan(&LocalFs, true, &s(d), name, &rels)?;
+        let p = plan(&LocalFs, true, &s(d), name, &rels, &|| false)?;
         let mut done = 0;
         hash_planned(&p, &|_| None, &open_local, cancel, &mut done, &|_, _| {})
     }
@@ -385,7 +402,7 @@ mod tests {
         std::fs::write(d.join("t/a"), vec![0u8; 9 * 1024 * 1024]).unwrap();
         std::fs::write(d.join("t/b"), b"12345").unwrap();
         let rels = vec!["a".to_string(), "b".to_string()];
-        let p = plan(&LocalFs, true, &s(&d), "t", &rels).unwrap();
+        let p = plan(&LocalFs, true, &s(&d), "t", &rels, &|| false).unwrap();
         let last = Cell::new(0u64);
         let calls = Cell::new(0);
         let mut done = 0;
@@ -403,7 +420,7 @@ mod tests {
     fn known_hashes_skip_reading() {
         let d = tmpdir("known");
         std::fs::write(d.join("f"), b"abc").unwrap();
-        let p = plan(&LocalFs, true, &s(&d), "f", &["".to_string()]).unwrap();
+        let p = plan(&LocalFs, true, &s(&d), "f", &["".to_string()], &|| false).unwrap();
         let mut done = 0;
         let r = hash_planned(&p, &|_| Some("feed".into()), &|_| Err(io::Error::other("no")), &|| false, &mut done, &|_, _| {}).unwrap();
         assert_eq!(r[0].sha256.as_deref(), Some("feed"));
@@ -438,6 +455,28 @@ mod tests {
         assert_eq!(std::fs::read(&t).unwrap(), b"second!");
         let plain = write_local(&d.join("g"), &mut &b"x"[..], Opts { hash: false, ..hashed }).unwrap();
         assert_eq!(plain.sha256, None);
+    }
+
+    #[test]
+    fn a_path_reported_twice_or_unasked_is_not_trusted() {
+        let h = "a".repeat(64);
+        let g = "b".repeat(64);
+        let got = accept(&["/d/x", "/d/y"], vec![("/d/x".into(), h.clone()), ("/d/y".into(), h.clone()), ("/d/y".into(), g.clone()), ("/d/z".into(), g)]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get("/d/x"), Some(&h));
+    }
+
+    #[test]
+    fn plan_can_be_cancelled() {
+        let d = tmpdir("plancancel");
+        std::fs::create_dir_all(d.join("t")).unwrap();
+        let rels: Vec<String> = (0..10).map(|i| format!("f{i}")).collect();
+        let n = Cell::new(0);
+        let r = plan(&LocalFs, true, &s(&d), "t", &rels, &|| {
+            n.set(n.get() + 1);
+            n.get() > 3
+        });
+        assert_eq!(r.err().as_deref(), Some(fsops::ERR_CANCELLED));
     }
 
     #[test]

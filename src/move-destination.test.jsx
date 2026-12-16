@@ -597,7 +597,23 @@ it("the copy check shows progress and can be stopped, keeping the source", async
   await step(() => btn("Остановить проверку").props.onClick());
   expect(ipc.opCancel).toHaveBeenCalledTimes(1);
   expect(removals(ipc.sftpRemove, "x.conf")).toHaveLength(0);
-  expect(toastText()).toContain("проверка копии остановлена");
+  expect(toastText()).toContain("Проверка копии остановлена, исходники оставлены");
+});
+it("stop pressed before hashing starts still keeps the source", async () => {
+  await mount();
+  await click(1, "srv");
+  await cutKey(1);
+  await pasteKey(0);
+  const real = ipc.localTreeManifest;
+  let go;
+  ipc.localTreeManifest = vi.fn((...a) => new Promise((res) => (go = () => res(real(...a)))));
+  await tick(true);
+  await step(() => void btn("Удалить безвозвратно").props.onClick());
+  await step(() => btn("Остановить проверку").props.onClick());
+  await step(() => go());
+  expect(removals(ipc.sftpRemove, "srv")).toHaveLength(0);
+  expect(ipc.localHashFiles).not.toHaveBeenCalled();
+  expect(toastText()).toContain("Проверка копии остановлена, исходники оставлены");
 });
 const digest = (b) => createHash("sha256").update(b).digest("hex");
 it.each(["unchanged", "before-snapshot", "after-snapshot", "same-metadata"])(

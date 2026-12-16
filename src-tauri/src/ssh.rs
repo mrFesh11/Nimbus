@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const SESSION_TIMEOUT_MS: u32 = 20000;
+pub const SESSION_TIMEOUT_MS: u32 = 20000;
 const EVICT_TIMEOUT_MS: u32 = 5000;
 
 pub static KNOWN_HOSTS: OnceLock<PathBuf> = OnceLock::new();
