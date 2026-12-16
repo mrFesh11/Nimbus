@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { DirResult, ExecOut, FsInfo, FileEntry, ManifestEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, TextRead, WriteInfo, WriteMode } from "./types";
+import type { DirResult, ExecOut, FsInfo, FileEntry, HashItem, ManifestEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, TextRead, WriteInfo, WriteMode } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -38,10 +38,14 @@ export const ipc = {
   vaultStore: (id: string, value: string) => invoke<void>("vault_store", { id, value }),
   vaultForget: (id: string) => invoke<void>("vault_forget", { id }),
   vaultLock: () => invoke<void>("vault_lock"),
-  sftpUploadDir: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false, opId?: string) =>
-    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote, mode, allowDirect, ...(opId ? { opId } : {}) }),
-  sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false, opId?: string) =>
-    invoke<DirResult>("sftp_download_dir", { cfg, remote, local, mode, allowDirect, ...(opId ? { opId } : {}) }),
+  sftpUploadDir: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false, opId?: string, hash = false) =>
+    invoke<DirResult>("sftp_upload_dir", { cfg, local, remote, mode, allowDirect, ...(opId ? { opId } : {}), ...(hash ? { hash } : {}) }),
+  sftpDownloadDir: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false, opId?: string, hash = false) =>
+    invoke<DirResult>("sftp_download_dir", { cfg, remote, local, mode, allowDirect, ...(opId ? { opId } : {}), ...(hash ? { hash } : {}) }),
+  sftpHashFiles: (cfg: ServerCfg, dir: string, name: string, paths: string[], opId: string) =>
+    invoke<HashItem[]>("sftp_hash_files", { cfg, dir, name, paths, opId }),
+  localHashFiles: (dir: string, name: string, paths: string[], opId: string) =>
+    invoke<HashItem[]>("local_hash_files", { dir, name, paths, opId }),
   clearSecret: (key: string) => invoke<void>("clear_secret", { key }),
   provideSecret: (key: string, value: string) => invoke<void>("provide_secret", { key, value }),
   trustHostKey: (label: string, fingerprint: string) =>
@@ -54,10 +58,10 @@ export const ipc = {
   sftpReadText: (cfg: ServerCfg, path: string) => invoke<TextRead>("sftp_read_text", { cfg, path }),
   sftpWriteText: (cfg: ServerCfg, path: string, content: string, allowDirect = false) =>
     invoke<WriteInfo>("sftp_write_text", { cfg, path, content, allowDirect }),
-  sftpDownload: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false) =>
-    invoke<WriteInfo>("sftp_download", { cfg, remote, local, mode, allowDirect }),
-  sftpUpload: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false) =>
-    invoke<WriteInfo>("sftp_upload", { cfg, local, remote, mode, allowDirect }),
+  sftpDownload: (cfg: ServerCfg, remote: string, local: string, mode: WriteMode = "create", allowDirect = false, hash = false) =>
+    invoke<WriteInfo>("sftp_download", { cfg, remote, local, mode, allowDirect, ...(hash ? { hash } : {}) }),
+  sftpUpload: (cfg: ServerCfg, local: string, remote: string, mode: WriteMode = "create", allowDirect = false, hash = false) =>
+    invoke<WriteInfo>("sftp_upload", { cfg, local, remote, mode, allowDirect, ...(hash ? { hash } : {}) }),
   sftpRename: (cfg: ServerCfg, from: string, to: string) =>
     invoke<void>("sftp_rename", { cfg, from, to }),
   sftpChmod: (cfg: ServerCfg, path: string, mode: number) =>

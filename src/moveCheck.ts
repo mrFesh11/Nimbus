@@ -1,9 +1,9 @@
 import type { Side } from "./fileSide";
-import type { FsInfo, ManifestEntry, RemoveTarget } from "./types";
+import type { FileHash, FsInfo, ManifestEntry, RemoveTarget } from "./types";
 
 export const MANIFEST_LIMIT = 20_000;
 
-export type Reason = "changed" | "missing" | "mismatch" | "unreadable" | "too_big" | "link";
+export type Reason = "changed" | "missing" | "mismatch" | "unreadable" | "too_big" | "link" | "cancelled" | "unverified";
 
 export interface Snap {
   ftype: FsInfo["ftype"];
@@ -69,13 +69,43 @@ export interface MoveUnit {
   dstName: string;
   destination: Snap;
   snap: Snap;
+  hashes?: FileHash[];
 }
 
-export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: string, u: MoveUnit): Promise<Reason | null> {
+export async function verifyHashes(dst: Side, dstDir: string, u: MoveUnit, opId: string): Promise<Reason | null> {
+  if (!u.hashes) return "unverified";
+  if (u.hashes.length === 0) return null;
+  let got;
+  try {
+    got = await dst.hashFiles(dstDir, u.dstName, u.hashes.map((h) => h.path), opId);
+  } catch (e) {
+    return /CANCELLED/.test(String(e)) ? "cancelled" : "unreadable";
+  }
+  if (got.length !== u.hashes.length) return "unreadable";
+  for (let i = 0; i < got.length; i++) {
+    const g = got[i];
+    const want = u.hashes[i];
+    if (g.path !== want.path) return "unreadable";
+    if (g.error) return g.error === "NOT_FOUND" ? "missing" : "unreadable";
+    if (g.sha256 !== want.sha256) return "mismatch";
+  }
+  return null;
+}
+
+async function sourceFresh(src: Side, srcDir: string, u: MoveUnit): Promise<Reason | null> {
   const now = await takeSnap(src, srcDir, u.name);
   if (!now.ok) return now.reason === "missing" ? "changed" : now.reason;
-  if (!sameSnap(u.snap, now.snap)) return "changed";
-  return verifyDest(dst, dstDir, u);
+  return sameSnap(u.snap, now.snap) ? null : "changed";
+}
+
+export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: string, u: MoveUnit, opId?: string): Promise<Reason | null> {
+  const before = await sourceFresh(src, srcDir, u);
+  if (before) return before;
+  const dest = await verifyDest(dst, dstDir, u);
+  if (dest || opId === undefined) return dest;
+  const content = await verifyHashes(dst, dstDir, u, opId);
+  if (content) return content;
+  return sourceFresh(src, srcDir, u);
 }
 
 export async function verifyDest(dst: Side, dstDir: string, u: MoveUnit): Promise<Reason | null> {
@@ -104,8 +134,8 @@ async function checkEach(units: readonly MoveUnit[], one: (u: MoveUnit) => Promi
   return { ok, kept };
 }
 
-export const verifyAll = (src: Side, srcDir: string, dst: Side, dstDir: string, units: readonly MoveUnit[]): Promise<Checked> =>
-  checkEach(units, (u) => verifyUnit(src, srcDir, dst, dstDir, u));
+export const verifyAll = (src: Side, srcDir: string, dst: Side, dstDir: string, units: readonly MoveUnit[], opId?: string, stopped: () => boolean = () => false): Promise<Checked> =>
+  checkEach(units, (u) => (stopped() ? Promise.resolve<Reason>("cancelled") : verifyUnit(src, srcDir, dst, dstDir, u, opId)));
 
 export const verifyDestAll = (dst: Side, dstDir: string, units: readonly MoveUnit[]): Promise<Checked> => checkEach(units, (u) => verifyDest(dst, dstDir, u));
 
@@ -125,4 +155,6 @@ export const REASON_TEXT: Record<Reason, string> = {
   unreadable: "не удалось проверить",
   too_big: "в папке слишком много объектов для проверки",
   link: "ссылки и особые файлы не удаляются при переносе",
+  cancelled: "проверка копии остановлена",
+  unverified: "нет контрольной суммы копии",
 };

@@ -2,7 +2,9 @@ use crate::atomic::hex;
 use crate::fsops::{self, Fail, Node, Tree};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{self, Read};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::path::Path;
 
 const CHUNK: usize = 256 * 1024;
 pub const ERR_NOT_FILE: &str = "NOT_FILE";
@@ -214,6 +216,77 @@ pub fn batches(planned: &[Planned], max_files: usize, max_bytes: u64) -> Vec<Vec
         out.push(cur);
     }
     out
+}
+
+const BATCH_FILES: usize = 64;
+const BATCH_BYTES: u64 = 128 << 20;
+
+fn exec_sha256(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, String)>, String> {
+    let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
+    ch.exec("env LC_ALL=C xargs -0 sha256sum -b --").map_err(|e| e.to_string())?;
+    let mut input = Vec::new();
+    for p in paths {
+        input.extend_from_slice(p.as_bytes());
+        input.push(0);
+    }
+    ch.write_all(&input).map_err(|e| e.to_string())?;
+    ch.send_eof().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    ch.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    let _ = ch.wait_close();
+    Ok(parse_sha256sum(&String::from_utf8_lossy(&out)))
+}
+
+pub fn remote_hash(
+    sess: &ssh2::Session,
+    dir: &str,
+    name: &str,
+    paths: &[String],
+    use_exec: bool,
+    stop: &dyn Fn() -> bool,
+    emit: &dyn Fn(u64, u64, &str),
+) -> Result<(Vec<HashItem>, usize), String> {
+    let sftp = sess.sftp().map_err(|e| e.to_string())?;
+    let planned = plan(&fsops::RemoteTree(&sftp), false, dir, name, paths)?;
+    let all = total(&planned);
+    let mut known: HashMap<String, String> = HashMap::new();
+    let mut remote_done = 0u64;
+    if use_exec {
+        for batch in batches(&planned, BATCH_FILES, BATCH_BYTES) {
+            if stop() {
+                return Err(fsops::ERR_CANCELLED.into());
+            }
+            let want: Vec<&str> = batch.iter().map(|&i| planned[i].full.as_str()).collect();
+            let found = match exec_sha256(sess, &want) {
+                Ok(f) => f,
+                Err(_) => break,
+            };
+            let before = known.len();
+            for (p, h) in found {
+                if want.contains(&p.as_str()) {
+                    known.insert(p, h);
+                }
+            }
+            if known.len() == before {
+                break;
+            }
+            remote_done += batch.iter().filter_map(|&i| planned[i].size.as_ref().ok()).sum::<u64>();
+            emit(remote_done, all, &planned[*batch.last().unwrap_or(&0)].rel);
+        }
+    }
+    let via_exec = known.len();
+    let open = |p: &str| -> io::Result<Box<dyn Read + '_>> { sftp.open(Path::new(p)).map(|f| Box::new(f) as Box<dyn Read>).map_err(io::Error::other) };
+    let mut done = 0u64;
+    let items = hash_planned(&planned, &|f| known.get(f).cloned(), &open, stop, &mut done, &|d, n| emit(d, all, n))?;
+    Ok((items, via_exec))
+}
+
+pub fn local_hash(dir: &str, name: &str, paths: &[String], stop: &dyn Fn() -> bool, emit: &dyn Fn(u64, u64, &str)) -> Result<Vec<HashItem>, String> {
+    let planned = plan(&fsops::LocalFs, true, dir, name, paths)?;
+    let all = total(&planned);
+    let open = |p: &str| -> io::Result<Box<dyn Read>> { std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>) };
+    let mut done = 0u64;
+    hash_planned(&planned, &|_| None, &open, stop, &mut done, &|d, n| emit(d, all, n))
 }
 
 #[cfg(test)]

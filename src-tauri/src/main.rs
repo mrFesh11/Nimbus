@@ -866,35 +866,15 @@ async fn local_tree_manifest(dir: String, name: String, op_id: Option<String>) -
     blocking(move || fsops::tree_manifest_with(&fsops::LocalFs, true, &dir, &name, &|| stopped(&op))).await
 }
 
-const HASH_BATCH_FILES: usize = 64;
-const HASH_BATCH_BYTES: u64 = 128 << 20;
-
-fn hash_progress<'a>(app: &'a AppHandle, op_id: &'a str, total: u64) -> impl Fn(u64, &str) + 'a {
+fn hash_progress<'a>(app: &'a AppHandle, op_id: &'a str) -> impl Fn(u64, u64, &str) + 'a {
     let shown = std::cell::Cell::new(0u64);
-    move |done, name| {
+    move |done, total, name| {
         if done < shown.get() {
             return;
         }
         shown.set(done);
         let _ = app.emit("fs-progress", serde_json::json!({"opId": op_id, "op": "hash", "done": done, "total": total, "name": name}));
     }
-}
-
-fn remote_sha256(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, String)>, String> {
-    use std::io::Write;
-    let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
-    ch.exec("env LC_ALL=C xargs -0 sha256sum -b --").map_err(|e| e.to_string())?;
-    let mut input = Vec::new();
-    for p in paths {
-        input.extend_from_slice(p.as_bytes());
-        input.push(0);
-    }
-    ch.write_all(&input).map_err(|e| e.to_string())?;
-    ch.send_eof().map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    ch.read_to_end(&mut out).map_err(|e| e.to_string())?;
-    let _ = ch.wait_close();
-    Ok(hashing::parse_sha256sum(&String::from_utf8_lossy(&out)))
 }
 
 #[tauri::command]
@@ -912,39 +892,8 @@ async fn sftp_hash_files(
     blocking(move || {
         let _guard = guard;
         let stop = || flag.load(std::sync::atomic::Ordering::SeqCst);
-        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
-            let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            let planned = hashing::plan(&fsops::RemoteTree(&sftp), false, &dir, &name, &paths)?;
-            let emit = hash_progress(&app, &op_id, hashing::total(&planned));
-            let mut known: HashMap<String, String> = HashMap::new();
-            let mut remote_done = 0u64;
-            for batch in hashing::batches(&planned, HASH_BATCH_FILES, HASH_BATCH_BYTES) {
-                if stop() {
-                    return Err(fsops::ERR_CANCELLED.into());
-                }
-                let want: Vec<&str> = batch.iter().map(|&i| planned[i].full.as_str()).collect();
-                let found = match remote_sha256(sess, &want) {
-                    Ok(f) => f,
-                    Err(_) => break,
-                };
-                let before = known.len();
-                for (p, h) in found {
-                    if want.contains(&p.as_str()) {
-                        known.insert(p, h);
-                    }
-                }
-                if known.len() == before {
-                    break;
-                }
-                remote_done += batch.iter().filter_map(|&i| planned[i].size.as_ref().ok()).sum::<u64>();
-                emit(remote_done, &planned[*batch.last().unwrap_or(&0)].rel);
-            }
-            let open = |p: &str| -> std::io::Result<Box<dyn Read + '_>> {
-                sftp.open(Path::new(p)).map(|f| Box::new(f) as Box<dyn Read>).map_err(std::io::Error::other)
-            };
-            let mut done = 0u64;
-            hashing::hash_planned(&planned, &|f| known.get(f).cloned(), &open, &stop, &mut done, &emit)
-        })
+        let emit = hash_progress(&app, &op_id);
+        ssh::with_session(&controls, &cfg, Retry::Safe, |sess| hashing::remote_hash(sess, &dir, &name, &paths, true, &stop, &emit).map(|r| r.0))
     })
     .await
 }
@@ -955,11 +904,8 @@ async fn local_hash_files(app: AppHandle, dir: String, name: String, paths: Vec<
     blocking(move || {
         let _guard = guard;
         let stop = || flag.load(std::sync::atomic::Ordering::SeqCst);
-        let planned = hashing::plan(&fsops::LocalFs, true, &dir, &name, &paths)?;
-        let emit = hash_progress(&app, &op_id, hashing::total(&planned));
-        let open = |p: &str| -> std::io::Result<Box<dyn Read>> { std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read>) };
-        let mut done = 0u64;
-        hashing::hash_planned(&planned, &|_| None, &open, &stop, &mut done, &emit)
+        let emit = hash_progress(&app, &op_id);
+        hashing::local_hash(&dir, &name, &paths, &stop, &emit)
     })
     .await
 }

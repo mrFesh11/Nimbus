@@ -6,7 +6,7 @@ import { dirSummary, errText, writeSuffix, writeWarning } from "../execNote";
 import { localPaths, remotePaths } from "../paths";
 import { dirClean, fileClean } from "../transferFlow";
 import type { BusyPaths } from "../busyPaths";
-import type { DirResult, FileEntry, FsProgress, ServerCfg, WriteInfo } from "../types";
+import type { DirResult, FileEntry, FileHash, FsProgress, ServerCfg, WriteInfo } from "../types";
 import type { ToastFn } from "./Toasts";
 import { writeLoop, type Plan } from "./transfer";
 
@@ -24,6 +24,7 @@ export interface TransferBatch {
   to: PaneId;
   dstDir: string;
   units: TransferUnit[];
+  hash?: boolean;
   onPlaced?: (p: Placed) => Promise<void>;
 }
 
@@ -31,6 +32,17 @@ export interface Placed {
   name: string;
   dstName: string;
   isDir: boolean;
+  hashes?: FileHash[];
+}
+
+function hashesOf(isDir: boolean, v: WriteInfo | DirResult): FileHash[] | undefined {
+  if (!isDir) {
+    const sha = (v as WriteInfo).sha256;
+    return sha ? [{ path: "", sha256: sha }] : undefined;
+  }
+  const r = v as DirResult;
+  const hs = r.hashes ?? [];
+  return hs.length === r.count ? hs : undefined;
 }
 
 export interface TransferOutcome {
@@ -138,8 +150,9 @@ export function useTransfer(opts: TransferOpts) {
           run: (plan, allow) => {
             const mode = plan.replace ? "replace" : "create";
             const dst = dstOps.join(b.dstDir, plan.name);
-            if (toRemote) return u.isDir ? ipc.sftpUploadDir(b.server, u.srcPath, dst, mode, allow, opId!) : ipc.sftpUpload(b.server, u.srcPath, dst, mode, allow);
-            return u.isDir ? ipc.sftpDownloadDir(b.server, u.srcPath, dst, mode, allow, opId!) : ipc.sftpDownload(b.server, u.srcPath, dst, mode, allow);
+            const h: [] | [true] = b.hash ? [true] : [];
+            if (toRemote) return u.isDir ? ipc.sftpUploadDir(b.server, u.srcPath, dst, mode, allow, opId!, ...h) : ipc.sftpUpload(b.server, u.srcPath, dst, mode, allow, ...h);
+            return u.isDir ? ipc.sftpDownloadDir(b.server, u.srcPath, dst, mode, allow, opId!, ...h) : ipc.sftpDownload(b.server, u.srcPath, dst, mode, allow, ...h);
           },
         });
         if (!done) {
@@ -148,7 +161,7 @@ export function useTransfer(opts: TransferOpts) {
           break;
         }
         ok++;
-        const result = { name: u.name, dstName: done.plan.name, isDir: u.isDir };
+        const result: Placed = { name: u.name, dstName: done.plan.name, isDir: u.isDir, ...(b.hash ? { hashes: hashesOf(u.isDir, done.value) } : {}) };
         placed.push(result);
         if (b.onPlaced) await b.onPlaced(result);
         const where = toRemote ? "" : ` → ${b.dstDir}`;

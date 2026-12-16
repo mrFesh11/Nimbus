@@ -152,6 +152,44 @@ const dirRes = (n = 1, extra = {}) => ({
   ...extra,
 });
 let clear;
+const manifest = (s, k) => man[s][k];
+const sha = (e) => `sha:${e.size}:${e.mtime}`;
+const copies = {};
+const dirOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
+const fileSha = (s, p) => {
+  const e = fsys[s][dirOf(p)]?.find((x) => x.name === p.split("/").pop());
+  return e ? sha(e) : "";
+};
+const manHash = (f) => `sha:${f.path}:${f.size}:${f.mtime}`;
+const fileInfo = (s, a) => (a.at(-1) === true ? { sha256: fileSha(s, a[2]) } : {});
+const dirInfo = (s, a, n) => {
+  if (a.at(-1) !== true) return {};
+  const m = manifest(s, a[2]);
+  const hashes = m
+    ? m.map((f) => ({ path: f.path, sha256: manHash(f) }))
+    : Array.from({ length: n }, (_, i) => ({ path: `f${i}`, sha256: `sha:f${i}` }));
+  copies[s + a[2]] = hashes;
+  return { hashes };
+};
+const hashing = (s) => async (...a) => {
+  const [dir, name, paths] = a.slice(s === "L" ? 0 : 1);
+  const key = (dir === "/" ? "" : dir) + "/" + name;
+  const parent = fsys[s][dir] ?? [];
+  return paths.map((path) => {
+    if (path === "") {
+      const e = parent.find((x) => x.name === name && x.ftype !== "dir");
+      return e ? { path, sha256: sha(e) } : { path, error: "NOT_FOUND" };
+    }
+    if (!parent.some((x) => x.name === name && x.ftype === "dir")) return { path, error: "NOT_FOUND" };
+    const m = manifest(s, key);
+    if (m) {
+      const f = m.find((e) => e.path === path);
+      return f ? { path, sha256: manHash(f) } : { path, error: "NOT_FOUND" };
+    }
+    const h = copies[s + key]?.find((e) => e.path === path);
+    return h ? { path, sha256: h.sha256 } : { path, error: "NOT_FOUND" };
+  });
+};
 
 beforeEach(async () => {
   ({ clearClip: clear } = await import("./fileClipboard"));
@@ -226,28 +264,16 @@ beforeEach(async () => {
     homeDir: async () => "/home",
     localList: ls("L"),
     sftpList: async (_s, d) => ls("R")(d),
-    sftpUpload: vi.fn(
-      async (_s, src, dst) => (
-        await add(
-          "R",
-          dst.slice(0, dst.lastIndexOf("/")) || "/",
-          dst.split("/").pop(),
-        ),
-        wr
-      ),
-    ),
-    sftpDownload: vi.fn(
-      async (_s, src, dst) => (
-        await add(
-          "L",
-          dst.slice(0, dst.lastIndexOf("/")),
-          dst.split("/").pop(),
-        ),
-        wr
-      ),
-    ),
-    sftpUploadDir: vi.fn(async () => dirRes(3)),
-    sftpDownloadDir: vi.fn(async () => dirRes(3)),
+    sftpUpload: vi.fn(async (...a) => {
+      await add("R", dirOf(a[2]), a[2].split("/").pop());
+      return { ...wr, ...fileInfo("R", a) };
+    }),
+    sftpDownload: vi.fn(async (...a) => {
+      await add("L", dirOf(a[2]), a[2].split("/").pop());
+      return { ...wr, ...fileInfo("L", a) };
+    }),
+    sftpUploadDir: vi.fn(async (...a) => ({ ...dirRes(3), ...dirInfo("R", a, 3) })),
+    sftpDownloadDir: vi.fn(async (...a) => ({ ...dirRes(3), ...dirInfo("L", a, 3) })),
     localCopy: vi.fn(
       async (fd, fn, td, tn) => (await add("L", td, tn), dirRes()),
     ),
@@ -291,6 +317,8 @@ beforeEach(async () => {
       ),
     ),
     opCancel: vi.fn(async () => true),
+    localHashFiles: vi.fn(hashing("L")),
+    sftpHashFiles: vi.fn(hashing("R")),
   });
 });
 
@@ -320,17 +348,19 @@ beforeEach(() => {
   ipc.sftpInspect = vi.fn(async (...a) => (dropped ? Promise.reject("UNKNOWN\tconnection lost") : real(...a)));
   ipc.localTreeManifest = vi.fn(async (d, n) => man.L[mkey(d, n)] ?? Promise.reject("NOT_FOUND"));
   ipc.sftpTreeManifest = vi.fn(async (_s, d, n) => man.R[mkey(d, n)] ?? Promise.reject("NOT_FOUND"));
-  ipc.sftpDownloadDir = vi.fn(async (_s, src, dst) => {
+  ipc.sftpDownloadDir = vi.fn(async (...a) => {
+    const [, src, dst] = a;
     const d = dst.slice(0, dst.lastIndexOf("/")) || "/";
     fsys.L[d].push(entry(dst.split("/").pop(), "dir"));
     man.L[dst] = man.R[src].map((e) => ({ ...e }));
-    return dirRes(1, { total: 1 });
+    return { ...dirRes(1, { total: 1 }), ...dirInfo("L", a, 1) };
   });
-  ipc.sftpUploadDir = vi.fn(async (_s, src, dst) => {
+  ipc.sftpUploadDir = vi.fn(async (...a) => {
+    const [, src, dst] = a;
     const d = dst.slice(0, dst.lastIndexOf("/")) || "/";
     fsys.R[d].push(entry(dst.split("/").pop(), "dir"));
     man.R[dst] = man.L[src].map((e) => ({ ...e }));
-    return dirRes(1, { total: 1 });
+    return { ...dirRes(1, { total: 1 }), ...dirInfo("R", a, 1) };
   });
 });
 
@@ -454,10 +484,10 @@ it("connection lost while the dialog is open: nothing is removed", async () => {
 });
 
 it("connection lost right after the copy: the source is kept and the reason is shown", async () => {
-  ipc.sftpDownload = vi.fn(async (_s, src, dst) => {
-    fsys.L["/home"].push(entry(dst.split("/").pop()));
+  ipc.sftpDownload = vi.fn(async (...a) => {
+    fsys.L["/home"].push(entry(a[2].split("/").pop()));
     dropped = true;
-    return wr;
+    return { ...wr, ...fileInfo("L", a) };
   });
   await mount();
   await click(1, "x.conf");

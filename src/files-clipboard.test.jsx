@@ -79,6 +79,44 @@ const lastToast = () => toasts.at(-1);
 const wr = { direct: false, warning: null };
 const dirRes = (n = 1, extra = {}) => ({ count: n, direct: 0, warnings: [], skipped: [], ...extra });
 let clear;
+const manifest = () => undefined;
+const sha = (e) => `sha:${e.size}:${e.mtime}`;
+const copies = {};
+const dirOf = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
+const fileSha = (s, p) => {
+  const e = fsys[s][dirOf(p)]?.find((x) => x.name === p.split("/").pop());
+  return e ? sha(e) : "";
+};
+const manHash = (f) => `sha:${f.path}:${f.size}:${f.mtime}`;
+const fileInfo = (s, a) => (a.at(-1) === true ? { sha256: fileSha(s, a[2]) } : {});
+const dirInfo = (s, a, n) => {
+  if (a.at(-1) !== true) return {};
+  const m = manifest(s, a[2]);
+  const hashes = m
+    ? m.map((f) => ({ path: f.path, sha256: manHash(f) }))
+    : Array.from({ length: n }, (_, i) => ({ path: `f${i}`, sha256: `sha:f${i}` }));
+  copies[s + a[2]] = hashes;
+  return { hashes };
+};
+const hashing = (s) => async (...a) => {
+  const [dir, name, paths] = a.slice(s === "L" ? 0 : 1);
+  const key = (dir === "/" ? "" : dir) + "/" + name;
+  const parent = fsys[s][dir] ?? [];
+  return paths.map((path) => {
+    if (path === "") {
+      const e = parent.find((x) => x.name === name && x.ftype !== "dir");
+      return e ? { path, sha256: sha(e) } : { path, error: "NOT_FOUND" };
+    }
+    if (!parent.some((x) => x.name === name && x.ftype === "dir")) return { path, error: "NOT_FOUND" };
+    const m = manifest(s, key);
+    if (m) {
+      const f = m.find((e) => e.path === path);
+      return f ? { path, sha256: manHash(f) } : { path, error: "NOT_FOUND" };
+    }
+    const h = copies[s + key]?.find((e) => e.path === path);
+    return h ? { path, sha256: h.sha256 } : { path, error: "NOT_FOUND" };
+  });
+};
 
 beforeEach(async () => {
   ({ clearClip: clear } = await import("./fileClipboard"));
@@ -105,10 +143,16 @@ beforeEach(async () => {
     homeDir: async () => "/home",
     localList: ls("L"),
     sftpList: async (_s, d) => ls("R")(d),
-    sftpUpload: vi.fn(async (_s, src, dst) => (await add("R", dst.slice(0, dst.lastIndexOf("/")) || "/", dst.split("/").pop()), wr)),
-    sftpDownload: vi.fn(async (_s, src, dst) => (await add("L", dst.slice(0, dst.lastIndexOf("/")), dst.split("/").pop()), wr)),
-    sftpUploadDir: vi.fn(async () => dirRes(3)),
-    sftpDownloadDir: vi.fn(async () => dirRes(3)),
+    sftpUpload: vi.fn(async (...a) => {
+      await add("R", dirOf(a[2]), a[2].split("/").pop());
+      return { ...wr, ...fileInfo("R", a) };
+    }),
+    sftpDownload: vi.fn(async (...a) => {
+      await add("L", dirOf(a[2]), a[2].split("/").pop());
+      return { ...wr, ...fileInfo("L", a) };
+    }),
+    sftpUploadDir: vi.fn(async (...a) => ({ ...dirRes(3), ...dirInfo("R", a, 3) })),
+    sftpDownloadDir: vi.fn(async (...a) => ({ ...dirRes(3), ...dirInfo("L", a, 3) })),
     localCopy: vi.fn(async (fd, fn, td, tn) => (await add("L", td, tn), dirRes())),
     sftpCopy: vi.fn(async (_s, fd, fn, td, tn) => (await add("R", td, tn), dirRes())),
     localMove: vi.fn(async (fd, fn, td, tn) => {
@@ -129,6 +173,8 @@ beforeEach(async () => {
     sftpCreateFile: vi.fn(async (_s, d, n) => (await add("R", d, n), wr)),
     sftpRemove: vi.fn(async (_s, d, items) => ((fsys.R[d] = fsys.R[d].filter((e) => !items.some((i) => i.name === e.name))), report(d, items))),
     opCancel: vi.fn(async () => true),
+    localHashFiles: vi.fn(hashing("L")),
+    sftpHashFiles: vi.fn(hashing("R")),
   });
 });
 
@@ -381,11 +427,12 @@ it("a folder copy whose count differs from the progress total keeps the sources"
   expect(dlgText()).toBe("");
 });
 
-const withProgress = (total) => async (_s, _src, dst) => {
+const withProgress = (total) => async (...a) => {
+  const dst = a[2];
   place(dst);
   const id = ipc.sftpUploadDir.mock.calls[0][5];
   hooks.events["fs-progress"]({ payload: { opId: id, op: "transfer", done: total, total, name: "x" } });
-  return dirRes(total);
+  return { ...dirRes(total), ...dirInfo("R", a, total) };
 };
 
 it("a clean folder copy offers the deletion", async () => {
@@ -534,7 +581,7 @@ it("a deletion dialog that is already open turns the sources step into a notice 
 
 it("two cut folder transfers at once judge each folder by its own total", async () => {
   const done = {};
-  ipc.sftpUploadDir = vi.fn((_s, _src, dst) => new Promise((r) => (done[dst] = (v) => (place(dst), r(v)))));
+  ipc.sftpUploadDir = vi.fn((...a) => new Promise((r) => (done[a[2]] = (v) => (place(a[2]), r({ ...v, ...dirInfo("R", a, v.count) })))));
   await mount();
   await click(0, "proj");
   await cutKey(0);

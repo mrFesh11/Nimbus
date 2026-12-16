@@ -259,6 +259,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     }
     const outcome = await xfer.run({
       server: srv, from, to, dstDir, units,
+      hash: cut && !keepAll && !loopback,
       onPlaced: cut && !keepAll && !loopback ? async (p) => {
         if (!snaps.has(p.name) || !aliveRef.current) return;
         const copy = await takeSnap(sides[to], dstDir, p.dstName);
@@ -285,7 +286,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     for (const p of outcome.placed) {
       const snap = snaps.get(p.name);
       const destination = copies.get(p.name);
-      if (snap && destination) moves.push({ name: p.name, dstName: p.dstName, snap, destination });
+      if (snap && destination && p.hashes) moves.push({ name: p.name, dstName: p.dstName, snap, destination, hashes: p.hashes });
+      else if (snap && destination) kept.push({ name: p.name, reason: "unverified" });
       else kept.push(unsnapped.find((x) => x.name === p.name) ?? { name: p.name, reason: "unreadable" });
     }
     const checked = await verifyDestAll(sides[to], dstDir, moves);
@@ -303,8 +305,8 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
       copied,
       kept,
       states: guards(checked.ok),
-      recheck: async (ns) => {
-        const r = await verifyAll(sides[from], srcDir, sides[to], dstDir, checked.ok.filter((u) => ns.includes(u.name)));
+      recheck: async (ns, opId, stopped) => {
+        const r = await verifyAll(sides[from], srcDir, sides[to], dstDir, checked.ok.filter((u) => ns.includes(u.name)), opId, stopped);
         return { ok: r.ok.map((u) => u.name), kept: r.kept };
       },
     };

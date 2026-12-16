@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ipc } from "../ipc";
 import { useT } from "../i18n";
 import { errText } from "../execNote";
+import { fmtBytes } from "../metrics";
 import { REASON_TEXT, type Reason } from "../moveCheck";
 import { checkInspect, itemLine, nearestRemaining, outcome, stillListed, toTargets, withRecursive } from "../deleteFlow";
 import type { Side } from "../fileSide";
@@ -13,7 +14,7 @@ import type { ToastFn } from "./Toasts";
 export interface MoveCheck {
   copied: number;
   states: Map<string, Pick<RemoveTarget, "expect" | "manifest">>;
-  recheck: (names: string[]) => Promise<{ ok: string[]; kept: { name: string; reason: Reason }[] }>;
+  recheck: (names: string[], opId: string, stopped: () => boolean) => Promise<{ ok: string[]; kept: { name: string; reason: Reason }[] }>;
   kept: { name: string; reason: Reason }[];
 }
 
@@ -76,10 +77,21 @@ export function useDeleteFlow(opts: DeleteOpts) {
   const requesting = useRef(false);
   const confirming = useRef(false);
   const [checking, setChecking] = useState(false);
+  const checkOp = useRef<{ id: string; stop: boolean } | null>(null);
+  const [checkProg, setCheckProg] = useState<{ done: number; total: number; name: string } | null>(null);
+  const [checkStopping, setCheckStopping] = useState(false);
+  const stopCheck = () => {
+    const c = checkOp.current;
+    if (!c || c.stop) return;
+    c.stop = true;
+    setCheckStopping(true);
+    void ipc.opCancel(c.id).catch(() => {});
+  };
 
   useEffect(() => {
     const un = getCurrentWebview().listen<FsProgress>("fs-progress", (e) => {
       if (e.payload.opId === opIdRef.current) setProg({ done: e.payload.done, total: e.payload.total, name: e.payload.name });
+      else if (e.payload.opId === checkOp.current?.id) setCheckProg({ done: e.payload.done, total: e.payload.total, name: e.payload.name });
     });
     return () => {
       void un.then((u) => u());
@@ -189,16 +201,25 @@ export function useDeleteFlow(opts: DeleteOpts) {
     let infos: FsInfo[];
     let verdict: Awaited<ReturnType<MoveCheck["recheck"]>> | null = null;
     confirming.current = true;
-    if (ctx.move) setChecking(true);
+    const check = ctx.move ? { id: `hash-${Date.now().toString(36)}-${++opSeq}`, stop: false } : null;
+    if (check) {
+      checkOp.current = check;
+      setCheckProg(null);
+      setCheckStopping(false);
+      setChecking(true);
+    }
     try {
       infos = await ctx.side.inspect(ctx.dir, ctx.items.map((x) => x.name));
-      if (ctx.move) verdict = await ctx.move.recheck(ctx.items.map((x) => x.name));
+      if (ctx.move && check) verdict = await ctx.move.recheck(ctx.items.map((x) => x.name), check.id, () => check.stop);
     } catch (e) {
       if (o.current.alive()) o.current.toast(`${t("Ошибка:")} ${errText(e, t)}`, true);
       return;
     } finally {
       confirming.current = false;
+      if (checkOp.current === check) checkOp.current = null;
       setChecking(false);
+      setCheckProg(null);
+      setCheckStopping(false);
     }
     if (stateRef.current !== st) return;
     if (!o.current.alive()) return setState(null);
@@ -258,6 +279,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
   };
 
   const close = () => {
+    stopCheck();
     if (stateRef.current?.phase !== "running") setState(null);
   };
 
@@ -411,9 +433,22 @@ export function useDeleteFlow(opts: DeleteOpts) {
           )}
         </div>
         <div className="modal-foot">
-          {!perm && <button className="btn-text" onClick={() => patch({ permanent: true })}>{t("Удалить безвозвратно…")}</button>}
+          {checking && ctx.move && (
+            <div role="status" className="mono" style={{ fontSize: 11.5, color: "var(--muted)", marginRight: 8 }}>
+              {checkStopping
+                ? t("Останавливаю проверку…")
+                : checkProg && checkProg.total > 0
+                ? `${t("Проверка копии")}: ${fmtBytes(checkProg.done)} / ${fmtBytes(checkProg.total)}`
+                : t("Проверка копии…")}
+            </div>
+          )}
+          {!perm && !checking && <button className="btn-text" onClick={() => patch({ permanent: true })}>{t("Удалить безвозвратно…")}</button>}
           <span style={{ flex: 1 }} />
-          <button className="btn-text" autoFocus onClick={close}>{t("Отмена")}</button>
+          {checking && ctx.move ? (
+            <button className="btn-text" disabled={checkStopping} onClick={stopCheck}>{t("Остановить проверку")}</button>
+          ) : (
+            <button className="btn-text" autoFocus onClick={close}>{t("Отмена")}</button>
+          )}
           <button
             className={perm ? "btn-danger" : "btn-accent"}
             disabled={!can || checking}

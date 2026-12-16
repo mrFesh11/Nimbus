@@ -1,6 +1,7 @@
 import { it, expect, vi, afterEach, beforeEach } from "vitest";
 import { act, create } from "react-test-renderer";
 import React from "react";
+import { createHash } from "node:crypto";
 const { ipc, hooks } = vi.hoisted(() => ({
   ipc: {},
   hooks: { drop: null, events: {} },
@@ -9,8 +10,10 @@ vi.mock("./ipc", () => ({ ipc, b64decode: (x) => x, b64encode: (x) => x }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
     listen: async (name, fn) => {
-      hooks.events[name] = fn;
-      return () => {};
+      const set = (hooks.events["_" + name] ||= new Set());
+      set.add(fn);
+      hooks.events[name] = (e) => [...set].forEach((f) => f(e));
+      return () => set.delete(fn);
     },
     onDragDropEvent: async (fn) => {
       hooks.drop = fn;
@@ -328,19 +331,41 @@ beforeEach(() => {
     async (_s, d, n) =>
       man.R[mkey(d, n)]?.map((e) => ({ ...e })) ?? Promise.reject("NOT_FOUND"),
   );
-  ipc.sftpDownloadDir = vi.fn(async (_s, src, dst) => {
+  const dirHashes = (m, on) =>
+    on
+      ? { hashes: m.filter((e) => e.ftype === "file").map((e) => ({ path: e.path, sha256: H(e) })) }
+      : {};
+  ipc.sftpDownloadDir = vi.fn(async (_s, src, dst, _m, _a, _o, hash) => {
     const d = dst.slice(0, dst.lastIndexOf("/")) || "/";
     fsys.L[d].push(entry(dst.split("/").pop(), "dir"));
     man.L[dst] = man.R[src].map((e) => ({ ...e }));
-    return dirRes(1, { total: 1 });
+    return dirRes(1, { total: 1, ...dirHashes(man.L[dst], hash) });
   });
-  ipc.sftpUploadDir = vi.fn(async (_s, src, dst) => {
+  ipc.sftpUploadDir = vi.fn(async (_s, src, dst, _m, _a, _o, hash) => {
     const d = dst.slice(0, dst.lastIndexOf("/")) || "/";
     fsys.R[d].push(entry(dst.split("/").pop(), "dir"));
     man.R[dst] = man.L[src].map((e) => ({ ...e }));
-    return dirRes(1, { total: 1 });
+    return dirRes(1, { total: 1, ...dirHashes(man.R[dst], hash) });
   });
+  const withHash = (s, fn) =>
+    vi.fn(async (...a) => {
+      const res = await fn(...a);
+      if (a[5] !== true) return res;
+      const dst = a[2];
+      const d = dst.slice(0, dst.lastIndexOf("/")) || "/";
+      return { ...res, sha256: H(fsys[s][d].find((e) => e.name === dst.split("/").pop())) };
+    });
+  ipc.sftpDownload = withHash("L", ipc.sftpDownload);
+  ipc.sftpUpload = withHash("R", ipc.sftpUpload);
+  const hashOf = (s) => async (d, n, paths) =>
+    paths.map((p) => {
+      const e = p === "" ? fsys[s][d]?.find((x) => x.name === n) : man[s][mkey(d, n)]?.find((x) => x.path === p);
+      return e ? { path: p, sha256: H(e) } : { path: p, error: "NOT_FOUND" };
+    });
+  ipc.localHashFiles = vi.fn(hashOf("L"));
+  ipc.sftpHashFiles = vi.fn(async (_s, ...a) => hashOf("R")(...a));
 });
+const H = (e) => `sha:${e.size}:${e.mtime}`;
 
 const removals = (fn, name) =>
   fn.mock.calls.filter((c) => c.flat(2).some((t) => t?.name === name));
@@ -507,3 +532,107 @@ it("cancel during inspect skips the folder walk and blocks a second move", async
   expect(ipc.sftpDownloadDir).not.toHaveBeenCalled();
   expect(toastText()).toContain("Перенос отменён");
 });
+it("plain copy across sides asks for no checksum", async () => {
+  await mount();
+  await click(1, "x.conf");
+  await copyKey(1);
+  await pasteKey(0);
+  expect(ipc.sftpDownload).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpDownload.mock.calls[0]).toHaveLength(5);
+  expect(ipc.localHashFiles).not.toHaveBeenCalled();
+  expect(dlgText()).not.toContain("Удалить исходники?");
+});
+it("the copy checksum is checked with the transfer's paths and its own op id", async () => {
+  await mount();
+  await click(1, "srv");
+  await cutKey(1);
+  await pasteKey(0);
+  expect(ipc.sftpDownloadDir.mock.calls[0][6]).toBe(true);
+  await tick(true);
+  await step(() => btn("Удалить безвозвратно").props.onClick());
+  expect(ipc.localHashFiles).toHaveBeenCalledTimes(1);
+  const [d, n, paths, opId] = ipc.localHashFiles.mock.calls[0];
+  expect([d, n, paths]).toEqual(["/home", "srv", ["s.txt"]]);
+  expect(opId).toMatch(/^hash-/);
+  expect(removals(ipc.sftpRemove, "srv")).toHaveLength(1);
+});
+it("a folder file changed with identical metadata keeps the folder", async () => {
+  await mount();
+  await click(1, "srv");
+  await cutKey(1);
+  await pasteKey(0);
+  ipc.localHashFiles = vi.fn(async (_d, _n, paths) => paths.map((path) => ({ path, sha256: "other" })));
+  await tick(true);
+  await step(() => btn("Удалить безвозвратно").props.onClick());
+  expect(removals(ipc.sftpRemove, "srv")).toHaveLength(0);
+  expect(toastText()).toContain("копия не совпала с исходником");
+});
+it("connection lost while hashing the copy keeps the source", async () => {
+  await mount();
+  await click(0, "a.txt");
+  await cutKey(0);
+  await pasteKey(1);
+  ipc.sftpHashFiles = vi.fn(async () => Promise.reject("UNKNOWN\tconnection lost"));
+  await step(() => btn("Переместить в корзину").props.onClick());
+  expect(ipc.sftpHashFiles).toHaveBeenCalledTimes(1);
+  expect(ipc.localTrash).not.toHaveBeenCalled();
+  expect(toastText()).toContain("не удалось проверить");
+});
+it("the copy check shows progress and can be stopped, keeping the source", async () => {
+  let fail;
+  ipc.localHashFiles = vi.fn(
+    (_d, _n, _p, opId) =>
+      new Promise((_, rej) => {
+        fail = () => rej("CANCELLED");
+        ipc.opCancel = vi.fn(async (id) => (id === opId && fail(), true));
+        hooks.events["fs-progress"]({ payload: { opId, op: "hash", done: 1048576, total: 3145728, name: "" } });
+      }),
+  );
+  await mount();
+  await click(1, "x.conf");
+  await cutKey(1);
+  await pasteKey(0);
+  await step(() => void btn("Удалить безвозвратно").props.onClick());
+  expect(dlgText()).toMatch(/Проверка копии: 1(\.0)? (МБ|MB) \/ 3(\.0)? (МБ|MB)/);
+  await step(() => btn("Остановить проверку").props.onClick());
+  expect(ipc.opCancel).toHaveBeenCalledTimes(1);
+  expect(removals(ipc.sftpRemove, "x.conf")).toHaveLength(0);
+  expect(toastText()).toContain("проверка копии остановлена");
+});
+const digest = (b) => createHash("sha256").update(b).digest("hex");
+it.each(["unchanged", "before-snapshot", "after-snapshot", "same-metadata"])(
+  "move: destination payload %s",
+  async (kind) => {
+    const receive = ipc.sftpDownload;
+    const source = Buffer.from("0123456789");
+    let payload;
+    let copy;
+    const edit = (mtime) => {
+      payload = Buffer.from("abcdefghij");
+      copy.size = payload.length;
+      copy.mtime = mtime;
+    };
+    ipc.sftpDownload = vi.fn(async (...args) => {
+      const result = await receive(...args);
+      copy = fsys.L["/home"].find((e) => e.name === "x.conf");
+      payload = Buffer.from(source);
+      if (kind === "before-snapshot") edit(900);
+      return args[5] === true ? { ...result, sha256: digest(source) } : result;
+    });
+    ipc.localHashFiles = vi.fn(async (_d, _n, paths) => paths.map((path) => ({ path, sha256: digest(payload) })));
+    await mount();
+    await click(1, "x.conf");
+    await cutKey(1);
+    await pasteKey(0);
+    expect(ipc.sftpDownload).toHaveBeenCalledTimes(1);
+    expect(copy?.size).toBe(source.length);
+    if (kind === "after-snapshot") edit(900);
+    if (kind === "same-metadata") edit(copy.mtime);
+    expect(payload.equals(source)).toBe(kind === "unchanged");
+    if (dlgText().includes("Удалить исходники?"))
+      await step(() => btn("Удалить безвозвратно").props.onClick());
+    expect(removals(ipc.sftpRemove, "x.conf")).toHaveLength(
+      kind === "unchanged" ? 1 : 0,
+    );
+  },
+);

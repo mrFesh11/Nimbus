@@ -907,3 +907,214 @@ fn it_stat_follows_links_and_the_open_handle_carries_the_stamp() {
     assert_eq!((read.text.as_str(), read.mtime, read.size), ("12345", Some(follow.mtime), Some(5)));
     in_container(&format!("cd '{}' && rm -f st-real.txt st-link.txt st-dangling.txt", host_dir()));
 }
+
+fn sha_of(b: &[u8]) -> String {
+    use sha2::Digest;
+    crate::atomic::hex(&sha2::Sha256::digest(b))
+}
+
+fn sftponly() -> bool {
+    env("NIMBUS_IT_USER") == "sftponly"
+}
+
+fn rhash(name: &str, paths: &[&str], exec: bool, stop: &dyn Fn() -> bool) -> Result<(Vec<crate::hashing::HashItem>, usize), String> {
+    let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+    ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| crate::hashing::remote_hash(sess, &dstr(), name, &paths, exec, stop, &|_, _, _| {}))
+}
+
+const HASHED: atomic::Opts = atomic::Opts { mode: atomic::WriteMode::Create, allow_direct: false, hash: true };
+
+fn same_size_edit(name: &str) {
+    in_container(&format!(
+        "cd '{}' && cp -p '{name}' .hs-ref && printf Z | dd of='{name}' bs=1 seek=100 conv=notrunc 2>/dev/null && touch -r .hs-ref '{name}' && rm .hs-ref",
+        host_dir()
+    ));
+}
+
+#[test]
+#[ignore]
+fn it_hash_upload_stream_matches_the_remote_copy_both_ways() {
+    let data = pattern(3 * 1024 * 1024 + 17, 9);
+    let w = upload_opts(&dir().join("hs-up.bin"), &mut std::io::Cursor::new(data.clone()), HASHED).unwrap();
+    assert_eq!(w.sha256.as_deref(), Some(sha_of(&data).as_str()));
+    let (a, via) = rhash("hs-up.bin", &[""], true, &|| false).unwrap();
+    assert_eq!(a[0].sha256, w.sha256);
+    assert_eq!(via, if sftponly() { 0 } else { 1 });
+    let (b, via) = rhash("hs-up.bin", &[""], false, &|| false).unwrap();
+    assert_eq!((b[0].sha256.clone(), via), (w.sha256.clone(), 0));
+    let w2 = upload_opts(&dir().join("hs-up.bin"), &mut std::io::Cursor::new(b"replaced".to_vec()), REPLACE).unwrap();
+    assert_eq!(w2.sha256, None);
+    in_container(&format!("cd '{}' && rm -f hs-up.bin", host_dir()));
+}
+
+#[test]
+#[ignore]
+fn it_hash_sees_a_same_size_change_with_restored_mtime() {
+    let data = pattern(512 * 1024, 3);
+    let w = upload_opts(&dir().join("hs-same.bin"), &mut std::io::Cursor::new(data.clone()), HASHED).unwrap();
+    let before = stat(&dir().join("hs-same.bin"));
+    same_size_edit("hs-same.bin");
+    let after = stat(&dir().join("hs-same.bin"));
+    assert_eq!((before.size, before.mtime), (after.size, after.mtime));
+    for exec in [true, false] {
+        let (r, _) = rhash("hs-same.bin", &[""], exec, &|| false).unwrap();
+        assert!(r[0].sha256.is_some());
+        assert_ne!(r[0].sha256, w.sha256, "exec={exec}");
+    }
+    in_container(&format!("cd '{}' && rm -f hs-same.bin", host_dir()));
+}
+
+#[test]
+#[ignore]
+fn it_hash_download_stream_matches_the_local_copy() {
+    let data = pattern(2 * 1024 * 1024 + 5, 11);
+    upload(&dir().join("hs-down.bin"), &data).unwrap();
+    let s = scratch("hs-down");
+    let local = s.join("hs-down.bin");
+    let w = ssh::with_session(&fresh(), &cfg(), Retry::Safe, |sess| {
+        let sftp = sess.sftp().map_err(|e| e.to_string())?;
+        let mut src = sftp.open(&dir().join("hs-down.bin")).map_err(|e| e.to_string())?;
+        atomic::write_local(&local, &mut src, HASHED)
+    })
+    .unwrap();
+    assert_eq!(w.sha256.as_deref(), Some(sha_of(&data).as_str()));
+    let ls = s.to_string_lossy().into_owned();
+    let first = crate::hashing::local_hash(&ls, "hs-down.bin", &["".into()], &|| false, &|_, _, _| {}).unwrap();
+    assert_eq!(first[0].sha256, w.sha256);
+    let mtime = std::fs::metadata(&local).unwrap().modified().unwrap();
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).open(&local).unwrap();
+        use std::io::Seek;
+        f.seek(std::io::SeekFrom::Start(100)).unwrap();
+        f.write_all(b"Z").unwrap();
+        f.set_modified(mtime).unwrap();
+    }
+    assert_eq!(std::fs::metadata(&local).unwrap().modified().unwrap(), mtime);
+    let again = crate::hashing::local_hash(&ls, "hs-down.bin", &["".into()], &|| false, &|_, _, _| {}).unwrap();
+    assert_ne!(again[0].sha256, w.sha256);
+    std::fs::remove_dir_all(&s).ok();
+    in_container(&format!("cd '{}' && rm -f hs-down.bin", host_dir()));
+}
+
+#[test]
+#[ignore]
+fn it_hash_nested_folder_odd_names_links_and_missing() {
+    in_container(&format!(
+        "cd '{}' && rm -rf hs-tree && mkdir -p hs-tree/a && printf one > hs-tree/a/x && printf two > 'hs-tree/sp ace' && n=$(printf 'new\\nline') && printf three > \"hs-tree/$n\" && ln -s x hs-tree/a/l",
+        host_dir()
+    ));
+    let (r, via) = rhash("hs-tree", &["a/x", "sp ace", "new\nline", "a/l", "gone"], true, &|| false).unwrap();
+    assert_eq!(r[0].sha256.as_deref(), Some(sha_of(b"one").as_str()));
+    assert_eq!(r[1].sha256.as_deref(), Some(sha_of(b"two").as_str()));
+    assert_eq!(r[2].sha256.as_deref(), Some(sha_of(b"three").as_str()));
+    assert_eq!(r[3].error.as_deref(), Some(crate::hashing::ERR_NOT_FILE));
+    assert_eq!(r[4].error.as_deref(), Some(crate::fsops::ERR_NOT_FOUND));
+    if !sftponly() {
+        assert!(via >= 2, "exec hashed {via}");
+    }
+    println!("nested: exec hashed {via} of 3 files");
+    assert!(rhash("hs-tree", &["../hs-tree/a/x"], true, &|| false).is_err());
+    in_container(&format!("cd '{}' && rm -rf hs-tree", host_dir()));
+}
+
+#[test]
+#[ignore]
+fn it_hash_cancel_stops_both_paths() {
+    upload(&dir().join("hs-big.bin"), &pattern(64 * 1024 * 1024, 5)).unwrap();
+    let n = std::cell::Cell::new(0);
+    let err = rhash("hs-big.bin", &[""], false, &|| {
+        n.set(n.get() + 1);
+        n.get() > 20
+    })
+    .unwrap_err();
+    assert_eq!(err, crate::fsops::ERR_CANCELLED);
+    assert_eq!(rhash("hs-big.bin", &[""], true, &|| true).unwrap_err(), crate::fsops::ERR_CANCELLED);
+    in_container(&format!("cd '{}' && rm -f hs-big.bin", host_dir()));
+}
+
+#[test]
+#[ignore]
+fn it_hash_connection_loss_gives_no_hash() {
+    upload(&dir().join("hs-lost.bin"), &pattern(256 * 1024 * 1024, 7)).unwrap();
+    let want = {
+        let (r, _) = rhash("hs-lost.bin", &[""], false, &|| false).unwrap();
+        r[0].sha256.clone()
+    };
+    let t = std::time::Instant::now();
+    let killer = std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        kill_session();
+    });
+    let got = rhash("hs-lost.bin", &[""], false, &|| false);
+    killer.join().unwrap();
+    println!("connection loss after {:?}: {:?}", t.elapsed(), got.as_ref().map(|r| r.0[0].clone()));
+    match got {
+        Err(_) => {}
+        Ok((r, _)) => {
+            assert!(r[0].sha256.is_none() || r[0].sha256 != want || t.elapsed() < std::time::Duration::from_millis(150));
+        }
+    }
+    in_container(&format!("cd '{}' && rm -f hs-lost.bin", host_dir()));
+}
+
+#[test]
+#[ignore]
+fn it_hash_perf() {
+    let mb = |b: u64, d: std::time::Duration| format!("{:.0} MB/s", b as f64 / 1048576.0 / d.as_secs_f64());
+    let s = scratch("hs-perf");
+    let big = s.join("big.bin");
+    let size: u64 = std::env::var("NIMBUS_IT_PERF_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1024) * 1024 * 1024;
+    {
+        let mut f = std::fs::File::create(&big).unwrap();
+        let chunk = pattern(8 * 1024 * 1024, 13);
+        let mut left = size;
+        while left > 0 {
+            let k = left.min(chunk.len() as u64) as usize;
+            f.write_all(&chunk[..k]).unwrap();
+            left -= k as u64;
+        }
+    }
+    for (label, o) in [("upload", REPLACE), ("upload+sha", atomic::Opts { hash: true, ..REPLACE })] {
+        let mut f = std::fs::File::open(&big).unwrap();
+        let t = std::time::Instant::now();
+        upload_opts(&dir().join("hs-perf.bin"), &mut f, o).unwrap();
+        println!("PERF {label}: {}", mb(size, t.elapsed()));
+    }
+    for exec in [true, false] {
+        let t = std::time::Instant::now();
+        let (r, via) = rhash("hs-perf.bin", &[""], exec, &|| false).unwrap();
+        assert!(r[0].sha256.is_some());
+        println!("PERF remote hash exec={exec} via={via}: {} ({:?})", mb(size, t.elapsed()), t.elapsed());
+    }
+    for (label, o) in [("download", REPLACE), ("download+sha", atomic::Opts { hash: true, ..REPLACE })] {
+        let t = std::time::Instant::now();
+        ssh::with_session(&fresh(), &cfg(), Retry::Safe, |sess| {
+            let sftp = sess.sftp().map_err(|e| e.to_string())?;
+            let mut src = sftp.open(&dir().join("hs-perf.bin")).map_err(|e| e.to_string())?;
+            atomic::write_local(&s.join("back.bin"), &mut src, o)
+        })
+        .unwrap();
+        println!("PERF {label}: {}", mb(size, t.elapsed()));
+    }
+    let t = std::time::Instant::now();
+    crate::hashing::local_hash(&s.to_string_lossy(), "back.bin", &["".into()], &|| false, &|_, _, _| {}).unwrap();
+    println!("PERF local hash: {}", mb(size, t.elapsed()));
+    let files: usize = std::env::var("NIMBUS_IT_PERF_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
+    in_container(&format!(
+        "cd '{}' && rm -rf hs-many && mkdir -p hs-many && i=0; while [ $i -lt {files} ]; do d=hs-many/d$((i % 50)); mkdir -p $d; head -c 16384 /dev/urandom > $d/f$i; i=$((i+1)); done",
+        host_dir()
+    ));
+    let rels: Vec<String> = (0..files).map(|i| format!("d{}/f{i}", i % 50)).collect();
+    let refs: Vec<&str> = rels.iter().map(|s| s.as_str()).collect();
+    for exec in [true, false] {
+        let t = std::time::Instant::now();
+        let (r, via) = rhash("hs-many", &refs, exec, &|| false).unwrap();
+        assert!(r.iter().all(|x| x.sha256.is_some()));
+        println!("PERF {files} files x 16 KB remote hash exec={exec} via={via}: {:?}", t.elapsed());
+    }
+    let t = std::time::Instant::now();
+    let m = on_tree(|tr| crate::fsops::tree_manifest(tr, false, &dstr(), "hs-many")).unwrap();
+    println!("PERF {files} files manifest: {:?} ({} entries)", t.elapsed(), m.len());
+    std::fs::remove_dir_all(&s).ok();
+    in_container(&format!("cd '{}' && rm -rf hs-many hs-perf.bin", host_dir()));
+}

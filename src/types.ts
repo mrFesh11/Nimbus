@@ -196,6 +196,18 @@ export const C = {
 export interface WriteInfo {
   direct: boolean;
   warning: string | null;
+  sha256?: string;
+}
+
+export interface FileHash {
+  path: string;
+  sha256: string;
+}
+
+export interface HashItem {
+  path: string;
+  sha256?: string;
+  error?: string;
 }
 
 export interface DirResult {
@@ -204,6 +216,7 @@ export interface DirResult {
   warnings: string[];
   skipped?: string[];
   total?: number;
+  hashes?: FileHash[];
 }
 
 export interface TextRead {
@@ -267,7 +280,7 @@ export interface RemoveReport {
 
 export interface FsProgress {
   opId: string;
-  op: "remove" | "trash" | "copy" | "transfer";
+  op: "remove" | "trash" | "copy" | "transfer" | "hash";
   done: number;
   total: number;
   name: string;
