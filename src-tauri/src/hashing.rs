@@ -225,15 +225,11 @@ const BATCH_BYTES: u64 = 128 << 20;
 
 const EXEC_MIN_RATE: u64 = 10 << 20;
 
-fn exec_sha256(sess: &ssh2::Session, paths: &[&str], bytes: u64) -> Result<Vec<(String, String)>, String> {
-    let budget = crate::ssh::SESSION_TIMEOUT_MS as u64 + bytes / EXEC_MIN_RATE * 1000;
-    sess.set_timeout(budget.min(u32::MAX as u64) as u32);
-    let r = exec_sha256_raw(sess, paths);
-    sess.set_timeout(crate::ssh::SESSION_TIMEOUT_MS);
-    r
-}
+const EXEC_TICK: std::time::Duration = std::time::Duration::from_millis(50);
 
-fn exec_sha256_raw(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn exec_sha256(sess: &ssh2::Session, paths: &[&str], bytes: u64, stop: &dyn Fn() -> bool) -> Result<Vec<(String, String)>, String> {
+    let budget = std::time::Duration::from_millis(crate::ssh::SESSION_TIMEOUT_MS as u64 + bytes / EXEC_MIN_RATE * 1000);
+    let deadline = std::time::Instant::now() + budget;
     let mut ch = sess.channel_session().map_err(|e| e.to_string())?;
     ch.exec("env LC_ALL=C xargs -0 sha256sum -b --").map_err(|e| e.to_string())?;
     let mut input = Vec::new();
@@ -243,8 +239,33 @@ fn exec_sha256_raw(sess: &ssh2::Session, paths: &[&str]) -> Result<Vec<(String, 
     }
     ch.write_all(&input).map_err(|e| e.to_string())?;
     ch.send_eof().map_err(|e| e.to_string())?;
+    sess.set_blocking(false);
     let mut out = Vec::new();
-    ch.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 16 * 1024];
+    let read = loop {
+        if stop() {
+            break Err(fsops::ERR_CANCELLED.to_string());
+        }
+        match ch.read(&mut buf) {
+            Ok(0) if ch.eof() => break Ok(()),
+            Ok(0) => std::thread::sleep(EXEC_TICK),
+            Ok(k) => out.extend_from_slice(&buf[..k]),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    break Err(e.to_string());
+                }
+                std::thread::sleep(EXEC_TICK);
+            }
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    if read.is_err() {
+        let _ = ch.close();
+        drop(ch);
+        sess.set_blocking(true);
+        return Err(read.unwrap_err());
+    }
+    sess.set_blocking(true);
     let _ = ch.wait_close();
     Ok(parse_sha256sum(&String::from_utf8_lossy(&out)))
 }
@@ -270,8 +291,9 @@ pub fn remote_hash(
             }
             let want: Vec<&str> = batch.iter().map(|&i| planned[i].full.as_str()).collect();
             let bytes = batch.iter().filter_map(|&i| planned[i].size.as_ref().ok()).sum::<u64>();
-            let found = match exec_sha256(sess, &want, bytes) {
+            let found = match exec_sha256(sess, &want, bytes, stop) {
                 Ok(f) => f,
+                Err(e) if e == fsops::ERR_CANCELLED => return Err(e),
                 Err(_) => break,
             };
             let got = accept(&want, found);

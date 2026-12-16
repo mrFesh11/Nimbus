@@ -1059,6 +1059,37 @@ fn it_hash_connection_loss_gives_no_hash() {
 
 #[test]
 #[ignore]
+fn it_hash_exec_large_file() {
+    let mb: u64 = std::env::var("NIMBUS_IT_PERF_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+    in_container(&format!("cd '{}' && head -c {} /dev/urandom > hs-x.bin", host_dir(), mb << 20));
+    let p = format!("{}/hs-x.bin", dstr());
+    let t = std::time::Instant::now();
+    let r = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| Ok(crate::hashing::exec_sha256(sess, &[p.as_str()], mb << 20, &|| false)));
+    println!("EXEC {mb} MB: {:?} in {:?}", r, t.elapsed());
+    assert!(matches!(r, Ok(Ok(ref v)) if v.len() == 1), "exec gave no hash");
+    let t = std::time::Instant::now();
+    if mb < 512 {
+        in_container(&format!("cd '{}' && rm -f hs-x.bin", host_dir()));
+        return;
+    }
+    let r = ssh::with_session(&fresh(), &cfg(), Retry::Never, |sess| {
+        let c = crate::hashing::exec_sha256(sess, &[p.as_str()], mb << 20, &|| t.elapsed() > std::time::Duration::from_secs(2));
+        let took = t.elapsed();
+        let after = sess.sftp().map_err(|e| e.to_string())?.stat(Path::new(&p)).map(|s| s.size).map_err(|e| e.to_string());
+        let again = crate::hashing::exec_sha256(sess, &[p.as_str()], mb << 20, &|| false).map(|v| v.len());
+        Ok((c, took, after, again))
+    })
+    .unwrap();
+    println!("EXEC cancel after 2s: {:?} in {:?}; session after: stat {:?}, exec again {:?}", r.0, r.1, r.2, r.3);
+    assert_eq!(r.0, Err(crate::fsops::ERR_CANCELLED.to_string()));
+    assert!(r.1 < std::time::Duration::from_secs(4));
+    assert_eq!(r.2, Ok(Some(mb << 20)));
+    assert_eq!(r.3, Ok(1));
+    in_container(&format!("cd '{}' && rm -f hs-x.bin", host_dir()));
+}
+
+#[test]
+#[ignore]
 fn it_hash_perf() {
     let mb = |b: u64, d: std::time::Duration| format!("{:.0} MB/s", b as f64 / 1048576.0 / d.as_secs_f64());
     let s = scratch("hs-perf");
