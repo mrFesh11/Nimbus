@@ -29,6 +29,8 @@ import { folderRelation, isLoopbackHost } from "../sameFolder";
 import { clearClip, clipFrom, getClip, insideSelf, sameDir, setClip, usable } from "../fileClipboard";
 import { dragPast, dropScale, osDropTarget, paneAt, type Box } from "../transferFlow";
 
+let snapSeq = 0;
+
 interface Props {
   server: ServerCfg;
   toast: ToastFn;
@@ -100,6 +102,7 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
   serverRef.current = server;
   const { pick, confirmDirect, confirmKeep, dialog } = useConflict();
   const [checking, setChecking] = useState<string | null>(null);
+  const snapOp = useRef<{ id: string; stop: boolean } | null>(null);
   const ci = useMemo(() => localCaseInsensitive(), []);
   const aliveRef = useRef(true);
   const ownBusy = useRef<BusyPaths | null>(null);
@@ -227,16 +230,21 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
     let keepAll = false;
     const unsnapped: { name: string; reason: Reason }[] = [];
     if (cut) {
+      const op = { id: `snap-${Date.now().toString(36)}-${++snapSeq}`, stop: false };
+      snapOp.current = op;
       setChecking(t("Проверка исходника…"));
       try {
         for (const u of units) {
-          const r = await takeSnap(sides[from], srcDir, u.name);
+          if (op.stop) break;
+          const r = await takeSnap(sides[from], srcDir, u.name, op.id);
           if (r.ok) snaps.set(u.name, r.snap);
           else unsnapped.push({ name: u.name, reason: r.reason });
         }
       } finally {
+        if (snapOp.current === op) snapOp.current = null;
         if (aliveRef.current) setChecking(null);
       }
+      if (op.stop) return void toastRef.current(t("Перенос отменён, ничего не скопировано"));
       keepAll = unsnapped.some((x) => x.reason === "too_big");
       if (keepAll && !(await confirmKeep())) return;
     }
@@ -872,7 +880,17 @@ export function FilesView({ server, toast, memory, tabId, busy: sharedBusy }: Pr
         </div>
         <span role="status" className="xfer-status" style={{ fontSize: 11, color: "var(--dim)", marginLeft: 8 }}>
           {checking
-            ? checking
+            ? <>
+                {checking}
+                {snapOp.current && (
+                  <button type="button" className="btn-text" style={{ marginLeft: 8, padding: "2px 8px", fontSize: 11 }} onClick={() => {
+                    const op = snapOp.current;
+                    if (!op) return;
+                    op.stop = true;
+                    void ipc.opCancel(op.id).catch(() => {});
+                  }}>{t("Отменить")}</button>
+                )}
+              </>
             : xfer.active > 1
             ? `${xfer.active} ${t("передач выполняется")}`
             : xfer.job

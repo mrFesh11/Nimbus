@@ -293,7 +293,7 @@ export function useDeleteFlow(opts: DeleteOpts) {
           <div className="modal-head">{st.permanent ? t("Удаление…") : t("Перемещение в корзину…")}</div>
           <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)", display: "flex", flexDirection: "column", gap: 8 }}>
             <div className="mono">{where}</div>
-            <div className="mono">{prog ? `${prog.done}/${prog.total} · ${prog.name}` : t("Проверка…")}</div>
+            <div className="mono">{prog ? `${prog.done}/${prog.total} · ${prog.name}` : ctx.move ? t("Проверка…") : t("Подготовка…")}</div>
             {st.stopping && <div>{t("Останавливаю: уже начатый объект будет доведён")}</div>}
           </div>
           <div className="modal-foot">

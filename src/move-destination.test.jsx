@@ -464,3 +464,24 @@ it("first downloaded file changed while a second file was being copied", async (
     await step(() => btn("Удалить безвозвратно").props.onClick());
   expect(removals(ipc.sftpRemove, first.name)).toHaveLength(0);
 });
+it("source check can be cancelled before anything is copied", async () => {
+  let release;
+  ipc.sftpTreeManifest = vi.fn(
+    (_s, _d, _n, opId) =>
+      new Promise((_, rej) => {
+        release = () => rej("CANCELLED");
+        ipc.opCancel = vi.fn(async (id) => (id === opId && release(), true));
+      }),
+  );
+  await mount();
+  await click(1, "srv");
+  await cutKey(1);
+  await pasteKey(0);
+  expect(status()).toContain("Проверка исходника");
+  await step(() => btn("Отменить").props.onClick());
+  expect(ipc.opCancel).toHaveBeenCalledTimes(1);
+  expect(ipc.sftpDownloadDir).not.toHaveBeenCalled();
+  expect(dlgText()).not.toContain("Удалить исходники?");
+  expect(toastText()).toContain("Перенос отменён");
+  expect(status()).not.toContain("Проверка исходника");
+});

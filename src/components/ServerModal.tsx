@@ -191,7 +191,7 @@ export function ServerModal({ initial, onClose, onSave, onDelete }: Props) {
             onClick={() => void runTest()}
           >
             {test.state === "idle" && t("Тест соединения")}
-            {test.state === "testing" && t("Проверка…")}
+            {test.state === "testing" && t("Проверка соединения…")}
             {test.state === "ok" && `${t("✓ Соединение установлено")} · ${test.msg}`}
             {test.state === "fail" && t("Повторить тест")}
           </div>

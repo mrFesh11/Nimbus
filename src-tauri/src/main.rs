@@ -813,21 +813,33 @@ async fn sftp_stat(state: State<'_, AppState>, cfg: ServerCfg, path: String, fol
     .await
 }
 
+type ManifestOp = Option<(Arc<std::sync::atomic::AtomicBool>, fsops::OpGuard)>;
+
+fn manifest_op(op_id: Option<String>) -> Result<ManifestOp, String> {
+    op_id.map(|id| fsops::begin(&id)).transpose()
+}
+
+fn stopped(op: &ManifestOp) -> bool {
+    op.as_ref().is_some_and(|(f, _)| f.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 #[tauri::command]
-async fn sftp_tree_manifest(state: State<'_, AppState>, cfg: ServerCfg, dir: String, name: String) -> Result<Vec<fsops::ManifestEntry>, String> {
+async fn sftp_tree_manifest(state: State<'_, AppState>, cfg: ServerCfg, dir: String, name: String, op_id: Option<String>) -> Result<Vec<fsops::ManifestEntry>, String> {
+    let op = manifest_op(op_id)?;
     let controls = state.controls.clone();
     blocking(move || {
         ssh::with_session(&controls, &cfg, Retry::Safe, |sess| {
             let sftp = sess.sftp().map_err(|e| e.to_string())?;
-            fsops::tree_manifest(&fsops::RemoteTree(&sftp), false, &dir, &name)
+            fsops::tree_manifest_with(&fsops::RemoteTree(&sftp), false, &dir, &name, &|| stopped(&op))
         })
     })
     .await
 }
 
 #[tauri::command]
-async fn local_tree_manifest(dir: String, name: String) -> Result<Vec<fsops::ManifestEntry>, String> {
-    blocking(move || fsops::tree_manifest(&fsops::LocalFs, true, &dir, &name)).await
+async fn local_tree_manifest(dir: String, name: String, op_id: Option<String>) -> Result<Vec<fsops::ManifestEntry>, String> {
+    let op = manifest_op(op_id)?;
+    blocking(move || fsops::tree_manifest_with(&fsops::LocalFs, true, &dir, &name, &|| stopped(&op))).await
 }
 
 #[tauri::command]

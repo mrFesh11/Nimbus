@@ -66,8 +66,8 @@ export const ipc = {
   localList: (path: string) => invoke<FileEntry[]>("local_list", { path }),
   sftpInspect: (cfg: ServerCfg, dir: string, names: string[]) => invoke<FsInfo[]>("sftp_inspect", { cfg, dir, names }),
   sftpStat: (cfg: ServerCfg, path: string, follow = false) => invoke<FsInfo>("sftp_stat", { cfg, path, follow }),
-  sftpTreeManifest: (cfg: ServerCfg, dir: string, name: string) => invoke<ManifestEntry[]>("sftp_tree_manifest", { cfg, dir, name }),
-  localTreeManifest: (dir: string, name: string) => invoke<ManifestEntry[]>("local_tree_manifest", { dir, name }),
+  sftpTreeManifest: (cfg: ServerCfg, dir: string, name: string, opId?: string) => invoke<ManifestEntry[]>("sftp_tree_manifest", { cfg, dir, name, opId }),
+  localTreeManifest: (dir: string, name: string, opId?: string) => invoke<ManifestEntry[]>("local_tree_manifest", { dir, name, opId }),
   localInspect: (dir: string, names: string[]) => invoke<FsInfo[]>("local_inspect", { dir, names }),
   localStat: (path: string, follow = false) => invoke<FsInfo>("local_stat", { path, follow }),
   sftpRemove: (cfg: ServerCfg, dir: string, items: RemoveTarget[], opId: string) =>

@@ -320,6 +320,10 @@ pub fn tree_manifest_at(t: &dyn Tree, path: &str, cancel: &dyn Fn() -> bool) -> 
 }
 
 pub fn tree_manifest(t: &dyn Tree, local: bool, dir: &str, name: &str) -> Result<Vec<ManifestEntry>, String> {
+    tree_manifest_with(t, local, dir, name, &|| false)
+}
+
+pub fn tree_manifest_with(t: &dyn Tree, local: bool, dir: &str, name: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<ManifestEntry>, String> {
     valid_dir(local, dir)?;
     valid_name(local, name)?;
     let path = t.join(dir, name);
@@ -328,7 +332,7 @@ pub fn tree_manifest(t: &dyn Tree, local: bool, dir: &str, name: &str) -> Result
         Ok(_) => return Err(ERR_PATH.into()),
         Err(f) => return Err(f.msg().to_string()),
     }
-    tree_manifest_at(t, &path, &|| false).map_err(|f| match f {
+    tree_manifest_at(t, &path, cancel).map_err(|f| match f {
         Fail::Missing(_) => ERR_NOT_FOUND.to_string(),
         f => f.msg().to_string(),
     })
