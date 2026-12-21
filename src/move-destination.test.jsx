@@ -636,6 +636,7 @@ it.each(["unchanged", "before-snapshot", "after-snapshot", "same-metadata"])(
       return args[5] === true ? { ...result, sha256: digest(source) } : result;
     });
     ipc.localHashFiles = vi.fn(async (_d, _n, paths) => paths.map((path) => ({ path, sha256: digest(payload) })));
+    ipc.sftpHashFiles = vi.fn(async (_s, _d, _n, paths) => paths.map((path) => ({ path, sha256: digest(source) })));
     await mount();
     await click(1, "x.conf");
     await cutKey(1);
@@ -652,3 +653,63 @@ it.each(["unchanged", "before-snapshot", "after-snapshot", "same-metadata"])(
     );
   },
 );
+
+it.each([
+  ["file contents differ", "x.conf", false, "исходник изменился после копирования"],
+  ["folder contents differ", "srv", false, "исходник изменился после копирования"],
+  ["connection dropped on source verification", "x.conf", true, "не удалось проверить"],
+])("keeps the source when %s", async (_scenario, name, disconnected, message) => {
+  await mount();
+  await click(1, name);
+  await cutKey(1);
+  await pasteKey(0);
+  expect(dlgText()).toContain("Удалить исходники?");
+  ipc.sftpHashFiles = vi.fn(async (_s, _d, _n, paths) => {
+    if (disconnected) throw Error("connection lost");
+    return paths.map((path) => ({ path, sha256: digest(Buffer.from("updated contents")) }));
+  });
+  if (name === "srv") await tick(true);
+  await step(() => btn("Удалить безвозвратно").props.onClick());
+  expect(ipc.sftpHashFiles).toHaveBeenCalledTimes(1);
+  expect(removals(ipc.sftpRemove, name)).toHaveLength(0);
+  expect(rows(1).map(nameOf)).toContain(name === "srv" ? "srv/" : name);
+  expect(toastText()).toContain(message);
+});
+
+it("keeps the source when the destination disappears during source verification", async () => {
+  await mount();
+  await click(1, "x.conf");
+  await cutKey(1);
+  await pasteKey(0);
+  const readSource = ipc.sftpHashFiles;
+  ipc.sftpHashFiles = vi.fn(async (...args) => {
+    fsys.L["/home"] = fsys.L["/home"].filter((entry) => entry.name !== "x.conf");
+    return readSource(...args);
+  });
+  await step(() => btn("Удалить безвозвратно").props.onClick());
+  expect(removals(ipc.sftpRemove, "x.conf")).toHaveLength(0);
+  expect(toastText()).toContain("объект не найден");
+});
+
+it("keeps the source if verification stops while checking it", async () => {
+  let rejectRead;
+  ipc.sftpHashFiles = vi.fn((_s, _d, _n, _paths, opId) =>
+    new Promise((_, reject) => {
+      rejectRead = reject;
+      ipc.opCancel = vi.fn(async (id) => {
+        if (id === opId) rejectRead("CANCELLED");
+        return true;
+      });
+    }),
+  );
+  await mount();
+  await click(1, "x.conf");
+  await cutKey(1);
+  await pasteKey(0);
+  await step(() => void btn("Удалить безвозвратно").props.onClick());
+  expect(ipc.sftpHashFiles).toHaveBeenCalledTimes(1);
+  await step(() => btn("Остановить проверку").props.onClick());
+  expect(ipc.opCancel).toHaveBeenCalledTimes(1);
+  expect(removals(ipc.sftpRemove, "x.conf")).toHaveLength(0);
+  expect(toastText()).toContain("исходники оставлены");
+});
