@@ -1,5 +1,20 @@
 # Nimbus
 
+## English
+
+Nimbus is an open-source desktop workspace for managing Linux servers over SSH. It keeps the terminal, files, and server health in one window, without an account or a server-side agent.
+
+**[Download the latest release](https://github.com/mrFesh11/Nimbus/releases/latest)** · [Русская документация](#русская-документация)
+
+- **Monitor your servers:** see CPU, memory, disk, and network metrics on a shared dashboard.
+- **Work over SSH:** keep several terminal sessions open and switch between them without closing them.
+- **Manage files:** browse local and remote folders side by side, transfer files over SFTP, and edit remote text files.
+- **Manage services:** view Docker logs and manage containers and systemd services.
+
+Install Nimbus on **Windows, macOS, or Linux**, add a host using your existing SSH credentials, and open the terminal, server overview, or SFTP view. The app is built with Tauri, Rust, and React.
+
+## Русская документация
+
 **Лёгкая десктопная панель для серверов по SSH.** Терминал, файлы, метрики, Docker и systemd в одном окне. На серверы ничего не ставится, аккаунт не нужен, ключи и пароли не покидают твой компьютер.
 
 Tauri 2 + Rust + React. Windows, Linux и macOS.
