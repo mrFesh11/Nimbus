@@ -72,19 +72,18 @@ export interface MoveUnit {
   hashes?: FileHash[];
 }
 
-export async function verifyHashes(dst: Side, dstDir: string, u: MoveUnit, opId: string): Promise<Reason | null> {
-  if (!u.hashes) return "unverified";
-  if (u.hashes.length === 0) return null;
+async function verifyHashes(side: Side, dir: string, name: string, hashes: readonly FileHash[], opId: string): Promise<Reason | null> {
+  if (hashes.length === 0) return null;
   let got;
   try {
-    got = await dst.hashFiles(dstDir, u.dstName, u.hashes.map((h) => h.path), opId);
+    got = await side.hashFiles(dir, name, hashes.map((h) => h.path), opId);
   } catch (e) {
     return /CANCELLED/.test(String(e)) ? "cancelled" : "unreadable";
   }
-  if (got.length !== u.hashes.length) return "unreadable";
+  if (got.length !== hashes.length) return "unreadable";
   for (let i = 0; i < got.length; i++) {
     const g = got[i];
-    const want = u.hashes[i];
+    const want = hashes[i];
     if (g.path !== want.path) return "unreadable";
     if (g.error) return g.error === "NOT_FOUND" ? "missing" : "unreadable";
     if (g.sha256 !== want.sha256) return "mismatch";
@@ -104,8 +103,17 @@ export async function verifyUnit(src: Side, srcDir: string, dst: Side, dstDir: s
   const dest = await verifyDest(dst, dstDir, u);
   if (dest || opId === undefined) return dest;
   if (stopped()) return "cancelled";
-  const content = await verifyHashes(dst, dstDir, u, opId);
+  const hashes = u.hashes;
+  if (!hashes || (u.snap.ftype === "file" && hashes.length !== 1)) return "unverified";
+  const content = await verifyHashes(dst, dstDir, u.dstName, hashes, opId);
   if (content) return content;
+  if (stopped()) return "cancelled";
+  // Compare both sides with the bytes actually transferred, not just file metadata.
+  const sourceContent = await verifyHashes(src, srcDir, u.name, hashes, opId);
+  if (sourceContent) return sourceContent === "mismatch" || sourceContent === "missing" ? "changed" : sourceContent;
+  if (stopped()) return "cancelled";
+  const destinationAfter = await verifyDest(dst, dstDir, u);
+  if (destinationAfter) return destinationAfter;
   if (stopped()) return "cancelled";
   const after = await sourceFresh(src, srcDir, u);
   return after ?? (stopped() ? "cancelled" : null);
