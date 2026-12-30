@@ -15,7 +15,7 @@ import { AgentPanel } from "./components/AgentPanel";
 
 const server = { id: "s1", name: "test", host: "agent.example", user: "test", port: 22 };
 const status = { supported: true, links: false, installed: true, version: 1, cron: "exact", crond: "running", state: { kind: "ok", ts: 1 }, files: 1, bytes: 10, first: 1, last: 2 };
-const done = (cursor, more = false) => ({ added: 1, rejected: { format: 0, time: 0, range: 0 }, pages: 1, more, cursor });
+const done = (off, more = false, pending = []) => ({ added: 1, rejected: { format: 0, time: 0, range: 0 }, skipped: 0, pending, pages: 1, more, cursor: { id: "a1", files: { "20261230.tsv": { off, seen: off + (pending.length ? 5 : 0), bad: 0 } } } });
 let ui;
 vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
 const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
@@ -58,7 +58,8 @@ it("removes only up to the synced cursor and syncs again when newer samples rema
   api.syncNow.mockResolvedValueOnce(done(100)).mockResolvedValueOnce(done(160));
   api.uninstallAgent.mockResolvedValueOnce({ ok: false, error: "unsynced", detail: ["cron removed"] }).mockResolvedValueOnce({ ok: true, detail: ["cron absent"] });
   await removeAgent();
-  expect(api.uninstallAgent.mock.calls.map((c) => c[1])).toEqual([100, 160]);
+  expect(api.uninstallAgent.mock.calls.map((c) => c[1].files["20261230.tsv"].off)).toEqual([100, 160]);
+  expect(api.uninstallAgent.mock.calls.every((c) => c[2] === false)).toBe(true);
   expect(text()).toContain("агент удалён");
 });
 
@@ -68,4 +69,47 @@ it("stops when the second sync after unsynced samples fails", async () => {
   await removeAgent();
   expect(api.uninstallAgent).toHaveBeenCalledTimes(1);
   expect(text()).toContain("Удаление остановлено");
+});
+
+it("keeps collection running and says so when the final check keeps failing", async () => {
+  api.syncNow.mockResolvedValue(done(100));
+  api.uninstallAgent.mockResolvedValue({ ok: false, error: "unsynced", detail: [] });
+  await removeAgent();
+  expect(api.uninstallAgent).toHaveBeenCalledTimes(3);
+  expect(text()).toContain("сбор продолжается");
+  expect(text()).not.toContain("Удаление с пропуском");
+});
+
+it("asks before skipping a tail that never completes and passes the explicit skip", async () => {
+  api.syncNow.mockResolvedValue(done(100, false, ["20261230.tsv"]));
+  api.uninstallAgent.mockResolvedValueOnce({ ok: false, error: "unsynced", detail: [] }).mockResolvedValueOnce({ ok: false, error: "unsynced", detail: [] }).mockResolvedValueOnce({ ok: false, error: "unsynced", detail: [] }).mockResolvedValueOnce({ ok: true, detail: ["cron removed"] });
+  await removeAgent();
+  expect(text()).toContain("Удалить, пропустив недописанные строки?");
+  expect(text()).toContain("20261230.tsv");
+  await act(async () => { button("Удалить с пропуском").props.onClick(); });
+  await flush();
+  expect(api.uninstallAgent.mock.calls.at(-1)[2]).toBe(true);
+  expect(text()).toContain("агент удалён");
+});
+
+it("does not claim collection continues when the crontab write could not be verified", async () => {
+  api.syncNow.mockResolvedValue(done(100));
+  api.uninstallAgent.mockResolvedValue({ ok: false, error: "cron-check", detail: [] });
+  await removeAgent();
+  expect(text()).toContain("состояние crontab неизвестно");
+  expect(text()).not.toContain("сбор продолжается");
+});
+
+it("restores the cron job when files exist without it", async () => {
+  api.agentStatus.mockResolvedValue({ ...status, cron: "absent" });
+  api.installAgent.mockResolvedValue({ ok: true, detail: [] });
+  api.syncNow.mockResolvedValue(done(100));
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
+  await act(async () => { button("Проверить").props.onClick(); });
+  await flush();
+  await act(async () => { button("Восстановить задание cron").props.onClick(); });
+  await flush();
+  expect(api.installAgent).toHaveBeenCalledTimes(1);
+  expect(api.uninstallAgent).not.toHaveBeenCalled();
+  expect(text()).toContain("задание cron восстановлено");
 });

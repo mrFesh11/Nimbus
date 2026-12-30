@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ServerCfg } from "../types";
 import { fmtBytes } from "../metrics";
 import { agentStatus, installAgent, metaOf, syncNow, uninstallAgent } from "../agent/api";
-import { AGENT_DIR_SHOWN, DAY_FILE_LIMIT, RETENTION_DAYS, type AgentStatus } from "../agent/protocol";
+import { AGENT_DIR_SHOWN, DAY_FILE_LIMIT, RETENTION_DAYS, skippedLines, toCursor, type AgentStatus } from "../agent/protocol";
 import type { AgentMeta } from "../agent/store";
 import type { SyncResult } from "../agent/sync";
 
@@ -44,10 +44,11 @@ function ago(sec: number | null, nowMs: number, tr: Tr): string {
 }
 
 function syncText(r: SyncResult, tr: Tr): string {
-  const bad = r.rejected.format + r.rejected.range + r.rejected.time;
+  const bad = r.skipped;
   return (
     tr(`догружено замеров: ${r.added}`, `samples loaded: ${r.added}`) +
     (bad ? tr(`, отброшено некорректных: ${bad}`, `, invalid dropped: ${bad}`) : "") +
+    (r.pending.length ? tr(`, недописанная строка в ${r.pending.join(", ")} — дочитаем позже`, `, unfinished line in ${r.pending.join(", ")} — will be read later`) : "") +
     (r.more ? tr(" · осталось ещё — нажмите снова", " · more remain — press again") : "")
   );
 }
@@ -87,7 +88,8 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
   const [meta, setMeta] = useState<AgentMeta | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [busy, setBusy] = useState<null | "status" | "install" | "remove" | "sync">(null);
-  const [ask, setAsk] = useState<null | "install" | "remove">(null);
+  const [ask, setAsk] = useState<null | "install" | "remove" | "pending">(null);
+  const [pending, setPending] = useState<string[]>([]);
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
   const [now, setNow] = useState(Date.now);
   const gen = useRef(0);
@@ -142,7 +144,7 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
       void agentStatus(server).then((s) => setStatus(s), () => {});
       if (r.ok) void syncNow(server).catch(() => {});
     });
-  const remove = () =>
+  const remove = (skipPending = false) =>
     step(
       "remove",
       async () => {
@@ -155,22 +157,41 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
           return r;
         };
         let synced = await full();
-        let res = await uninstallAgent(server, synced.cursor);
-        if (!res.ok && res.error === "unsynced") {
+        let res = await uninstallAgent(server, synced.cursor, skipPending);
+        for (let i = 0; i < 2 && !res.ok && res.error === "unsynced"; i++) {
           synced = await full();
-          res = await uninstallAgent(server, synced.cursor);
+          res = await uninstallAgent(server, synced.cursor, skipPending);
         }
         return { synced, res };
       },
       ({ synced, res }) => {
-        setAsk(null);
+        setAsk(!res.ok && res.error === "unsynced" && synced.pending.length > 0 && !skipPending ? "pending" : null);
+        setPending(synced.pending);
         const cronNote = res.detail.includes("cron unavailable") ? tr(" · crontab на сервере нет, задание не проверялось", " · no crontab on the server, the job was not checked") : "";
-        const pre = synced ? syncText(synced, tr) + " · " : tr("история перед удалением не догружена · ", "history was not loaded before removal · ");
-        setMsg(res.ok ? { bad: false, text: pre + tr("агент удалён", "agent removed") + cronNote } : { bad: true, text: pre + errText(res.error, tr) });
+        const pre = syncText(synced, tr) + " · ";
+        const kept = res.detail.includes("cron removed")
+          ? tr(" · задание cron снято", " · the cron job was removed")
+          : !res.ok && (res.error === "cron-check" || res.error === "cron-write")
+            ? tr(" · состояние crontab неизвестно — нажмите «Проверить»", " · the crontab state is unknown — press Check")
+            : tr(" · задание cron не тронуто, сбор продолжается", " · the cron job is untouched, collection continues");
+        setMsg(res.ok ? { bad: false, text: pre + tr("агент удалён", "agent removed") + cronNote } : { bad: true, text: pre + errText(res.error, tr) + kept });
         void agentStatus(server).then((s) => setStatus(s), () => setStatus(null));
       }
     );
+  const restore = () =>
+    step("install", () => installAgent(server), (r) => {
+      setMsg(r.ok ? { bad: false, text: tr("задание cron восстановлено, история сохранена", "the cron job is restored, history kept") } : { bad: true, text: errText(r.error, tr) });
+      void agentStatus(server).then((s) => setStatus(s), () => {});
+      if (r.ok) void syncNow(server).catch(() => {});
+    });
 
+  const skipped = (() => {
+    try {
+      return meta ? skippedLines(toCursor(meta.cursor)) : 0;
+    } catch {
+      return 0;
+    }
+  })();
   const installed = status ? status.installed : meta?.installed ?? false;
   const warn: string[] = [];
   if (status) {
@@ -226,6 +247,11 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
             <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void sync()}>
               {busy === "sync" ? tr("Догрузка…", "Loading…") : tr("Догрузить историю", "Load history")}
             </button>
+            {status?.installed && status.cron === "absent" && (
+              <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void restore()}>
+                {tr("Восстановить задание cron", "Restore the cron job")}
+              </button>
+            )}
             <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => setAsk("remove")}>
               {tr("Удалить агента…", "Remove agent…")}
             </button>
@@ -251,7 +277,17 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
       {ask === "remove" && (
         <Confirm title={tr(`Удалить агента с «${server.name}»?`, `Remove the agent from “${server.name}”?`)} action={tr("Удалить", "Remove")} busy={busy === "remove"} onOk={() => void remove()} onCancel={() => setAsk(null)} tr={tr}>
           <div>{tr("Nimbus сначала догрузит историю. Если хоть один файл или страница не прочитаны, удаление остановится и данные на сервере останутся. Затем будут удалены строка агента из crontab, файлы агента и замеры на сервере.", "Nimbus loads the history first. If any file or page is not read, the removal stops and the data on the server stays. Then the agent crontab line, the agent files and the samples on the server are removed.")}</div>
+          {skipped > 0 && (
+            <div style={{ color: "var(--yellow)" }}>{tr(`На сервере ${skipped} повреждённых строк, их нельзя загрузить. Чтобы сохранить исходник, скопируйте ${AGENT_DIR_SHOWN}/data до удаления.`, `The server has ${skipped} damaged lines that cannot be loaded. To keep the original, copy ${AGENT_DIR_SHOWN}/data before removal.`)}</div>
+          )}
+          <div>{tr("Пока проверка не пройдёт, задание cron не снимается и сбор продолжается.", "Until the check passes, the cron job stays and collection continues.")}</div>
           <div>{tr("Чужие строки crontab и чужие файлы не трогаются. Если строку агента изменили вручную, удаление остановится. История, уже загруженная в Nimbus, останется.", "Foreign crontab lines and foreign files are not touched. If the agent line was edited by hand, the removal stops. History already in Nimbus stays.")}</div>
+        </Confirm>
+      )}
+      {ask === "pending" && (
+        <Confirm title={tr("Удалить, пропустив недописанные строки?", "Remove, skipping unfinished lines?")} action={tr("Удалить с пропуском", "Remove and skip")} busy={busy === "remove"} onOk={() => void remove(true)} onCancel={() => setAsk(null)} tr={tr}>
+          <div>{tr(`Последняя строка в ${pending.join(", ")} так и не дописана, Nimbus не может её загрузить. Всё остальное загружено.`, `The last line in ${pending.join(", ")} was never finished and Nimbus cannot load it. Everything else is loaded.`)}</div>
+          <div>{tr(`Чтобы сохранить исходник, скопируйте ${AGENT_DIR_SHOWN}/data до удаления. Если файл изменится после проверки, удаление остановится.`, `To keep the original, copy ${AGENT_DIR_SHOWN}/data before removal. If the file changes after the check, the removal stops.`)}</div>
         </Confirm>
       )}
     </div>

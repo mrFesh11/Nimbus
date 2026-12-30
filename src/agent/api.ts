@@ -1,6 +1,6 @@
 import { ipc } from "../ipc";
 import type { ServerCfg } from "../types";
-import { INSTALL, STATUS, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap, type ActionResult, type AgentStatus } from "./protocol";
+import { FETCH_LIMIT, INSTALL, emptyCursor, STATUS, fetchScript, type Cursor, uninstallScript, parseAction, parseFetch, parseStatus, wrap, type ActionResult, type AgentStatus } from "./protocol";
 import { getMeta, markSynced, patchMeta, putSamples, type AgentMeta } from "./store";
 import { syncAgent, type SyncResult } from "./sync";
 
@@ -60,19 +60,19 @@ export function syncNow(s: ServerCfg): Promise<SyncResult> {
 }
 
 export async function installAgent(s: ServerCfg): Promise<ActionResult> {
-  const since = Math.floor(Date.now() / 1000) - 120;
   const res = parseAction((await ipc.exec(s, wrap(INSTALL))).out, "installed");
   if (!res.ok) return res;
   const now = Date.now();
-  const probe = parseFetch((await ipc.poll(s, wrap(fetchScript(since, 10, now)))).out, since, now);
-  if (!probe.ok || probe.samples.length === 0) return { ok: false, error: "probe", detail: res.detail };
+  const from = (await getMeta(s.id, targetOf(s))).cursor;
+  const probe = parseFetch((await ipc.poll(s, wrap(fetchScript(from, FETCH_LIMIT, now)))).out, from, now);
+  if (!probe.ok || !(probe.more || probe.samples.some((x) => x.ts * 1000 >= now - 300_000))) return { ok: false, error: "probe", detail: res.detail };
   await patchMeta(s.id, targetOf(s), { installed: true });
   return res;
 }
 
-export async function uninstallAgent(s: ServerCfg, cursor?: number): Promise<ActionResult> {
+export async function uninstallAgent(s: ServerCfg, cursor?: Cursor, skipPending = false): Promise<ActionResult> {
   const upTo = cursor ?? (await getMeta(s.id, targetOf(s))).cursor;
-  const res = parseAction((await ipc.exec(s, wrap(uninstallScript(upTo)))).out, "removed");
-  if (res.ok) await patchMeta(s.id, targetOf(s), { installed: false });
+  const res = parseAction((await ipc.exec(s, wrap(uninstallScript(upTo, Date.now(), skipPending)))).out, "removed");
+  if (res.ok) await patchMeta(s.id, targetOf(s), { installed: false, cursor: emptyCursor() });
   return res;
 }

@@ -1,16 +1,16 @@
 import { transact } from "../history";
-import type { RawSample } from "./protocol";
+import { emptyCursor, type Cursor, type RawSample } from "./protocol";
 
 export interface AgentMeta {
   id: string;
   target: string;
   installed: boolean;
-  cursor: number;
+  cursor: Cursor | number;
   lastSync: number | null;
   lastSample: number | null;
 }
 
-export const emptyMeta = (id: string, target = ""): AgentMeta => ({ id, target, installed: false, cursor: 0, lastSync: null, lastSample: null });
+export const emptyMeta = (id: string, target = ""): AgentMeta => ({ id, target, installed: false, cursor: emptyCursor(), lastSync: null, lastSample: null });
 
 export async function getMeta(id: string, target: string): Promise<AgentMeta> {
   let meta: AgentMeta | undefined;
@@ -43,7 +43,7 @@ export async function markSynced(id: string, target: string, now: number): Promi
   await patchMeta(id, target, { lastSync: now });
 }
 
-export async function putSamples(id: string, target: string, samples: RawSample[], cursor: number): Promise<void> {
+export async function putSamples(id: string, target: string, samples: RawSample[], cursor: Cursor): Promise<void> {
   await transact(["agent", "agentMeta"], "readwrite", (tx) => {
     const agent = tx.objectStore("agent");
     for (const s of samples) agent.put({ ...s, id });
@@ -57,7 +57,7 @@ export async function putSamples(id: string, target: string, samples: RawSample[
         ...old,
         id,
         target,
-        cursor: Math.max(old.cursor, cursor),
+        cursor,
         lastSample: last !== null ? Math.max(old.lastSample ?? 0, last) : old.lastSample,
       });
     };

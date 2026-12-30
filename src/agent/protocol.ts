@@ -54,11 +54,19 @@ printf 'v1\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s
   "$ts" "$ct" "$ci" "$mt" "$ma" "$dt" "$du" "$rx" "$tx" "$l1" "$l5" "$l15" "\${upt:--}" "\${bid:--}" "\${ncp:--}" >> "$f"
 case $(date +%M) in
   00|30)
-    find "$D/data" -type f -name '${DAY_FILE}' -mtime +${RETENTION_DAYS} -exec rm -f {} + 2>/dev/null
-    n=$(find "$D/data" -type f -name '${DAY_FILE}' | wc -l)
-    if [ "$n" -gt ${MAX_FILES} ]; then
-      find "$D/data" -type f -name '${DAY_FILE}' | sort | head -n $((n - ${MAX_FILES})) | while read -r x; do rm -f "$x"; done
-    fi
+    set +f
+    n=0
+    for x in "$D"/data/${DAY_FILE}; do
+      [ -f "$x" ] && [ ! -L "$x" ] || continue
+      if [ -n "$(find "$x" -prune -mtime +${RETENTION_DAYS} 2>/dev/null)" ]; then rm -f "$x"; else n=$((n + 1)); fi
+    done
+    k=$((n - ${MAX_FILES}))
+    for x in "$D"/data/${DAY_FILE}; do
+      [ "$k" -gt 0 ] || break
+      [ -f "$x" ] && [ ! -L "$x" ] || continue
+      rm -f "$x"; k=$((k - 1))
+    done
+    set -f
     ;;
 esac
 printf 'ok %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
@@ -77,10 +85,19 @@ W=$(mktemp -d 2>/dev/null) || { say err tmp; exit 0; }
 trap 'rm -rf "$W"' EXIT
 trap 'exit 1' HUP INT TERM
 links() {
-  for p in "$HOME/.local" "$HOME/.local/share" "$D" "$D/data" "$D/collect.sh" "$D/VERSION" "$D/state" "$D/.created" "$D/.collect.tmp" "$D/VERSION.tmp" "$D/state.tmp" "$D/.lock"; do
+  for p in "$HOME/.local" "$HOME/.local/share" "$D" "$D/data" "$D/collect.sh" "$D/VERSION" "$D/state" "$D/.created" "$D/.id" "$D/.collect.tmp" "$D/VERSION.tmp" "$D/state.tmp" "$D/.lock"; do
     [ -L "$p" ] && return 0
   done
   return 1
+}
+days() {
+  [ -d "$D/data" ] && [ ! -L "$D/data" ] || return 0
+  set +f
+  for x in "$D"/data/${DAY_FILE}; do
+    [ -f "$x" ] && [ ! -L "$x" ] && printf '%s\n' "$x"
+  done
+  set -f
+  return 0
 }
 ours() { [ -f "$D/VERSION" ] && [ ! -L "$D/VERSION" ] && grep -qx 'nimbus-agent [0-9][0-9]*' "$D/VERSION"; }
 lock() {
@@ -121,6 +138,11 @@ C=""
 mkdir -p "$D/data" || { say err mkdir; exit 0; }
 links && { say err symlink; exit 0; }
 [ -f "$D/.created" ] || printf '%s\\n' "$C" > "$D/.created"
+if [ ! -f "$D/.id" ]; then
+  I=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || I=""
+  case "$I" in ""|*[!A-Za-z0-9-]*) I="$(date +%s)-$" ;; esac
+  printf '%s\\n' "$I" > "$D/.id" || { say err write; exit 0; }
+fi
 rm -f "$D/.collect.tmp"
 cat > "$D/.collect.tmp" <<'NIMBUS_AGENT_EOF'
 ${COLLECTOR}NIMBUS_AGENT_EOF
@@ -138,7 +160,7 @@ cmp -s "$O" "$N" || replace "$O" "$N"
 crontab -l 2>/dev/null | grep -qxF -- "$L" || { say err cron-check; exit 0; }
 start=$(date +%s)
 probe() {
-  Z=$(find "$D/data" -type f -name '${DAY_FILE}' | sort | tail -1)
+  Z=$(days | tail -1)
   [ -n "$Z" ] && tail -1 "$Z" | awk -F '\\t' -v s="$start" 'NF==16 && $1=="v1" && $2+0>=s {ok=1} END{exit !ok}'
 }
 "$D/collect.sh" >/dev/null 2>&1
@@ -146,25 +168,26 @@ probe || { sleep 3; "$D/collect.sh" >/dev/null 2>&1; probe; } || { say err probe
 say ok installed
 `;
 
-export function uninstallScript(cursorSec: number | null, nowMs = Date.now()): string {
-  if (cursorSec !== null && !Number.isFinite(cursorSec)) throw new Error("bad-cursor");
+export function uninstallScript(cursor: Cursor | number | null, nowMs = Date.now(), skipPending = false): string {
   const guard =
-    cursorSec === null
+    cursor === null
       ? ""
-      : `if [ -d "$D/data" ]; then
-  [ -r "$D/data" ] && [ -x "$D/data" ] || { say err read; exit 0; }
-  set +f
-  for f in "$D"/data/${DAY_FILE}; do
-    [ -e "$f" ] || [ -L "$f" ] || continue
-    { [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && awk -F '\\t' -v c=${Math.max(0, Math.floor(cursorSec))} -v m=${Math.floor(nowMs / 1000) + 600} '$1=="v1" && NF>=3 && $2 ~ /^[0-9]+$/ && length($2)<=12 && $2+0>c && $2+0<=m {n++} END{print n+0}' "$f" > "$W/newer"; } 2>/dev/null || { say err read; exit 0; }
-    [ "$(cat "$W/newer")" = 0 ] || { say err unsynced; exit 0; }
-  done
-  set -f
-fi
+      : `for f in $F; do
+  n=\${f##*/}
+  want=$(mark "$n" ${skipPending ? 2 : 1})
+  sz=$(wc -c 2>/dev/null < "$f") || { say err read; exit 0; }
+  [ "$((sz))" -eq "$want" ] || { say err unsynced; exit 0; }
+done
 `;
-  return `${PRELUDE}
+  return `${PRELUDE}${cursor === null ? "" : markFn(cursor)}
 links && { say err symlink; exit 0; }
 if [ -e "$D" ]; then ours || { say err foreign-dir; exit 0; }; fi
+F=""
+if [ -d "$D" ]; then
+  lock || { say err busy; exit 0; }
+  [ ! -d "$D/data" ] || { [ -r "$D/data" ] && [ -x "$D/data" ]; } || { say err read; exit 0; }
+  F=$(days)
+${guard}fi
 if command -v crontab >/dev/null 2>&1; then
   O="$W/old"; N="$W/new"
   readcron "$O" || { say err cron-read; exit 0; }
@@ -181,11 +204,10 @@ else
   say cron unavailable
 fi
 [ -d "$D" ] || { say ok absent; exit 0; }
-lock || { say err busy; exit 0; }
-${guard}P=" $(cat "$D/.created" 2>/dev/null) "
+P=" $(cat "$D/.created" 2>/dev/null) "
 rm -f "$D/collect.sh" "$D/.collect.tmp"
-find "$D/data" -type f -name '${DAY_FILE}' -exec rm -f {} + 2>/dev/null
-rm -f "$D/state" "$D/state.tmp" "$D/VERSION.tmp" "$D/.created"
+for f in $F; do rm -f "$f"; done
+rm -f "$D/state" "$D/state.tmp" "$D/VERSION.tmp" "$D/.created" "$D/.id"
 rmdir "$D/data" 2>/dev/null
 rm -f "$D/VERSION"
 rmdir "$D/.lock" 2>/dev/null
@@ -226,41 +248,108 @@ else
 fi
 [ -f "$D/state" ] && [ ! -L "$D/state" ] && say state "$(head -1 "$D/state")"
 if [ -d "$D/data" ] && [ ! -L "$D/data" ]; then
-  say files "$(find "$D/data" -type f -name '${DAY_FILE}' | wc -l)"
-  say bytes "$(find "$D/data" -type f -name '${DAY_FILE}' -exec cat {} + 2>/dev/null | wc -c)"
-  F=$(find "$D/data" -type f -name '${DAY_FILE}' | sort | head -1)
-  Z=$(find "$D/data" -type f -name '${DAY_FILE}' | sort | tail -1)
+  say files "$(days | wc -l)"
+  say bytes "$(days | while read -r x; do cat "$x"; done 2>/dev/null | wc -c)"
+  F=$(days | head -1)
+  Z=$(days | tail -1)
   [ -n "$F" ] && say first "$(head -1 "$F" | cut -f2)"
   [ -n "$Z" ] && say last "$(tail -1 "$Z" | cut -f2)"
 fi
 say end
 `;
 
-export function dayNames(sinceSec: number, nowMs: number): string[] {
-  const day = 86400_000;
-  const from = Math.max(sinceSec * 1000, nowMs - RETENTION_DAYS * day) - day;
-  const out: string[] = [];
-  for (let t = Math.floor(from / day) * day; t <= nowMs + day; t += day)
-    out.push(new Date(t).toISOString().slice(0, 10).replace(/-/g, ""));
+export interface FileMark {
+  off: number;
+  seen: number;
+  bad: number;
+}
+
+export interface Cursor {
+  id: string;
+  files: Record<string, FileMark>;
+}
+
+export const emptyCursor = (): Cursor => ({ id: "", files: {} });
+
+const FILE_NAME = /^\d{8}\.tsv$/;
+const offset = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+const INSTALL_ID = /^[A-Za-z0-9-]{0,64}$/;
+
+export function toCursor(c: unknown): Cursor {
+  if (typeof c === "number") {
+    if (!Number.isFinite(c)) throw new Error("bad-cursor");
+    return emptyCursor();
+  }
+  if (!c || typeof c !== "object") throw new Error("bad-cursor");
+  const { id, files } = c as Partial<Cursor>;
+  if (typeof id !== "string" || !INSTALL_ID.test(id) || !files || typeof files !== "object") throw new Error("bad-cursor");
+  const out: Cursor = { id, files: {} };
+  for (const [name, m] of Object.entries(files)) {
+    if (!FILE_NAME.test(name) || !m || !offset(m.off) || !offset(m.seen) || !offset(m.bad) || m.seen < m.off) throw new Error("bad-cursor");
+    out.files[name] = { off: m.off, seen: m.seen, bad: m.bad };
+  }
   return out;
 }
 
-export function fetchScript(sinceSec: number, limit: number, nowMs: number): string {
-  const since = Math.max(0, Math.floor(sinceSec));
-  const lim = Math.max(1, Math.min(FETCH_LIMIT + 1, Math.floor(limit)));
-  return `${PRELUDE}
+export const pendingFiles = (c: Cursor): string[] => Object.keys(c.files).filter((n) => c.files[n].seen > c.files[n].off);
+export const skippedLines = (c: Cursor): number => Object.values(c.files).reduce((n, m) => n + m.bad, 0);
+
+function markFn(cursor: Cursor | number): string {
+  const c = toCursor(cursor);
+  const arms = Object.keys(c.files)
+    .sort()
+    .map((n) => `  ${n}) [ "$2" = 2 ] && echo ${c.files[n].seen} || echo ${c.files[n].off} ;;\n`)
+    .join("");
+  return `ID=$(head -n 1 "$D/.id" 2>/dev/null)
+case "$ID" in *[!A-Za-z0-9-]*) ID=invalid ;; esac
+mark() {
+  [ "$ID" = "${c.id}" ] || { echo 0; return 0; }
+  case "$1" in
+${arms}  *) echo 0 ;;
+  esac
+}
+`;
+}
+
+export function fetchScript(cursor: Cursor | number, limit: number, nowMs: number): string {
+  const lim = Math.max(1, Math.min(FETCH_LIMIT, Math.floor(limit)));
+  return `${PRELUDE}${markFn(cursor)}
 { [ -L "$D" ] || [ -L "$D/data" ]; } && { say err symlink; exit 0; }
 [ -d "$D/data" ] || { say none; exit 0; }
 [ -r "$D/data" ] && [ -x "$D/data" ] || { say err read; exit 0; }
-: > "$W/rows" || { say err tmp; exit 0; }
-for d in ${dayNames(since, nowMs).join(" ")}; do
-  f="$D/data/$d.tsv"
-  [ -e "$f" ] || [ -L "$f" ] || continue
-  { [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && awk -F '\\t' -v s=${since} '$1=="v1" && NF>=3 && $2 ~ /^[0-9]+$/ && length($2)<=12 && $2+0>s' "$f" >> "$W/rows"; } 2>/dev/null || { say err read "$d"; exit 0; }
-done
-sort -t "$(printf '\\t')" -k2,2n "$W/rows" > "$W/sorted" 2>/dev/null || { say err read; exit 0; }
+left=${lim}; more=0
+F=$(days)
 say begin
-head -n ${lim} "$W/sorted" || { say err read; exit 0; }
+say id "$ID"
+for f in $F; do
+  n=\${f##*/}
+  off=$(mark "$n" 1)
+  sz=$(wc -c 2>/dev/null < "$f") || { say err read "$n"; exit 0; }
+  sz=$((sz))
+  [ "$off" -le "$sz" ] || off=0
+  if [ "$off" -eq "$sz" ] || [ "$left" -le 0 ]; then
+    [ "$off" -lt "$sz" ] && more=1
+    say file "$n" "$off" "$off" "$sz" 0
+    continue
+  fi
+  tail -c +$((off + 1)) 2>/dev/null "$f" > "$W/c" || { say err read "$n"; exit 0; }
+  nl=$(tr -cd '\\n' < "$W/c" | wc -c); nl=$((nl))
+  take=$nl
+  [ "$take" -gt "$left" ] && { take=$left; more=1; }
+  head -n "$take" "$W/c" > "$W/t" || { say err read "$n"; exit 0; }
+  tb=$(wc -c < "$W/t"); tb=$((tb))
+  cs=$(wc -c < "$W/c"); cs=$((cs))
+  say file "$n" "$off" $((off + tb)) $((off + cs)) "$take"
+  sed 's/^/|/' "$W/t" || { say err read "$n"; exit 0; }
+  if [ "$take" -eq "$nl" ] && [ "$cs" -gt "$tb" ]; then
+    say tail
+    tail -c +$((tb + 1)) "$W/c" | dd bs=512 count=1 2>/dev/null | tr -d '\\n' | sed 's/^/|/'
+    echo
+  fi
+  left=$((left - take))
+done
+[ "$more" = 1 ] && say more
 say end
 `;
 }
@@ -401,32 +490,85 @@ export interface FetchBatch {
   ok: boolean;
   samples: RawSample[];
   rejected: Record<Reject, number>;
+  skipped: number;
+  pending: number;
   lines: number;
-  next: number;
+  more: boolean;
+  next: Cursor;
 }
 
-export function parseFetch(out: string, sinceSec: number, nowMs: number): FetchBatch {
+export function parseFetch(out: string, cursor: Cursor | number, nowMs: number): FetchBatch {
+  const prev = toCursor(cursor);
+  const rejected: Record<Reject, number> = { format: 0, time: 0, range: 0 };
+  const fail: FetchBatch = { ok: false, samples: [], rejected, skipped: 0, pending: 0, lines: 0, more: false, next: prev };
   const lines = out.split("\n");
+  if (lines.some((l) => l.startsWith(`${MARK} err`))) return fail;
+  if (lines.includes(`${MARK} none`)) return { ...fail, ok: true, next: emptyCursor() };
   const b = lines.indexOf(`${MARK} begin`);
   const e = lines.lastIndexOf(`${MARK} end`);
-  const rejected: Record<Reject, number> = { format: 0, time: 0, range: 0 };
-  if (lines.some((l) => l.startsWith(`${MARK} err`))) return { ok: false, samples: [], rejected, lines: 0, next: sinceSec };
-  if (lines.includes(`${MARK} none`)) return { ok: true, samples: [], rejected, lines: 0, next: sinceSec };
-  if (b < 0 || e < b) return { ok: false, samples: [], rejected, lines: 0, next: sinceSec };
-  const body = lines.slice(b + 1, e).filter((l) => l !== "");
+  if (b < 0 || e < b) return fail;
+  const next: Cursor = { id: "", files: {} };
+  let idSeen = false;
   const seen = new Set<number>();
   const samples: RawSample[] = [];
-  let next = sinceSec;
-  for (const l of body) {
-    const raw = /^v1\t(\d{1,12})\t/.exec(l);
-    if (raw && Number(raw[1]) * 1000 <= nowMs + 600_000) next = Math.max(next, Number(raw[1]));
-    const s = parseSample(l, nowMs);
-    if (typeof s === "string") rejected[s]++;
-    else if (s.ts > sinceSec && !seen.has(s.ts)) {
+  let skipped = 0;
+  let pending = 0;
+  let count = 0;
+  let more = false;
+  let file: { name: string; want: number; got: number; mark: FileMark } | null = null;
+  let tail = false;
+  const closed = () => !file || file.got === file.want;
+  for (const l of lines.slice(b + 1, e)) {
+    if (l.startsWith(MARK + " ")) {
+      if (!closed() || tail) return fail;
+      const id = /^@NA@ id ([A-Za-z0-9-]{0,64})$/.exec(l);
+      if (id) {
+        if (idSeen || file) return fail;
+        idSeen = true;
+        next.id = id[1];
+        continue;
+      }
+      const m = /^@NA@ file (\d{8}\.tsv) (\d{1,15}) (\d{1,15}) (\d{1,15}) (\d{1,9})$/.exec(l);
+      if (m) {
+        const [from, to, size, n] = [m[2], m[3], m[4], m[5]].map(Number);
+        if (!idSeen) return fail;
+        const was = next.id === prev.id ? prev.files[m[1]] : undefined;
+        const old = was?.off ?? 0;
+        if ((from !== old && from !== 0) || to < from || size < to || next.files[m[1]]) return fail;
+        const mark = { off: to, seen: size, bad: from === old && from > 0 ? was?.bad ?? 0 : 0 };
+        next.files[m[1]] = mark;
+        file = { name: m[1], want: n, got: 0, mark };
+      } else if (l === `${MARK} tail`) {
+        if (!file) return fail;
+        tail = true;
+      } else if (l === `${MARK} more`) more = true;
+      else return fail;
+      continue;
+    }
+    if (tail) {
+      if (!l.startsWith("|") && l !== "") return fail;
+      tail = false;
+      pending++;
+      rejected.format++;
+      continue;
+    }
+    if (!l.startsWith("|") || !file || file.got >= file.want) {
+      if (l === "") continue;
+      return fail;
+    }
+    file.got++;
+    count++;
+    const s = parseSample(l.slice(1), nowMs);
+    if (typeof s === "string") {
+      rejected[s]++;
+      skipped++;
+      file.mark.bad++;
+    } else if (!seen.has(s.ts)) {
       seen.add(s.ts);
       samples.push(s);
     }
   }
+  if (!closed() || tail) return fail;
   samples.sort((x, y) => x.ts - y.ts);
-  return { ok: true, samples, rejected, lines: body.length, next };
+  return { ok: true, samples, rejected, skipped, pending, lines: count, more, next };
 }
