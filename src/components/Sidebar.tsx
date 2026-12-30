@@ -63,6 +63,10 @@ export function Sidebar(p: SidebarProps) {
           {t("Дашборд")}
         </span>
         <span style={{ color: "var(--dimmer)" }}>·</span>
+        <button type="button" className="live-link" onClick={() => p.onOpenTab(null, "metrics")}>
+          {t("Метрики")}
+        </button>
+        <span style={{ color: "var(--dimmer)" }}>·</span>
         <span style={{ fontSize: 11, color: "var(--dim)", cursor: "pointer" }} onClick={p.onImport}>
           {t("Импорт ssh-config")}
         </span>

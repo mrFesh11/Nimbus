@@ -11,6 +11,7 @@ export const connKey = (s: ServerCfg): string =>
   [s.host, s.port, s.user, s.auth, s.keyPath, s.jump ? JSON.stringify(s.jump) : ""].join("|");
 
 export interface PollDeps {
+  archive?: (id: string, metrics: ReturnType<typeof parseMetrics>) => void;
   fetch: (s: ServerCfg, cmd: string) => Promise<{ out: string; ms: number }>;
   publish: (runtimes: Record<string, Runtime>) => void;
   settings: () => Settings;
@@ -160,6 +161,7 @@ export class PollEngine {
         return;
       }
       const m = parseMetrics(res.out, rt.metrics);
+      this.deps.archive?.(s.id, m);
       const cfg = this.deps.settings();
       if (prevStatus === "offline" && !woke && cfg.notifyOffline)
         this.deps.notify(`🟢 ${s.name}`, "Сервер снова онлайн");

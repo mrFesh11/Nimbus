@@ -117,6 +117,7 @@ export const RU_EN: Record<string, string> = {
   "Узел доступа": "Access node",
   "Панель Remnawave": "Remnawave panel",
   "Здоровье": "Health",
+  "Метрики": "Metrics",
   "Демо": "Demo",
   "Демо: разбор инцидента": "Demo: incident walkthrough",
   "Демо-проект": "Demo project",

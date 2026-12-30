@@ -1,3 +1,6 @@
+import { record, forget, prune } from "./history";
+import { AgentAuto } from "./agent/auto";
+import { invalidateAgent, metaOf, syncNow } from "./agent/api";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { guarded } from "./navGuard";
 import { setCloseNotice } from "./windowEvents";
@@ -30,6 +33,7 @@ import { ImportModal } from "./components/ImportModal";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { SettingsModal } from "./components/SettingsModal";
 import { Dashboard } from "./components/Dashboard";
+import { LiveMetrics } from "./components/LiveMetrics";
 import { HealthView } from "./components/HealthView";
 import { parseAuthError } from "./authFlow";
 import { PaneMemory } from "./paneMemory";
@@ -243,6 +247,17 @@ function AppInner() {
       .catch(() => {});
   }, [loaded, panelsReady, tabs]);
 
+  const historyError = useCallback(() => toastThrottled("Не удалось обновить локальную историю метрик"), [toastThrottled]);
+  const historyErrorRef = useRef(historyError);
+  historyErrorRef.current = historyError;
+  useEffect(() => {
+    if (!loaded || typeof indexedDB === "undefined") return;
+    const clean = () => void prune().catch(historyErrorRef.current);
+    clean();
+    const timer = setInterval(clean, 3600000);
+    return () => clearInterval(timer);
+  }, [loaded]);
+
   const handleAuthRef = useRef(handleAuthError);
   handleAuthRef.current = handleAuthError;
   const engine = useMemo(
@@ -250,12 +265,28 @@ function AppInner() {
       new PollEngine({
         fetch: (s, cmd) => ipc.poll(s, cmd),
         publish: setRuntimes,
+        archive: (id, m) => void record(id, m).catch(historyErrorRef.current),
         settings: () => settingsRef.current,
         notify: (title, body) => void notify(title, body),
         friendly: (s, e) => handleAuthRef.current(s, e),
       }),
     [notify]
   );
+
+  const agentAuto = useMemo(
+    () =>
+      new AgentAuto({
+        installed: (s) => metaOf(s).then((m) => m.installed),
+        sync: syncNow,
+        key: (s) => JSON.stringify([s.id, connKey(s)]),
+        onError: () => toastThrottled("Не удалось догрузить историю агента"),
+      }),
+    [toastThrottled]
+  );
+  useEffect(() => {
+    if (!loaded || typeof indexedDB === "undefined") return;
+    agentAuto.tick(serversRef.current, runtimes, Date.now());
+  }, [loaded, runtimes, agentAuto]);
 
   const pollServer = useCallback(async (s: ServerCfg, withDocker?: boolean) => {
     const docker = withDocker ?? tabsRef.current.some((t) => t.serverId === s.id && t.mode === "overview");
@@ -357,6 +388,11 @@ function AppInner() {
     const prev = serversRef.current.find((s) => s.id === cfg.id);
     if (prev && (hasPanels(detachedRef.current, cfg.id) || detaching(cfg.id)) && connChanged(prev, cfg)) await ipc.panelCloseServer(cfg.id).catch(() => {});
     if (renew) await Promise.all(termTabs.map((x) => ipc.termClose(x.id).catch(() => {})));
+    const old = serversRef.current.find(s => s.id === cfg.id);
+    if (old && (old.host !== cfg.host || old.port !== cfg.port || old.user !== cfg.user)) {
+      invalidateAgent(cfg.id);
+      if (old.host !== cfg.host || old.port !== cfg.port) void forget(cfg.id).catch(historyErrorRef.current);
+    }
     const act = saveAction(engine.save(cfg));
     if (act.disconnect) await ipc.disconnect(cfg.id, cfg).catch(() => {});
     setServers((ss) => {
@@ -400,7 +436,9 @@ function AppInner() {
     const r = removeServerTabs(tabsRef.current, activeTabIdRef.current, id);
     setTabs(r.tabs);
     setActiveTabId(r.activeId);
+    invalidateAgent(id);
     engine.remove(id);
+    void forget(id).catch(historyErrorRef.current);
     setServerModal(null);
     ipc.disconnect(id).catch(() => {});
   }), [engine, giveBack, detaching]);
@@ -479,6 +517,12 @@ function AppInner() {
           onOpen={(id) => openTab(id, "overview")}
           onReorder={setServerOrder}
         />;
+    if (view === "metrics") return (
+      <LiveMetrics pollIntervalSec={settings.pollIntervalSec} servers={shownServers} runtimes={runtimes}
+        thresholds={{ cpu: settings.cpuThreshold, ram: settings.ramThreshold, disk: settings.diskThreshold }}
+        onOpen={(id) => openTab(id, "overview")}
+        onRefresh={(server) => void pollServer(server)} />
+    );
     if (view === "health") return <HealthView toast={toast} />;
     if (activeTab.mode !== "terminal" && !viewServer && activeTab.mode !== "snippets") return null;
     if (!panelsReady && view === "overview") return null;
@@ -520,7 +564,7 @@ function AppInner() {
       default:
         return null;
     }
-  }, [panelsReady, activeTab?.id, view, viewServer, runtimes, snippets, servers, shownServers, pollServer, toast, openTab, detached, detachTab, showPanel, giveBack]);
+  }, [panelsReady, activeTab?.id, view, viewServer, settings, runtimes, snippets, servers, shownServers, pollServer, toast, openTab, detached, detachTab, showPanel, giveBack]);
 
   return (
     <div className="app">
@@ -617,6 +661,7 @@ function AppInner() {
 
       {palette && (
         <Palette
+          onMetrics={() => openTab(null, "metrics")}
           servers={shownServers}
           runtimes={runtimes}
           onClose={() => setPalette(false)}

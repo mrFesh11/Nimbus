@@ -1,0 +1,249 @@
+import { useEffect, useRef, useState } from "react";
+import type { ServerCfg } from "../types";
+import { fmtBytes } from "../metrics";
+import { agentStatus, installAgent, metaOf, syncNow, uninstallAgent } from "../agent/api";
+import { AGENT_DIR_SHOWN, DAY_FILE_LIMIT, RETENTION_DAYS, type AgentStatus } from "../agent/protocol";
+import type { AgentMeta } from "../agent/store";
+import type { SyncResult } from "../agent/sync";
+
+type Tr = (ru: string, en: string) => string;
+
+const ERRORS: Record<string, [string, string]> = {
+  home: ["у пользователя нет домашнего каталога", "the user has no home directory"],
+  "home-chars": ["путь домашнего каталога содержит символы, небезопасные для cron", "the home path has characters unsafe for cron"],
+  "not-linux": ["агент работает только на Linux", "the agent runs on Linux only"],
+  "no-proc": ["нет доступа к /proc", "/proc is not readable"],
+  "no-crontab": ["на сервере нет crontab", "crontab is not available on the server"],
+  symlink: ["в путях агента есть символические ссылки — ничего не менялось", "the agent paths contain symlinks — nothing was changed"],
+  "foreign-dir": ["каталог агента занят чужими файлами — ничего не менялось", "the agent directory holds foreign files — nothing was changed"],
+  "cron-read": ["не удалось прочитать crontab — ничего не менялось", "could not read crontab — nothing was changed"],
+  "cron-modified": ["строка агента в crontab изменена вручную — проверьте её сами", "the agent crontab line was edited by hand — check it yourself"],
+  "cron-changed": ["crontab изменился во время операции — повторите", "crontab changed during the operation — try again"],
+  "cron-verify": ["проверка нового crontab не прошла — ничего не записано", "the new crontab failed verification — nothing was written"],
+  "cron-write": ["не удалось записать crontab", "could not write crontab"],
+  "cron-check": ["crontab после записи не совпал с ожидаемым", "crontab did not match after writing"],
+  mkdir: ["не удалось создать каталог агента", "could not create the agent directory"],
+  write: ["не удалось записать файлы агента", "could not write the agent files"],
+  tmp: ["не удалось создать временный каталог", "could not create a temporary directory"],
+  probe: ["агент записан, но пробный замер не прочитан — удалите его или проверьте cron", "the agent was written but the test sample was not read — remove it or check cron"],
+  left: ["задание снято, но в каталоге агента остались чужие файлы — они не тронуты", "the job was removed, but foreign files remain in the agent directory — left untouched"],
+  "backup": ["Удаление остановлено. Не удалось догрузить историю. Проверьте соединение и повторите.", "Removal stopped. History sync was incomplete. Check your connection and retry."],
+  "no-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
+  "bad-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
+};
+
+const errText = (code: string, tr: Tr) => (ERRORS[code] ? tr(...ERRORS[code]) : tr(`ошибка: ${code}`, `error: ${code}`));
+const failText = (e: unknown, tr: Tr) => (e instanceof Error && ERRORS[e.message] ? errText(e.message, tr) : tr("SSH-команда не выполнилась", "the SSH command failed"));
+
+function ago(sec: number | null, nowMs: number, tr: Tr): string {
+  if (sec === null) return tr("замеров нет", "no samples");
+  const m = Math.max(0, Math.round((nowMs / 1000 - sec) / 60));
+  return m < 1 ? tr("меньше минуты назад", "under a minute ago") : m < 120 ? tr(`${m} мин назад`, `${m} min ago`) : tr(`${Math.round(m / 60)} ч назад`, `${Math.round(m / 60)} h ago`);
+}
+
+function syncText(r: SyncResult, tr: Tr): string {
+  const bad = r.rejected.format + r.rejected.range + r.rejected.time;
+  return (
+    tr(`догружено замеров: ${r.added}`, `samples loaded: ${r.added}`) +
+    (bad ? tr(`, отброшено некорректных: ${bad}`, `, invalid dropped: ${bad}`) : "") +
+    (r.more ? tr(" · осталось ещё — нажмите снова", " · more remain — press again") : "")
+  );
+}
+
+function Confirm({ title, children, action, busy, onOk, onCancel, tr }: {
+  title: string; children: React.ReactNode; action: string; busy: boolean; onOk: () => void; onCancel: () => void; tr: Tr;
+}) {
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!busy) cancel.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy]);
+  return (
+    <div className="overlay" style={{ zIndex: 110 }} onClick={() => !busy && onCancel()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} style={{ width: 520, maxWidth: "95vw", maxHeight: "92vh", overflowY: "auto" }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <span style={{ fontWeight: 600 }}>{title}</span>
+          <span style={{ flex: 1 }} />
+          <button type="button" className="modal-x" style={{ background: "none", border: 0 }} aria-label={tr("Закрыть", "Close")} onClick={() => !busy && onCancel()}>×</button>
+        </div>
+        <div style={{ padding: 18, fontSize: 12.5, lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 8 }}>{children}</div>
+        <div className="modal-foot">
+          <span style={{ flex: 1 }} />
+          <button type="button" ref={cancel} className="btn-text" style={{ background: "none", border: 0 }} disabled={busy} onClick={onCancel}>{tr("Отмена", "Cancel")}</button>
+          <button type="button" className={"btn-accent" + (busy ? " disabled" : "")} style={{ border: 0 }} disabled={busy} onClick={onOk}>
+            {busy ? "…" : action}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: boolean; tr: Tr }) {
+  const [meta, setMeta] = useState<AgentMeta | null>(null);
+  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [busy, setBusy] = useState<null | "status" | "install" | "remove" | "sync">(null);
+  const [ask, setAsk] = useState<null | "install" | "remove">(null);
+  const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const gen = useRef(0);
+  const ident = `${server.id}|${server.host}|${server.port}|${server.user}`;
+
+  const reloadMeta = () => {
+    const g = gen.current;
+    if (typeof indexedDB === "undefined") return;
+    metaOf(server).then((m) => g === gen.current && setMeta(m), () => g === gen.current && setMeta(null));
+  };
+
+  useEffect(() => {
+    gen.current++;
+    setStatus(null);
+    setMsg(null);
+    setAsk(null);
+    setBusy(null);
+    reloadMeta();
+  }, [ident]);
+
+  useEffect(() => {
+    const iv = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(iv);
+  }, []);
+
+  const step = async <T,>(kind: NonNullable<typeof busy>, work: () => Promise<T>, done: (r: T) => void) => {
+    const g = gen.current;
+    setBusy(kind);
+    setMsg(null);
+    try {
+      const r = await work();
+      if (g === gen.current) done(r);
+    } catch (e) {
+      if (g === gen.current) setMsg({ bad: true, text: failText(e, tr) });
+    } finally {
+      if (g === gen.current) {
+        setBusy(null);
+        reloadMeta();
+      }
+    }
+  };
+
+  const check = () => step("status", () => agentStatus(server), setStatus);
+  const sync = () =>
+    step("sync", () => syncNow(server), (r) => {
+      setMsg({ bad: false, text: syncText(r, tr) });
+    });
+  const install = () =>
+    step("install", () => installAgent(server), (r) => {
+      setAsk(null);
+      setMsg(r.ok ? { bad: false, text: tr("агент установлен, пробный замер прочитан", "agent installed, test sample read") } : { bad: true, text: errText(r.error, tr) });
+      void agentStatus(server).then((s) => setStatus(s), () => {});
+      if (r.ok) void syncNow(server).catch(() => {});
+    });
+  const remove = () =>
+    step(
+      "remove",
+      async () => {
+        let synced: SyncResult | null = null;
+        synced = await syncNow(server).catch(() => null);
+        if (!synced || synced.more) {
+          setAsk(null);
+          throw new Error("backup");
+        }
+        return { synced, res: await uninstallAgent(server) };
+      },
+      ({ synced, res }) => {
+        setAsk(null);
+        const cronNote = res.detail.includes("cron unavailable") ? tr(" · crontab на сервере нет, задание не проверялось", " · no crontab on the server, the job was not checked") : "";
+        const pre = synced ? syncText(synced, tr) + " · " : tr("история перед удалением не догружена · ", "history was not loaded before removal · ");
+        setMsg(res.ok ? { bad: false, text: pre + tr("агент удалён", "agent removed") + cronNote } : { bad: true, text: pre + errText(res.error, tr) });
+        void agentStatus(server).then((s) => setStatus(s), () => setStatus(null));
+      }
+    );
+
+  const installed = status ? status.installed : meta?.installed ?? false;
+  const warn: string[] = [];
+  if (status) {
+    if (!status.supported) warn.push(tr("сервер не Linux или нет /proc — агент недоступен", "not Linux or no /proc — the agent is unavailable"));
+    if (status.links) warn.push(tr("в путях агента есть символические ссылки", "the agent paths contain symlinks"));
+    if (status.installed && status.cron === "absent") warn.push(tr("файлы есть, но задания в crontab нет — замеры не идут", "files exist but there is no crontab job — no samples are taken"));
+    if (status.cron === "modified") warn.push(tr("строка агента в crontab изменена вручную", "the agent crontab line was edited by hand"));
+    if (status.cron === "unreadable") warn.push(tr("crontab не читается", "crontab is not readable"));
+    if (status.installed && status.crond === "notfound") warn.push(tr("процесс cron не найден — замеры могут не идти", "no cron process found — samples may not be taken"));
+    if (status.state.kind === "full") warn.push(tr("дневной лимит файла достигнут — замеры до конца суток пропущены", "daily file limit reached — samples skipped until the day ends"));
+    if (status.installed && status.last !== null && Date.now() / 1000 - status.last > 600) warn.push(tr("последний замер старше 10 минут", "the last sample is older than 10 minutes"));
+  }
+  const dis = !online || busy !== null;
+
+  return (
+    <div className="card" style={{ gap: 8 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <span className="card-label" style={{ flex: 1 }}>{tr("Агент Nimbus (необязательно)", "Nimbus Agent (optional)")}</span>
+        <span className="mono" style={{ fontSize: 11, color: installed ? "var(--accent)" : "var(--dim)" }}>
+          {status ? (installed ? `v${status.version} · ${tr("установлен", "installed")}` : tr("не установлен", "not installed")) : meta?.installed ? tr("установлен (по последней проверке)", "installed (as last checked)") : tr("не проверялся", "not checked")}
+        </span>
+      </div>
+      <div className="card-sub">
+        {tr(
+          "Замеры раз в минуту по cron пользователя, пока ваш компьютер выключен. Без root и открытых портов, хранит 31 день. Без агента Nimbus работает как обычно.",
+          "One sample per minute from the user's cron while your computer is off. No root, no open ports, keeps 31 days. Nimbus works as usual without it."
+        )}
+      </div>
+      {status && status.installed && (
+        <div className="card-sub mono">
+          {tr("последний замер", "last sample")}: {ago(status.last, now, tr)} · {tr("файлов", "files")} {status.files} · {fmtBytes(status.bytes)} · cron {status.cron}
+        </div>
+      )}
+      {meta?.lastSync && (
+        <div className="card-sub mono">
+          {tr("история догружена", "history loaded")}: {ago(Math.floor(meta.lastSync / 1000), now, tr)}
+          {meta.lastSample ? ` · ${tr("последний замер в Nimbus", "latest sample in Nimbus")}: ${ago(meta.lastSample, now, tr)}` : ""}
+        </div>
+      )}
+      {warn.map((w) => (
+        <div key={w} className="mono" style={{ fontSize: 10.5, color: "var(--yellow)" }}>{w}</div>
+      ))}
+      {msg && (
+        <div role="status" className="mono" style={{ fontSize: 10.5, color: msg.bad ? "var(--red)" : "var(--muted)" }}>{msg.text}</div>
+      )}
+      {!online && <div className="card-sub">{tr("сервер не в сети — действия с агентом недоступны", "the server is offline — agent actions are unavailable")}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void check()}>
+          {busy === "status" ? tr("Проверка…", "Checking…") : tr("Проверить", "Check")}
+        </button>
+        {installed ? (
+          <>
+            <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void sync()}>
+              {busy === "sync" ? tr("Догрузка…", "Loading…") : tr("Догрузить историю", "Load history")}
+            </button>
+            <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => setAsk("remove")}>
+              {tr("Удалить агента…", "Remove agent…")}
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis || (status !== null && !status.supported)} aria-disabled={dis} onClick={() => setAsk("install")}>
+            {tr("Установить агента…", "Install agent…")}
+          </button>
+        )}
+      </div>
+      {ask === "install" && (
+        <Confirm title={tr(`Установить агента на «${server.name}»?`, `Install the agent on “${server.name}”?`)} action={tr("Установить", "Install")} busy={busy === "install"} onOk={() => void install()} onCancel={() => setAsk(null)} tr={tr}>
+          <div>{tr(`Будет создан каталог ${AGENT_DIR_SHOWN} пользователя ${server.user}: collect.sh, VERSION, state, .created и data/ДАТА.tsv. Если нет ~/.local или ~/.local/share — они тоже будут созданы и удалены вместе с агентом, если останутся пустыми.`, `The directory ${AGENT_DIR_SHOWN} of user ${server.user} will be created: collect.sh, VERSION, state, .created and data/DATE.tsv. Missing ~/.local or ~/.local/share are created too and removed with the agent if left empty.`)}</div>
+          <div>{tr("В crontab этого пользователя добавится одна строка:", "One line is added to this user's crontab:")}</div>
+          <div className="mono" style={{ fontSize: 11, background: "var(--border2)", padding: "6px 8px", borderRadius: 6, wordBreak: "break-all" }}>
+            {`* * * * * ${AGENT_DIR_SHOWN}/collect.sh >/dev/null 2>&1 # nimbus-agent`}
+          </div>
+          <div>{tr("Остальные строки crontab не меняются: если crontab не читается, изменился во время установки или уже содержит изменённую строку агента — установка отменяется.", "Other crontab lines are not changed: if crontab cannot be read, changes during install or already has an edited agent line, the install is cancelled.")}</div>
+          <div>{tr(`Агент читает /proc и df, работает от имени SSH-пользователя без повышения прав, не открывает порты и не ходит в сеть. Хранит ${RETENTION_DAYS} день, не больше ${Math.round(DAY_FILE_LIMIT / 1000)} КБ в сутки. Nimbus забирает замеры по этому же SSH.`, `The agent reads /proc and df, runs as the SSH user without elevation, opens no ports and makes no network connections. Keeps ${RETENTION_DAYS} days, at most ${Math.round(DAY_FILE_LIMIT / 1000)} KB per day. Nimbus fetches the samples over this same SSH.`)}</div>
+          <div>{tr("Успех будет показан только после пробного замера.", "Success is shown only after a test sample is read.")}</div>
+        </Confirm>
+      )}
+      {ask === "remove" && (
+        <Confirm title={tr(`Удалить агента с «${server.name}»?`, `Remove the agent from “${server.name}”?`)} action={tr("Удалить", "Remove")} busy={busy === "remove"} onOk={() => void remove()} onCancel={() => setAsk(null)} tr={tr}>
+          <div>{tr("Nimbus сначала догрузит историю. Если синхронизация прервётся, удаление остановится. Затем будут удалены строка агента из crontab, файлы агента и замеры на сервере.", "Nimbus loads the history first. Then the agent crontab line, the agent files and the samples on the server are removed.")}</div>
+          <div>{tr("Чужие строки crontab и чужие файлы не трогаются. Если строку агента изменили вручную, удаление остановится. История, уже загруженная в Nimbus, останется.", "Foreign crontab lines and foreign files are not touched. If the agent line was edited by hand, the removal stops. History already in Nimbus stays.")}</div>
+        </Confirm>
+      )}
+    </div>
+  );
+}

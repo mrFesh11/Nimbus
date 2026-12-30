@@ -23,6 +23,7 @@ interface Props {
   onNewTerminal: (s: ServerCfg) => void;
   onAdd: () => void;
   onSnippets: () => void;
+  onMetrics: () => void;
   onHealth: () => void;
 }
 
@@ -64,6 +65,7 @@ export function Palette(p: Props) {
     const actions: Item[] = [
       { kind: "action", label: t("Добавить сервер"), icon: "+", fields: [t("Добавить сервер"), "add server"], run: p.onAdd },
       { kind: "action", label: t("Открыть библиотеку сниппетов"), icon: "⌗", fields: [t("Открыть библиотеку сниппетов"), "snippets"], run: p.onSnippets },
+      { kind: "action", label: t("Метрики"), icon: "▥", fields: ["метрики", "metrics", "monitoring", "cpu", "ram"], run: p.onMetrics },
       { kind: "action", label: t("Демо: разбор инцидента"), icon: "♥", fields: [t("Демо: разбор инцидента"), "demo"], run: p.onHealth },
     ];
     const all = [...servers, ...actions];

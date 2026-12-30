@@ -2390,6 +2390,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "sha2",
  "ssh-key",
  "ssh2",
  "tauri",

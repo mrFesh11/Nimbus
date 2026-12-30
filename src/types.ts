@@ -120,7 +120,7 @@ export interface Snippet {
   tags: string[];
 }
 
-export type TabMode = "terminal" | "overview" | "explorer" | "files" | "snippets" | "dashboard" | "health";
+export type TabMode = "terminal" | "overview" | "explorer" | "files" | "snippets" | "dashboard" | "health" | "metrics";
 
 export interface Tab {
   id: string;
@@ -183,6 +183,7 @@ export const MODE_LABEL: Record<TabMode, string> = {
   files: "Файлы",
   snippets: "Библиотека",
   dashboard: "Дашборд",
+  metrics: "Метрики",
   health: "Здоровье",
 };
 

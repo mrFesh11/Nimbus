@@ -1,14 +1,16 @@
 import type { Container, Metrics, MetricsQuality } from "./types";
 
 export function metricsCmd(baseline: boolean, docker: boolean): string {
-  return `export LANG=C
+  return `export LC_ALL=C LANG=C
 echo @CPU@; head -1 /proc/stat${baseline ? "; sleep 0.4; head -1 /proc/stat" : ""}
-echo @MEM@; free -b 2>/dev/null | grep -i 'mem:'
-echo @DISK@; df -B1 -P / 2>/dev/null | tail -1
+echo @MEM@; free -b 2>/dev/null | grep -i '^mem:' || awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2;ok=1} END{if(t>0 && ok && a>=0 && a<=t) printf "Mem: %.0f %.0f\\n",t*1024,(t-a)*1024}' /proc/meminfo 2>/dev/null
+echo @DISK@; df -Pk / 2>/dev/null | awk 'END{if(NF>=6 && $2+0>0) printf "root %.0f %.0f\\n",$2*1024,$3*1024}'
 echo @LOAD@; cat /proc/loadavg 2>/dev/null
 echo @UP@; cat /proc/uptime 2>/dev/null
-echo @OS@; . /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"; nproc 2>/dev/null
-echo @NET@; IF=$(ip route show default 2>/dev/null | awk '{print $5; exit}'); cat /sys/class/net/$IF/statistics/rx_bytes 2>/dev/null ${
+echo @OS@; ( . /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" ) || echo Linux; nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null
+echo @NET@; IF=$(ip route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
+[ -n "$IF" ] || IF=$(awk '$2=="00000000" && $8=="00000000"{print $1;exit}' /proc/net/route 2>/dev/null)
+if [ -n "$IF" ]; then cat "/sys/class/net/$IF/statistics/rx_bytes" 2>/dev/null || true; fi ${
     docker
       ? "\necho @DOCKER@; docker ps -a --format '{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}' 2>/dev/null || true"
       : ""
@@ -67,7 +69,7 @@ export function parseMetrics(out: string, prev?: Metrics): Metrics {
 
   const ts = Date.now();
   let rxRate: number | null = null;
-  if (prev && prev.rxBytes !== null && net !== null && prev.rxBytes > 0 && net >= prev.rxBytes && ts > prev.ts)
+  if (prev && prev.rxBytes !== null && net !== null && prev.rxBytes >= 0 && net >= prev.rxBytes && ts > prev.ts)
     rxRate = ((net - prev.rxBytes) / (ts - prev.ts)) * 1000;
 
   const containers: Container[] = out.includes("@DOCKER@")

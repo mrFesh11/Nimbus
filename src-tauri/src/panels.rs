@@ -254,7 +254,9 @@ fn spawn(app: &AppHandle, info: &PanelInfo, title: &str, n: usize) -> Result<(),
         Some((x, y, w, h)) => {
             if (w, h) != outer {
                 let fit = PhysicalSize::new(w.saturating_sub(frame.0).max(1), h.saturating_sub(frame.1).max(1));
-                let _ = win.set_min_size(None::<PhysicalSize<u32>>);
+                let k = win.scale_factor().unwrap_or(1.0);
+                let min = PhysicalSize::new(((420.0 * k) as u32).min(fit.width), ((260.0 * k) as u32).min(fit.height));
+                let _ = win.set_min_size(Some(min));
                 let _ = win.set_size(fit);
             }
             let _ = win.set_position(PhysicalPosition::new(x, y));

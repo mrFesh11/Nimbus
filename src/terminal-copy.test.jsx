@@ -1,6 +1,7 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { act, create } from "react-test-renderer";
 import React from "react";
+vi.mock("./history", async (original) => ({ ...await original(), record: async () => {} }));
 const { ipc, term } = vi.hoisted(() => ({
   ipc: {},
   term: { inst: null, selection: "", tracking: "none", key: null, osc: null },

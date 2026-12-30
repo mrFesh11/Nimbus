@@ -36,7 +36,7 @@ export function TabBar(p: Props) {
             onClick={() => p.onSelect(tab.id)}
           >
             <span style={{ width: 7, height: 7, borderRadius: "50%", background: dot, flex: "none" }} />
-            <span className="tab-label">{srv ? tabTitle(tab, srv.name) : t(tab.mode === "dashboard" ? "Все серверы" : tab.mode === "health" ? "Демо" : "Сниппеты")}</span>
+            <span className="tab-label">{srv ? tabTitle(tab, srv.name) : t(tab.mode === "dashboard" ? "Все серверы" : tab.mode === "metrics" ? "Метрики" : tab.mode === "health" ? "Демо" : "Сниппеты")}</span>
             <span className="tab-type">{t(MODE_LABEL[tab.mode])}</span>
             <span
               className="tab-close"
