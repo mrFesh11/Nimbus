@@ -1,6 +1,6 @@
 import { ipc } from "../ipc";
 import type { ServerCfg } from "../types";
-import { INSTALL, STATUS, UNINSTALL, fetchScript, parseAction, parseFetch, parseStatus, wrap, type ActionResult, type AgentStatus } from "./protocol";
+import { INSTALL, STATUS, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap, type ActionResult, type AgentStatus } from "./protocol";
 import { getMeta, markSynced, patchMeta, putSamples, type AgentMeta } from "./store";
 import { syncAgent, type SyncResult } from "./sync";
 
@@ -70,8 +70,9 @@ export async function installAgent(s: ServerCfg): Promise<ActionResult> {
   return res;
 }
 
-export async function uninstallAgent(s: ServerCfg): Promise<ActionResult> {
-  const res = parseAction((await ipc.exec(s, wrap(UNINSTALL))).out, "removed");
+export async function uninstallAgent(s: ServerCfg, cursor?: number): Promise<ActionResult> {
+  const upTo = cursor ?? (await getMeta(s.id, targetOf(s))).cursor;
+  const res = parseAction((await ipc.exec(s, wrap(uninstallScript(upTo)))).out, "removed");
   if (res.ok) await patchMeta(s.id, targetOf(s), { installed: false });
   return res;
 }

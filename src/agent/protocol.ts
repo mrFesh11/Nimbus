@@ -146,7 +146,23 @@ probe || { sleep 3; "$D/collect.sh" >/dev/null 2>&1; probe; } || { say err probe
 say ok installed
 `;
 
-export const UNINSTALL = `${PRELUDE}
+export function uninstallScript(cursorSec: number | null, nowMs = Date.now()): string {
+  if (cursorSec !== null && !Number.isFinite(cursorSec)) throw new Error("bad-cursor");
+  const guard =
+    cursorSec === null
+      ? ""
+      : `if [ -d "$D/data" ]; then
+  [ -r "$D/data" ] && [ -x "$D/data" ] || { say err read; exit 0; }
+  set +f
+  for f in "$D"/data/${DAY_FILE}; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    { [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && awk -F '\\t' -v c=${Math.max(0, Math.floor(cursorSec))} -v m=${Math.floor(nowMs / 1000) + 600} '$1=="v1" && NF>=3 && $2 ~ /^[0-9]+$/ && length($2)<=12 && $2+0>c && $2+0<=m {n++} END{print n+0}' "$f" > "$W/newer"; } 2>/dev/null || { say err read; exit 0; }
+    [ "$(cat "$W/newer")" = 0 ] || { say err unsynced; exit 0; }
+  done
+  set -f
+fi
+`;
+  return `${PRELUDE}
 links && { say err symlink; exit 0; }
 if [ -e "$D" ]; then ours || { say err foreign-dir; exit 0; }; fi
 if command -v crontab >/dev/null 2>&1; then
@@ -166,7 +182,7 @@ else
 fi
 [ -d "$D" ] || { say ok absent; exit 0; }
 lock || { say err busy; exit 0; }
-P=" $(cat "$D/.created" 2>/dev/null) "
+${guard}P=" $(cat "$D/.created" 2>/dev/null) "
 rm -f "$D/collect.sh" "$D/.collect.tmp"
 find "$D/data" -type f -name '${DAY_FILE}' -exec rm -f {} + 2>/dev/null
 rm -f "$D/state" "$D/state.tmp" "$D/VERSION.tmp" "$D/.created"
@@ -185,6 +201,9 @@ case "$P" in *" share "*) [ -L "$HOME/.local/share" ] || rmdir "$HOME/.local/sha
 case "$P" in *" local "*) [ -L "$HOME/.local" ] || rmdir "$HOME/.local" 2>/dev/null ;; esac
 say ok removed
 `;
+}
+
+export const UNINSTALL = uninstallScript(null);
 
 export const STATUS = `${PRELUDE}
 say platform "$(uname -s 2>/dev/null)"
@@ -232,8 +251,16 @@ export function fetchScript(sinceSec: number, limit: number, nowMs: number): str
   return `${PRELUDE}
 { [ -L "$D" ] || [ -L "$D/data" ]; } && { say err symlink; exit 0; }
 [ -d "$D/data" ] || { say none; exit 0; }
+[ -r "$D/data" ] && [ -x "$D/data" ] || { say err read; exit 0; }
+: > "$W/rows" || { say err tmp; exit 0; }
+for d in ${dayNames(since, nowMs).join(" ")}; do
+  f="$D/data/$d.tsv"
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  { [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && awk -F '\\t' -v s=${since} '$1=="v1" && NF>=3 && $2 ~ /^[0-9]+$/ && length($2)<=12 && $2+0>s' "$f" >> "$W/rows"; } 2>/dev/null || { say err read "$d"; exit 0; }
+done
+sort -t "$(printf '\\t')" -k2,2n "$W/rows" > "$W/sorted" 2>/dev/null || { say err read; exit 0; }
 say begin
-for d in ${dayNames(since, nowMs).join(" ")}; do f="$D/data/$d.tsv"; [ -f "$f" ] && cat "$f"; done 2>/dev/null | awk -F '\\t' -v s=${since} '$1=="v1" && $2+0>s' 2>/dev/null | head -n ${lim}
+head -n ${lim} "$W/sorted" || { say err read; exit 0; }
 say end
 `;
 }
@@ -383,6 +410,7 @@ export function parseFetch(out: string, sinceSec: number, nowMs: number): FetchB
   const b = lines.indexOf(`${MARK} begin`);
   const e = lines.lastIndexOf(`${MARK} end`);
   const rejected: Record<Reject, number> = { format: 0, time: 0, range: 0 };
+  if (lines.some((l) => l.startsWith(`${MARK} err`))) return { ok: false, samples: [], rejected, lines: 0, next: sinceSec };
   if (lines.includes(`${MARK} none`)) return { ok: true, samples: [], rejected, lines: 0, next: sinceSec };
   if (b < 0 || e < b) return { ok: false, samples: [], rejected, lines: 0, next: sinceSec };
   const body = lines.slice(b + 1, e).filter((l) => l !== "");

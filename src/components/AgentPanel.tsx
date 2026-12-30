@@ -28,6 +28,8 @@ const ERRORS: Record<string, [string, string]> = {
   probe: ["агент записан, но пробный замер не прочитан — удалите его или проверьте cron", "the agent was written but the test sample was not read — remove it or check cron"],
   left: ["задание снято, но в каталоге агента остались чужие файлы — они не тронуты", "the job was removed, but foreign files remain in the agent directory — left untouched"],
   "backup": ["Удаление остановлено. Не удалось догрузить историю. Проверьте соединение и повторите.", "Removal stopped. History sync was incomplete. Check your connection and retry."],
+  read: ["файл истории на сервере не читается — данные не удалены", "a history file on the server is unreadable — nothing was deleted"],
+  unsynced: ["на сервере остались не догруженные замеры — данные не удалены, повторите", "the server still has samples that were not loaded — nothing was deleted, try again"],
   "no-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
   "bad-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
 };
@@ -144,13 +146,21 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
     step(
       "remove",
       async () => {
-        let synced: SyncResult | null = null;
-        synced = await syncNow(server).catch(() => null);
-        if (!synced || synced.more) {
-          setAsk(null);
-          throw new Error("backup");
+        const full = async () => {
+          const r = await syncNow(server).catch(() => null);
+          if (!r || r.more) {
+            setAsk(null);
+            throw new Error("backup");
+          }
+          return r;
+        };
+        let synced = await full();
+        let res = await uninstallAgent(server, synced.cursor);
+        if (!res.ok && res.error === "unsynced") {
+          synced = await full();
+          res = await uninstallAgent(server, synced.cursor);
         }
-        return { synced, res: await uninstallAgent(server) };
+        return { synced, res };
       },
       ({ synced, res }) => {
         setAsk(null);
@@ -240,7 +250,7 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
       )}
       {ask === "remove" && (
         <Confirm title={tr(`Удалить агента с «${server.name}»?`, `Remove the agent from “${server.name}”?`)} action={tr("Удалить", "Remove")} busy={busy === "remove"} onOk={() => void remove()} onCancel={() => setAsk(null)} tr={tr}>
-          <div>{tr("Nimbus сначала догрузит историю. Если синхронизация прервётся, удаление остановится. Затем будут удалены строка агента из crontab, файлы агента и замеры на сервере.", "Nimbus loads the history first. Then the agent crontab line, the agent files and the samples on the server are removed.")}</div>
+          <div>{tr("Nimbus сначала догрузит историю. Если хоть один файл или страница не прочитаны, удаление остановится и данные на сервере останутся. Затем будут удалены строка агента из crontab, файлы агента и замеры на сервере.", "Nimbus loads the history first. If any file or page is not read, the removal stops and the data on the server stays. Then the agent crontab line, the agent files and the samples on the server are removed.")}</div>
           <div>{tr("Чужие строки crontab и чужие файлы не трогаются. Если строку агента изменили вручную, удаление остановится. История, уже загруженная в Nimbus, останется.", "Foreign crontab lines and foreign files are not touched. If the agent line was edited by hand, the removal stops. History already in Nimbus stays.")}</div>
         </Confirm>
       )}

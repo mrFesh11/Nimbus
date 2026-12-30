@@ -3,9 +3,10 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { INSTALL, STATUS, UNINSTALL, fetchScript, parseAction, parseFetch, parseStatus, wrap } from "./protocol";
+import { INSTALL, STATUS, UNINSTALL, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap } from "./protocol";
 
 const linux = process.platform === "linux";
+const root0 = process.getuid?.() === 0;
 
 const FAKE_CRONTAB = `#!/bin/sh
 F="$FAKE_CRON"
@@ -200,4 +201,81 @@ describe.skipIf(!linux)("agent shell scripts", () => {
     expect(parseAction(run(UNINSTALL), "removed")).toMatchObject({ ok: false, error: "foreign-dir" });
     expect(readFileSync(join(D(), "state"), "utf8")).toBe("ok 1");
   });
+  const dayFile = () => join(D(), "data", readdirSync(join(D(), "data")).find((n) => n.endsWith(".tsv")));
+
+  it.skipIf(root0)("fails the fetch and keeps all data when a day file cannot be read", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const f = dayFile();
+    const before = readFileSync(f, "utf8");
+    chmodSync(f, 0);
+    try {
+      const now = Date.now();
+      const out = run(fetchScript(0, 100, now));
+      expect(out).not.toContain("@NA@ end");
+      expect(parseFetch(out, 0, now).ok).toBe(false);
+      expect(parseAction(run(uninstallScript(0)), "removed")).toMatchObject({ ok: false, error: "read" });
+    } finally {
+      chmodSync(f, 0o600);
+    }
+    expect(readFileSync(f, "utf8")).toBe(before);
+    expect(existsSync(join(D(), "VERSION"))).toBe(true);
+  });
+
+  it.skipIf(root0)("fails the fetch when the data directory or a day entry is not a readable file", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const now = Date.now();
+    const stamp = new Date(now - 86400_000).toISOString().slice(0, 10).replace(/-/g, "");
+    mkdirSync(join(D(), "data", stamp + ".tsv"));
+    expect(parseFetch(run(fetchScript(0, 100, now)), 0, now).ok).toBe(false);
+    rmSync(join(D(), "data", stamp + ".tsv"), { recursive: true });
+    chmodSync(join(D(), "data"), 0o300);
+    try {
+      expect(parseFetch(run(fetchScript(0, 100, now)), 0, now).ok).toBe(false);
+    } finally {
+      chmodSync(join(D(), "data"), 0o700);
+    }
+    expect(parseFetch(run(fetchScript(0, 100, now)), 0, now).ok).toBe(true);
+  });
+
+  it("returns the oldest rows first across unsorted lines", () => {
+    mkdirSync(join(D(), "data"), { recursive: true });
+    const now = Date.now();
+    const t = Math.floor(now / 1000) - 3600;
+    const stamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, "");
+    const row = (ts) => ["v1", ts, 1000, 500, 2048, 1024, 100, 50, 1, 2, "0.1", "0.2", "0.3", 99, "abcd1234", 2].join("\t");
+    writeFileSync(join(D(), "data", stamp + ".tsv"), [row(t + 300), row(t + 100), row(t + 200)].join("\n") + "\n");
+    const batch = parseFetch(run(fetchScript(0, 2, now)), 0, now);
+    expect(batch.ok).toBe(true);
+    expect(batch.samples.map((x) => x.ts)).toEqual([t + 100, t + 200]);
+    expect(batch.next).toBe(t + 200);
+  });
+
+  it("refuses to delete samples newer than the synced cursor", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const now = Date.now();
+    const batch = parseFetch(run(fetchScript(0, 100, now)), 0, now);
+    expect(batch.ok).toBe(true);
+    const f = dayFile();
+    const before = readFileSync(f, "utf8");
+    expect(parseAction(run(uninstallScript(batch.next - 1)), "removed")).toMatchObject({ ok: false, error: "unsynced" });
+    expect(readFileSync(f, "utf8")).toBe(before);
+    expect(readFileSync(cron, "utf8")).not.toContain("nimbus-agent");
+    expect(parseAction(run(uninstallScript(batch.next)), "removed")).toEqual({ ok: true, detail: ["cron absent"] });
+    expect(existsSync(D())).toBe(false);
+  });
+it("treats malformed time fields the same in fetch, cursor and removal check", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const now = Date.now();
+    const t = Math.floor(now / 1000);
+    const f = dayFile();
+    writeFileSync(f, readFileSync(f, "utf8") + ["v1\t" + (t + 5), "v1\t" + (t + 6) + ".5\tx", "v1\t " + (t + 7) + "\tx", "v1\t0x" + (t + 8).toString(16) + "\tx"].join("\n") + "\n");
+    const batch = parseFetch(run(fetchScript(0, 100, now)), 0, now);
+    expect(batch.ok).toBe(true);
+    expect(parseAction(run(uninstallScript(batch.next)), "removed")).toEqual({ ok: true, detail: ["cron removed"] });
+  });
+
+  it("rejects a non-numeric cursor instead of skipping the check", () => {
+    expect(() => uninstallScript(NaN)).toThrow();
+  });
 });
+

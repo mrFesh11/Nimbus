@@ -209,6 +209,17 @@ describe("sync", () => {
     const r = await syncAgent("m", { run: fakeServer(1200), cursor: async () => cursor, save: async (_s, c) => void (cursor = c), now: () => NOW }, 2, 500);
     expect(r).toMatchObject({ pages: 2, more: true });
   });
+  it("rejects a fetch that reports a read error even with an end marker", async () => {
+    const save = vi.fn();
+    const out = ["@NA@ begin", line(T - 60), "@NA@ err read 20261218", "@NA@ end"].join("\n");
+    await expect(syncAgent("e", { run: async () => ({ out }), cursor: async () => 0, save, now: () => NOW })).rejects.toBeInstanceOf(SyncError);
+    expect(save).not.toHaveBeenCalled();
+  });
+  it("finishes on a sorted page of future rows instead of looping or blocking removal", async () => {
+    const out = ["@NA@ begin", line(T + 3600), line(T + 3660), line(T + 3720), "@NA@ end"].join("\n");
+    const r = await syncAgent("s", { run: async () => ({ out }), cursor: async () => 0, save: async () => {}, now: () => NOW }, 12, 2);
+    expect(r).toMatchObject({ added: 0, more: false, cursor: 0 });
+  });
   it("throws on an unexpected answer", async () => {
     await expect(syncAgent("x", { run: async () => ({ out: "sh: base64: not found" }), cursor: async () => 0, save: async () => {}, now: () => NOW })).rejects.toBeInstanceOf(SyncError);
   });
