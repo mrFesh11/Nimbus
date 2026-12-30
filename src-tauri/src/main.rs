@@ -8,6 +8,8 @@ mod fsops;
 mod hashing;
 #[cfg(test)]
 mod it_sftp;
+#[cfg(test)]
+mod it_term;
 mod panels;
 mod ssh;
 mod trash;

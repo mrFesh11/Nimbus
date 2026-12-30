@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 
 pub enum TermMsg {
     Data(Vec<u8>),
@@ -107,8 +107,8 @@ pub fn close_all(terms: &TermMap) {
     }
 }
 
-pub fn open(
-    app: AppHandle,
+pub fn open<R: Runtime>(
+    app: AppHandle<R>,
     terms: TermMap,
     cfg: ServerCfg,
     id: String,
