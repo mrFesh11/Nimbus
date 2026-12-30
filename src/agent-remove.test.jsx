@@ -152,3 +152,26 @@ it("does nothing when the update is cancelled and reports a refused update", asy
   expect(text()).toContain("сборщик не изменён");
   expect(text()).toContain("установлен старый сборщик v1");
 });
+
+it("explains a refused update when collect.sh is not a regular file", async () => {
+  await checkOld();
+  api.updateAgent.mockResolvedValue({ ok: false, error: "not-file collect.sh", detail: [] });
+  act(() => { button("Обновить сборщик…").props.onClick(); });
+  await act(async () => { button("Обновить").props.onClick(); });
+  await flush();
+  expect(text()).toContain("collect.sh в каталоге агента — не обычный файл");
+  expect(text()).not.toContain("сборщик не изменён");
+  expect(text()).toContain("установлен старый сборщик v1");
+});
+
+it("explains a refused restore when collect.sh is not a regular file", async () => {
+  api.agentStatus.mockResolvedValue({ ...status, cron: "absent" });
+  api.installAgent.mockResolvedValue({ ok: false, error: "not-file collect.sh", detail: [] });
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
+  await act(async () => { button("Проверить").props.onClick(); });
+  await flush();
+  await act(async () => { button("Восстановить задание cron").props.onClick(); });
+  await flush();
+  expect(text()).toContain("collect.sh в каталоге агента — не обычный файл");
+  expect(text()).not.toContain("задание cron восстановлено");
+});

@@ -28,14 +28,14 @@ trap 'rmdir "$D/.lock" 2>/dev/null' EXIT
 trap 'exit 1' HUP INT TERM
 [ -f "$D/VERSION" ] && [ -d "$D/data" ] || exit 0
 ts=$(date +%s)
-f="$D/data/$(date -u +%Y%m%d).tsv"
+day=$(date -u +%Y%m%d)
+f="$D/data/$day.tsv"
 [ -L "$f" ] || [ -L "$D/state.tmp" ] || [ -L "$D/state" ] && exit 0
 sz=0
 [ -f "$f" ] && sz=$(wc -c < "$f")
-if [ "$sz" -ge ${DAY_FILE_LIMIT} ]; then
-  printf 'full %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
-  exit 0
-fi
+full=""
+[ "$sz" -ge ${DAY_FILE_LIMIT} ] && full=1
+[ -f "$D/state" ] && case $(head -n 1 "$D/state" 2>/dev/null) in "full "*" $day") full=1 ;; esac
 cpu=$(awk '/^cpu /{t=0; for(i=2;i<=9&&i<=NF;i++) t+=$i; printf "%.0f %.0f\\n", t, $5+$6; exit}' /proc/stat 2>/dev/null)
 mem=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t=="")t="-"; if(a=="")a="-"; print t, a}' /proc/meminfo 2>/dev/null)
 dsk=$(df -P -k / 2>/dev/null | awk 'NR==2{print $2, $3}')
@@ -50,12 +50,16 @@ set -- $mem; mt=\${1:--}; ma=\${2:--}
 set -- $dsk; dt=\${1:--}; du=\${2:--}
 set -- $net; rx=\${1:--}; tx=\${2:--}
 set -- $lav; l1=\${1:--}; l5=\${2:--}; l15=\${3:--}
+rec=$(printf 'v1\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s' \\
+  "$ts" "$ct" "$ci" "$mt" "$ma" "$dt" "$du" "$rx" "$tx" "$l1" "$l5" "$l15" "\${upt:--}" "\${bid:--}" "\${ncp:--}")
 cut=""
 [ "$sz" -gt 0 ] && [ "$(tail -c 1 "$f" 2>/dev/null | wc -l)" -eq 0 ] && cut=1
-{
+need=$((\${#rec} + 1))
+[ -n "$cut" ] && need=$((need + 5))
+[ $((sz + need)) -gt ${DAY_FILE_LIMIT} ] && full=1
+[ -n "$full" ] || {
   [ -n "$cut" ] && printf '\\tcut\\n'
-  printf 'v1\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \\
-    "$ts" "$ct" "$ci" "$mt" "$ma" "$dt" "$du" "$rx" "$tx" "$l1" "$l5" "$l15" "\${upt:--}" "\${bid:--}" "\${ncp:--}"
+  printf '%s\\n' "$rec"
 } >> "$f" || {
   printf 'err %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
   exit 1
@@ -77,10 +81,16 @@ case $(date +%M) in
     set -f
     ;;
 esac
-printf 'ok %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
+if [ -n "$full" ]; then st="full $ts $day"; else st="ok $ts"; fi
+printf '%s\\n' "$st" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
 `;
 
-const PUT_FILES = `rm -f "$D/.collect.tmp" "$D/VERSION.tmp"
+const KINDS = `for p in "$D/collect.sh" "$D/VERSION" "$D/.collect.tmp" "$D/VERSION.tmp"; do
+  [ ! -e "$p" ] || { [ -f "$p" ] && [ ! -L "$p" ]; } || { say err not-file "\${p##*/}"; exit 0; }
+done
+`;
+
+const PUT_FILES = `${KINDS}rm -f "$D/.collect.tmp" "$D/VERSION.tmp"
 cat > "$D/.collect.tmp" <<'NIMBUS_AGENT_EOF'
 ${COLLECTOR}NIMBUS_AGENT_EOF
 n=$(wc -c < "$D/.collect.tmp" 2>/dev/null) && [ "$((n + 0))" -eq ${new TextEncoder().encode(COLLECTOR).length} ] && sh -n "$D/.collect.tmp" 2>/dev/null && chmod 700 "$D/.collect.tmp" || { rm -f "$D/.collect.tmp"; say err write; exit 0; }
@@ -146,7 +156,7 @@ export const INSTALL = `${PRELUDE}
 command -v crontab >/dev/null 2>&1 || { say err no-crontab; exit 0; }
 links && { say err symlink; exit 0; }
 if [ -e "$D" ]; then ours || { say err foreign-dir; exit 0; }; fi
-O="$W/old"; N="$W/new"
+${KINDS}O="$W/old"; N="$W/new"
 readcron "$O" || { say err cron-read; exit 0; }
 modified "$O" && { say err cron-modified; exit 0; }
 C=""

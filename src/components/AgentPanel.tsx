@@ -38,7 +38,12 @@ const ERRORS: Record<string, [string, string]> = {
   "bad-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
 };
 
-const errText = (code: string, tr: Tr) => (ERRORS[code] ? tr(...ERRORS[code]) : tr(`ошибка: ${code}`, `error: ${code}`));
+const NOT_FILE = /^not-file (collect\.sh|VERSION|\.collect\.tmp|VERSION\.tmp)$/;
+const errText = (code: string, tr: Tr) => {
+  const nf = NOT_FILE.exec(code);
+  if (nf) return tr(`${nf[1]} в каталоге агента — не обычный файл. Ничего не изменено: уберите его вручную и повторите`, `${nf[1]} in the agent directory is not a regular file. Nothing was changed: remove it by hand and retry`);
+  return ERRORS[code] ? tr(...ERRORS[code]) : tr(`ошибка: ${code}`, `error: ${code}`);
+};
 const failText = (e: unknown, tr: Tr) => (e instanceof Error && ERRORS[e.message] ? errText(e.message, tr) : tr("SSH-команда не выполнилась", "the SSH command failed"));
 
 function ago(sec: number | null, nowMs: number, tr: Tr): string {
@@ -185,7 +190,7 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
   const update = () =>
     step("update", () => updateAgent(server), (r) => {
       setAsk(null);
-      setMsg(r.ok ? { bad: false, text: tr(`сборщик обновлён до v${AGENT_VERSION}, история и crontab не тронуты`, `collector updated to v${AGENT_VERSION}, history and crontab untouched`) } : { bad: true, text: errText(r.error, tr) + (r.error === "partial" ? "" : tr(" · сборщик не изменён", " · the collector was not changed")) });
+      setMsg(r.ok ? { bad: false, text: tr(`сборщик обновлён до v${AGENT_VERSION}, история и crontab не тронуты`, `collector updated to v${AGENT_VERSION}, history and crontab untouched`) } : { bad: true, text: errText(r.error, tr) + (r.error === "partial" || r.error.startsWith("not-file") ? "" : tr(" · сборщик не изменён", " · the collector was not changed")) });
       void agentStatus(server).then((s) => setStatus(s), () => {});
     });
   const restore = () =>
