@@ -83,12 +83,21 @@ describe("copyText fallback", () => {
 
 describe("isTerminalReply", () => {
   it("recognizes answers xterm sends on its own", () => {
-    for (const d of ["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[24;80R", "\x1b[0n", "\x1b[8;24;80t", "\x1b[I", "\x1b[O", "\x1b]11;rgb:0b0b/0d0d/1010\x07", "\x1bP1$r0m\x1b\\", "\x1b[?2004;2$y"])
+    for (const d of ["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[24;80R", "\x1b[0n", "\x1b[8;24;80t", "\x1b[I", "\x1b[O", "\x1b]11;rgb:0b0b/0d0d/1010\x07", "\x1bP1$r0m\x1b\\", "\x1b[?2004;2$y", "\x1b[12;40R", "\x1b[1;1R", "\x1b[1;9R", "\x1b[1;2;3R", "\x1b[4;2$y", "\x1b[?2026;0$y"])
       expect(isTerminalReply(d)).toBe(true);
   });
 
   it("leaves real keys alone", () => {
     for (const d of ["l", "ls\r", "\x1b[A", "\x1b[3~", "\x1b", "\x03", "\x1bb", "\x1b[15~", "paste \x1b[200~x\x1b[201~", "\x1b[24;80Rx"])
+      expect(isTerminalReply(d)).toBe(false);
+  });
+
+  it("keeps Shift/Alt/Ctrl+F3 distinguishable from a cursor report", () => {
+    for (const m of [2, 3, 4, 5, 6, 7, 8]) expect(isTerminalReply(`\x1b[1;${m}R`)).toBe(false);
+  });
+
+  it("passes arrows, Home, End, F-keys and paste", () => {
+    for (const d of ["\x1b[H", "\x1b[F", "\x1b[1;5C", "\x1b[1;2A", "\x1bOP", "\x1b[24~", "\x1b[200~a\x1b[201~"])
       expect(isTerminalReply(d)).toBe(false);
   });
 });

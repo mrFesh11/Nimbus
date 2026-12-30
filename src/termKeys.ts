@@ -71,6 +71,6 @@ export function osc52Payload(data: string): string | null {
   return b64;
 }
 
-const REPLY = /^\x1b(?:\[[?>=]?[\d;:]*[cRnty]|\[[IO]|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\|\[\?[\d;$]*\$y)$/;
+const REPLY = /^\x1b(?!\[1;[2-8]R$)(?:\[[?>=]?[\d;:]*[cRnty]|\[[IO]|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\|\[\??[\d;]*\$y)$/;
 
 export const isTerminalReply = (d: string): boolean => REPLY.test(d);

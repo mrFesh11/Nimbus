@@ -266,3 +266,21 @@ it("live output that arrived during the replay is written only after the replay 
   expect(t2.written).toEqual(["old", "live"]);
   xt.defer = false;
 });
+
+it("replay callback after unmount sends and writes nothing", async () => {
+  await start();
+  xt.defer = true;
+  ipc.termAttach.mockReset();
+  ipc.termAttach.mockResolvedValue({ seq: 3, started: 1, data: b64("old"), alive: true, error: null });
+  await step(() => newTerm().props.onClick());
+  await step(() => {});
+  const t2 = xt.list[1];
+  t2.dataFn("ls");
+  const before = t2.written.length;
+  await step(() => ui.unmount());
+  ui = null;
+  t2.writeDone();
+  expect(ipc.termWrite).not.toHaveBeenCalled();
+  expect(t2.written.length).toBe(before);
+  xt.defer = false;
+});

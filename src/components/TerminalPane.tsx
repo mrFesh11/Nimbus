@@ -282,6 +282,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
           if (snap.data) {
             replaying = true;
             term.write(b64decode(snap.data), () => {
+              if (disposed) return;
               replaying = false;
               const keep = held.filter((d) => !isTerminalReply(d));
               held = [];
