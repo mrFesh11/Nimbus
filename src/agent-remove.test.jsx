@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   agentStatus: vi.fn(),
   installAgent: vi.fn(),
   metaOf: vi.fn(),
+  restoreCron: vi.fn(),
   syncNow: vi.fn(),
   uninstallAgent: vi.fn(),
   updateAgent: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock("./agent/api", () => api);
 import { AgentPanel } from "./components/AgentPanel";
 
 const server = { id: "s1", name: "test", host: "agent.example", user: "test", port: 22 };
-const status = { supported: true, links: false, installed: true, version: 2, cron: "exact", crond: "running", state: { kind: "ok", ts: 1 }, files: 1, bytes: 10, first: 1, last: 2 };
+const status = { supported: true, links: false, installed: true, version: 2, cron: "exact", crond: "running", state: { kind: "ok", ts: 1 }, files: 1, bytes: 10, first: 1, last: 2, odd: null };
 const done = (off, more = false, pending = []) => ({ added: 1, rejected: { format: 0, time: 0, range: 0 }, skipped: 0, pending, pages: 1, more, cursor: { id: "a1", files: { "20261230.tsv": { off, seen: off + (pending.length ? 5 : 0), bad: 0 } } } });
 let ui;
 vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
@@ -103,16 +104,18 @@ it("does not claim collection continues when the crontab write could not be veri
 
 it("restores the cron job when files exist without it", async () => {
   api.agentStatus.mockResolvedValue({ ...status, cron: "absent" });
-  api.installAgent.mockResolvedValue({ ok: true, detail: [] });
+  api.restoreCron.mockResolvedValue({ ok: true, detail: ["cron added"] });
   api.syncNow.mockResolvedValue(done(100));
   act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
   await act(async () => { button("Проверить").props.onClick(); });
   await flush();
   await act(async () => { button("Восстановить задание cron").props.onClick(); });
   await flush();
-  expect(api.installAgent).toHaveBeenCalledTimes(1);
+  expect(api.restoreCron).toHaveBeenCalledTimes(1);
+  expect(api.installAgent).not.toHaveBeenCalled();
+  expect(api.updateAgent).not.toHaveBeenCalled();
   expect(api.uninstallAgent).not.toHaveBeenCalled();
-  expect(text()).toContain("задание cron восстановлено");
+  expect(text()).toContain("задание cron восстановлено, сборщик, история и ID не тронуты");
 });
 
 async function checkOld() {
@@ -166,7 +169,7 @@ it("explains a refused update when collect.sh is not a regular file", async () =
 
 it("explains a refused restore when collect.sh is not a regular file", async () => {
   api.agentStatus.mockResolvedValue({ ...status, cron: "absent" });
-  api.installAgent.mockResolvedValue({ ok: false, error: "not-file collect.sh", detail: [] });
+  api.restoreCron.mockResolvedValue({ ok: false, error: "not-file collect.sh", detail: [] });
   act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
   await act(async () => { button("Проверить").props.onClick(); });
   await flush();
@@ -174,4 +177,50 @@ it("explains a refused restore when collect.sh is not a regular file", async () 
   await flush();
   expect(text()).toContain("collect.sh в каталоге агента — не обычный файл");
   expect(text()).not.toContain("задание cron восстановлено");
+});
+
+it("restores only the cron job of an old collector and keeps the update a separate confirmed step", async () => {
+  api.agentStatus.mockResolvedValue({ ...status, version: 1, cron: "absent" });
+  api.restoreCron.mockResolvedValue({ ok: true, detail: ["cron added"] });
+  api.syncNow.mockResolvedValue(done(100));
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
+  await act(async () => { button("Проверить").props.onClick(); });
+  await flush();
+  api.agentStatus.mockResolvedValue({ ...status, version: 1 });
+  await act(async () => { button("Восстановить задание cron").props.onClick(); });
+  await flush();
+  expect(api.restoreCron).toHaveBeenCalledTimes(1);
+  expect(api.installAgent).not.toHaveBeenCalled();
+  expect(api.updateAgent).not.toHaveBeenCalled();
+  expect(text()).toContain("установлен старый сборщик v1");
+  expect(text()).not.toContain("может удалить посторонние файлы .tsv");
+  act(() => { button("Обновить сборщик…").props.onClick(); });
+  expect(text()).toContain("может удалить посторонние файлы .tsv");
+  expect(api.updateAgent).not.toHaveBeenCalled();
+});
+
+it("warns when a path in the agent directory has the wrong type, in both languages", async () => {
+  api.agentStatus.mockResolvedValue({ ...status, odd: "not-dir data" });
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
+  await act(async () => { button("Проверить").props.onClick(); });
+  await flush();
+  expect(text()).toContain("data в каталоге агента — не каталог — установка, обновление и восстановление откажут");
+  act(() => { ui.unmount(); });
+  api.agentStatus.mockResolvedValue({ ...status, odd: "not-file .id" });
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru, en) => en} />); });
+  await act(async () => { button("Check").props.onClick(); });
+  await flush();
+  expect(text()).toContain(".id in the agent directory is not a regular file — install, update and restore will refuse");
+});
+
+it("explains a refused install of an old collector and a busy lock in English", async () => {
+  api.agentStatus.mockResolvedValue({ ...status, installed: false, version: null, cron: "absent" });
+  api.installAgent.mockResolvedValue({ ok: false, error: "busy", detail: [] });
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru, en) => en} />); });
+  await act(async () => { button("Check").props.onClick(); });
+  await flush();
+  act(() => { button("Install agent…").props.onClick(); });
+  await act(async () => { button("Install").props.onClick(); });
+  await flush();
+  expect(text()).toContain("the agent directory is busy with another operation or the collector");
 });

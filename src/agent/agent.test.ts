@@ -111,9 +111,15 @@ describe("status and actions", () => {
       "@NA@ state ok 1766059200", "@NA@ files 3", "@NA@ bytes 12345", "@NA@ first 1765800000", "@NA@ last 1766059200", "@NA@ end"].join("\n");
     expect(parseStatus(out)).toEqual({
       supported: true, links: false, installed: true, version: 1, cron: "exact", crond: "notfound",
-      state: { kind: "ok", ts: 1766059200 }, files: 3, bytes: 12345, first: 1765800000, last: 1766059200,
+      state: { kind: "ok", ts: 1766059200 }, files: 3, bytes: 12345, first: 1765800000, last: 1766059200, odd: null,
     });
     expect(parseStatus("@NA@ platform Linux")).toBeNull();
+    const odd = (v: string) => parseStatus(`@NA@ platform Linux\n@NA@ proc yes\n@NA@ odd ${v}\n@NA@ end`)!.odd;
+    expect(odd("not-file .id")).toBe("not-file .id");
+    expect(odd("not-dir data")).toBe("not-dir data");
+    expect(odd("not-file ../etc/passwd")).toBeNull();
+    expect(odd("not-dir collect.sh")).toBeNull();
+    expect(odd("<b>x</b>")).toBeNull();
     expect(parseStatus("@NA@ platform Darwin\n@NA@ proc no\n@NA@ version none\n@NA@ cron absent\n@NA@ end")).toMatchObject({ supported: false, installed: false });
   });
   it("parses action results", () => {

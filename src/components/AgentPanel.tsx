@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ServerCfg } from "../types";
 import { fmtBytes } from "../metrics";
-import { agentStatus, installAgent, metaOf, syncNow, uninstallAgent, updateAgent } from "../agent/api";
-import { AGENT_DIR_SHOWN, AGENT_VERSION, DAY_FILE_LIMIT, RETENTION_DAYS, skippedLines, toCursor, type AgentStatus } from "../agent/protocol";
+import { agentStatus, installAgent, metaOf, restoreCron, syncNow, uninstallAgent, updateAgent } from "../agent/api";
+import { AGENT_DIR_SHOWN, AGENT_VERSION, DAY_FILE_LIMIT, ODD, RETENTION_DAYS, skippedLines, toCursor, type AgentStatus } from "../agent/protocol";
 import type { AgentMeta } from "../agent/store";
 import type { SyncResult } from "../agent/sync";
 
@@ -34,14 +34,21 @@ const ERRORS: Record<string, [string, string]> = {
   "no-data": ["нет каталога data агента — переустановите агента", "the agent data directory is missing — reinstall the agent"],
   read: ["файл истории на сервере не читается — данные не удалены", "a history file on the server is unreadable — nothing was deleted"],
   unsynced: ["на сервере остались не догруженные замеры — данные не удалены, повторите", "the server still has samples that were not loaded — nothing was deleted, try again"],
+  busy: ["каталог агента занят другой операцией или сборщиком — повторите через несколько минут", "the agent directory is busy with another operation or the collector — retry in a few minutes"],
+  "old-version": ["установлен старый сборщик — установка его не заменяет; обновите сборщик отдельно", "an old collector is installed — install does not replace it; update the collector separately"],
+  "no-collector": ["collect.sh отсутствует или не исполняемый — задание cron не добавлено. Для старого сборщика нажмите «Обновить сборщик…», иначе удалите и установите агента заново", "collect.sh is missing or not executable — the cron job was not added. For an old collector use “Update the collector…”, otherwise remove and install the agent again"],
   "no-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
   "bad-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
 };
 
-const NOT_FILE = /^not-file (collect\.sh|VERSION|\.collect\.tmp|VERSION\.tmp)$/;
+const oddText = (code: string, tr: Tr) => {
+  const [kind, name] = code.split(" ");
+  return kind === "not-dir"
+    ? tr(`${name} в каталоге агента — не каталог`, `${name} in the agent directory is not a directory`)
+    : tr(`${name} в каталоге агента — не обычный файл`, `${name} in the agent directory is not a regular file`);
+};
 const errText = (code: string, tr: Tr) => {
-  const nf = NOT_FILE.exec(code);
-  if (nf) return tr(`${nf[1]} в каталоге агента — не обычный файл. Ничего не изменено: уберите его вручную и повторите`, `${nf[1]} in the agent directory is not a regular file. Nothing was changed: remove it by hand and retry`);
+  if (ODD.test(code)) return oddText(code, tr) + tr(". Ничего не изменено: уберите его вручную и повторите", ". Nothing was changed: remove it by hand and retry");
   return ERRORS[code] ? tr(...ERRORS[code]) : tr(`ошибка: ${code}`, `error: ${code}`);
 };
 const failText = (e: unknown, tr: Tr) => (e instanceof Error && ERRORS[e.message] ? errText(e.message, tr) : tr("SSH-команда не выполнилась", "the SSH command failed"));
@@ -96,7 +103,7 @@ function Confirm({ title, children, action, busy, onOk, onCancel, tr }: {
 export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: boolean; tr: Tr }) {
   const [meta, setMeta] = useState<AgentMeta | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
-  const [busy, setBusy] = useState<null | "status" | "install" | "remove" | "sync" | "update">(null);
+  const [busy, setBusy] = useState<null | "status" | "install" | "remove" | "sync" | "update" | "restore">(null);
   const [ask, setAsk] = useState<null | "install" | "remove" | "pending" | "update">(null);
   const [pending, setPending] = useState<string[]>([]);
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
@@ -190,12 +197,12 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
   const update = () =>
     step("update", () => updateAgent(server), (r) => {
       setAsk(null);
-      setMsg(r.ok ? { bad: false, text: tr(`сборщик обновлён до v${AGENT_VERSION}, история и crontab не тронуты`, `collector updated to v${AGENT_VERSION}, history and crontab untouched`) } : { bad: true, text: errText(r.error, tr) + (r.error === "partial" || r.error.startsWith("not-file") ? "" : tr(" · сборщик не изменён", " · the collector was not changed")) });
+      setMsg(r.ok ? { bad: false, text: tr(`сборщик обновлён до v${AGENT_VERSION}, история и crontab не тронуты`, `collector updated to v${AGENT_VERSION}, history and crontab untouched`) } : { bad: true, text: errText(r.error, tr) + (r.error === "partial" || ODD.test(r.error) ? "" : tr(" · сборщик не изменён", " · the collector was not changed")) });
       void agentStatus(server).then((s) => setStatus(s), () => {});
     });
   const restore = () =>
-    step("install", () => installAgent(server), (r) => {
-      setMsg(r.ok ? { bad: false, text: tr("задание cron восстановлено, история сохранена", "the cron job is restored, history kept") } : { bad: true, text: errText(r.error, tr) });
+    step("restore", () => restoreCron(server), (r) => {
+      setMsg(r.ok ? { bad: false, text: tr("задание cron восстановлено, сборщик, история и ID не тронуты", "the cron job is restored, the collector, history and ID untouched") } : { bad: true, text: r.error === "not-installed" ? tr("агент на сервере не найден — восстанавливать нечего", "no agent on the server — nothing to restore") : errText(r.error, tr) });
       void agentStatus(server).then((s) => setStatus(s), () => {});
       if (r.ok) void syncNow(server).catch(() => {});
     });
@@ -218,6 +225,7 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
     if (status.installed && status.crond === "notfound") warn.push(tr("процесс cron не найден — замеры могут не идти", "no cron process found — samples may not be taken"));
     if (status.installed && status.version !== null && status.version < AGENT_VERSION)
       warn.push(tr(`установлен старый сборщик v${status.version}: его плановая очистка ищет файлы и во вложенных папках data и может удалить посторонние .tsv старше ${RETENTION_DAYS} дня; запись после оборванной строки теряет следующий замер. Обновите сборщик.`, `an old collector v${status.version} is installed: its cleanup also searches nested folders in data and may delete foreign .tsv files older than ${RETENTION_DAYS} days; a write after a cut line loses the next sample. Update the collector.`));
+    if (status.odd) warn.push(oddText(status.odd, tr) + tr(" — установка, обновление и восстановление откажут, уберите его вручную", " — install, update and restore will refuse, remove it by hand"));
     if (status.state.kind === "err") warn.push(tr("последняя запись замера не удалась — проверьте место на диске и права", "the last sample could not be written — check disk space and permissions"));
     if (status.state.kind === "full") warn.push(tr("дневной лимит файла достигнут — замеры до конца суток пропущены", "daily file limit reached — samples skipped until the day ends"));
     if (status.installed && status.last !== null && Date.now() / 1000 - status.last > 600) warn.push(tr("последний замер старше 10 минут", "the last sample is older than 10 minutes"));
@@ -272,7 +280,7 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
             )}
             {status?.installed && status.cron === "absent" && (
               <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void restore()}>
-                {tr("Восстановить задание cron", "Restore the cron job")}
+                {busy === "restore" ? tr("Восстановление…", "Restoring…") : tr("Восстановить задание cron", "Restore the cron job")}
               </button>
             )}
             <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => setAsk("remove")}>

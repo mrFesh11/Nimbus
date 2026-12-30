@@ -31,6 +31,8 @@ ts=$(date +%s)
 day=$(date -u +%Y%m%d)
 f="$D/data/$day.tsv"
 [ -L "$f" ] || [ -L "$D/state.tmp" ] || [ -L "$D/state" ] && exit 0
+for x in "$D/state" "$D/state.tmp"; do [ ! -e "$x" ] || [ -f "$x" ] || exit 0; done
+[ ! -e "$f" ] || [ -f "$f" ] || { printf 'err %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"; exit 1; }
 sz=0
 [ -f "$f" ] && sz=$(wc -c < "$f")
 full=""
@@ -85,24 +87,22 @@ if [ -n "$full" ]; then st="full $ts $day"; else st="ok $ts"; fi
 printf '%s\\n' "$st" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
 `;
 
-const KINDS = `for p in "$D/collect.sh" "$D/VERSION" "$D/.collect.tmp" "$D/VERSION.tmp"; do
-  [ ! -e "$p" ] || { [ -f "$p" ] && [ ! -L "$p" ]; } || { say err not-file "\${p##*/}"; exit 0; }
-done
-`;
-
-const PUT_FILES = `${KINDS}rm -f "$D/.collect.tmp" "$D/VERSION.tmp"
+const PUT_FILES = `kinds
+rm -f "$D/.collect.tmp" "$D/VERSION.tmp"
 cat > "$D/.collect.tmp" <<'NIMBUS_AGENT_EOF'
 ${COLLECTOR}NIMBUS_AGENT_EOF
-n=$(wc -c < "$D/.collect.tmp" 2>/dev/null) && [ "$((n + 0))" -eq ${new TextEncoder().encode(COLLECTOR).length} ] && sh -n "$D/.collect.tmp" 2>/dev/null && chmod 700 "$D/.collect.tmp" || { rm -f "$D/.collect.tmp"; say err write; exit 0; }
-printf 'nimbus-agent %s\\n' ${AGENT_VERSION} > "$D/VERSION.tmp" && [ "$(cat "$D/VERSION.tmp" 2>/dev/null)" = "nimbus-agent ${AGENT_VERSION}" ] || { rm -f "$D/.collect.tmp" "$D/VERSION.tmp"; say err write; exit 0; }
-mv -f "$D/.collect.tmp" "$D/collect.sh" || { rm -f "$D/.collect.tmp" "$D/VERSION.tmp"; say err write; exit 0; }
-mv -f "$D/VERSION.tmp" "$D/VERSION" || { say err partial; exit 0; }
+n=$(wc -c < "$D/.collect.tmp" 2>/dev/null) && [ "$((n + 0))" -eq ${new TextEncoder().encode(COLLECTOR).length} ] && sh -n "$D/.collect.tmp" 2>/dev/null && chmod 700 "$D/.collect.tmp" || { rm -f "$D/.collect.tmp"; fail write; }
+printf 'nimbus-agent %s\\n' ${AGENT_VERSION} > "$D/VERSION.tmp" && [ "$(cat "$D/VERSION.tmp" 2>/dev/null)" = "nimbus-agent ${AGENT_VERSION}" ] || { rm -f "$D/.collect.tmp" "$D/VERSION.tmp"; fail write; }
+mv -f "$D/.collect.tmp" "$D/collect.sh" || { rm -f "$D/.collect.tmp" "$D/VERSION.tmp"; fail write; }
+mv -f "$D/VERSION.tmp" "$D/VERSION" || fail partial
 `;
 
 const PRELUDE = `set -f
 umask 077
 LC_ALL=C; export LC_ALL
 say() { printf '${MARK} %s\\n' "$*"; }
+undo() { :; }
+fail() { say err "$@"; undo; exit 0; }
 case "$HOME" in /*) ;; *) say err home; exit 0 ;; esac
 case "$HOME" in *[!A-Za-z0-9._/-]*) say err home-chars; exit 0 ;; esac
 D="${AGENT_DIR}"
@@ -110,7 +110,7 @@ L="* * * * * $D/collect.sh >/dev/null 2>&1 # nimbus-agent"
 W=$(mktemp -d 2>/dev/null) || { say err tmp; exit 0; }
 [ -n "$W" ] && [ -d "$W" ] || { say err tmp; exit 0; }
 trap 'rm -rf "$W"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'undo; exit 1' HUP INT TERM
 links() {
   for p in "$HOME/.local" "$HOME/.local/share" "$D" "$D/data" "$D/collect.sh" "$D/VERSION" "$D/state" "$D/.created" "$D/.id" "$D/.collect.tmp" "$D/VERSION.tmp" "$D/state.tmp" "$D/.lock"; do
     [ -L "$p" ] && return 0
@@ -137,6 +137,49 @@ lock() {
   done
   trap 'rmdir "$D/.lock" 2>/dev/null; rm -rf "$W"' EXIT
 }
+unlock() { rmdir "$D/.lock" 2>/dev/null; trap 'rm -rf "$W"' EXIT; }
+odd() {
+  for p in collect.sh VERSION .collect.tmp VERSION.tmp .id .created state state.tmp; do
+    [ ! -e "$D/$p" ] || { [ -f "$D/$p" ] && [ ! -L "$D/$p" ]; } || { echo "not-file $p"; return 0; }
+  done
+  for p in data .lock; do
+    [ ! -e "$D/$p" ] || { [ -d "$D/$p" ] && [ ! -L "$D/$p" ]; } || { echo "not-dir $p"; return 0; }
+  done
+  return 1
+}
+kinds() { k=$(odd) && fail $k; return 0; }
+leftover() {
+  [ -d "$D" ] && [ ! -L "$D" ] && [ ! -e "$D/VERSION" ] && [ ! -L "$D/VERSION" ] || return 1
+  [ -r "$D" ] && [ -x "$D" ] || return 1
+  set +f
+  set -- "$D"/* "$D"/.[!.]* "$D"/..?*
+  set -f
+  e=""
+  for x in "$@"; do
+    [ -e "$x" ] || [ -L "$x" ] || continue
+    case "\${x#"$D"/}" in
+      .lock) continue ;;
+      .created|.id|.collect.tmp|VERSION.tmp|collect.sh) ;;
+      data) [ -d "$D/data" ] && [ ! -L "$D/data" ] && [ -z "$(ls -A "$D/data" 2>/dev/null)" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+    e=1
+  done
+  [ -z "$e" ] || { [ -f "$D/.created" ] && [ ! -L "$D/.created" ]; }
+}
+vers() { head -n 1 "$D/VERSION" 2>/dev/null | sed -n 's/^nimbus-agent 0*\\([0-9]\\{1,6\\}\\)$/\\1/p'; }
+getcron() {
+  O="$W/old"; N="$W/new"
+  readcron "$O" || fail cron-read
+  modified "$O" && fail cron-modified
+}
+putcron() {
+  if grep -qxF -- "$L" "$O"; then cp "$O" "$N"; else { awk 1 "$O"; printf '%s\\n' "$L"; } > "$N"; fi
+  grep -vxF -- "$L" "$O" > "$W/old.a"; grep -vxF -- "$L" "$N" > "$W/new.a"
+  cmp -s "$W/old.a" "$W/new.a" && [ "$(grep -cxF -- "$L" "$N")" = 1 ] || fail cron-verify
+  if cmp -s "$O" "$N"; then added=""; else replace "$O" "$N"; added=1; fi
+  crontab -l 2>/dev/null | grep -qxF -- "$L" || fail cron-check
+}
 readcron() {
   if crontab -l > "$1" 2> "$W/cron.err"; then return 0; fi
   if grep -qE '^no crontab for [^ ]+$' "$W/cron.err"; then : > "$1"; return 0; fi
@@ -144,58 +187,108 @@ readcron() {
 }
 modified() { grep -vxF -- "$L" "$1" | grep -qF -- "$D/collect.sh"; }
 replace() {
-  readcron "$W/again" || { say err cron-read; exit 0; }
-  cmp -s "$1" "$W/again" || { say err cron-changed; exit 0; }
-  crontab "$2" || { say err cron-write; exit 0; }
+  readcron "$W/again" || fail cron-read
+  cmp -s "$1" "$W/again" || fail cron-changed
+  wrote=1
+  crontab "$2" || fail cron-write
 }
 `;
 
 export const INSTALL = `${PRELUDE}
-[ "$(uname -s)" = Linux ] || { say err not-linux; exit 0; }
-[ -r /proc/stat ] && [ -r /proc/meminfo ] || { say err no-proc; exit 0; }
-command -v crontab >/dev/null 2>&1 || { say err no-crontab; exit 0; }
-links && { say err symlink; exit 0; }
-if [ -e "$D" ]; then ours || { say err foreign-dir; exit 0; }; fi
-${KINDS}O="$W/old"; N="$W/new"
-readcron "$O" || { say err cron-read; exit 0; }
-modified "$O" && { say err cron-modified; exit 0; }
+[ "$(uname -s)" = Linux ] || fail not-linux
+[ -r /proc/stat ] && [ -r /proc/meminfo ] || fail no-proc
+command -v crontab >/dev/null 2>&1 || fail no-crontab
+links && fail symlink
+fresh=""; made=""; mine=""; wrote=""
+if [ ! -e "$D" ]; then fresh=1; made=1
+elif ours; then kinds
+elif leftover; then fresh=1; kinds
+else fail foreign-dir; fi
 C=""
 [ -d "$HOME/.local" ] || C="$C local"
 [ -d "$HOME/.local/share" ] || C="$C share"
-mkdir -p "$D/data" || { say err mkdir; exit 0; }
-links && { say err symlink; exit 0; }
-[ -f "$D/.created" ] || printf '%s\\n' "$C" > "$D/.created"
+[ -z "$made" ] && [ -f "$D/.created" ] && [ ! -L "$D/.created" ] && C=$(head -c 64 "$D/.created" 2>/dev/null | tr -cd 'a-z ')
+undo() {
+  [ -z "$wrote" ] || return 0
+  if [ -n "$mine" ]; then
+    for x in VERSION collect.sh .collect.tmp VERSION.tmp .created .id state state.tmp; do
+      [ -f "$D/$x" ] && [ ! -L "$D/$x" ] && rm -f "$D/$x"
+    done
+    rmdir "$D/data" 2>/dev/null
+    unlock
+    rmdir "$D" 2>/dev/null || return 0
+  fi
+  [ -e "$D" ] && return 0
+  case "$C " in *" share "*) rmdir "$HOME/.local/share" 2>/dev/null ;; esac
+  case "$C " in *" local "*) rmdir "$HOME/.local" 2>/dev/null ;; esac
+  return 0
+}
+if [ -n "$made" ]; then
+  mkdir -p "$HOME/.local/share" 2>/dev/null && [ -d "$HOME/.local/share" ] || fail mkdir
+  links && fail symlink
+  mkdir "$D" 2>/dev/null || fail busy
+  printf '%s\\n' "$C" > "$D/.created"
+fi
+lock || fail busy
+links && fail symlink
+if [ -n "$fresh" ]; then
+  leftover || fail busy
+  mine=1
+else
+  ours || fail foreign-dir
+  v=$(vers)
+  [ -n "$v" ] && [ "$v" -le ${AGENT_VERSION} ] || fail newer
+  [ "$v" -eq ${AGENT_VERSION} ] || fail old-version
+fi
+kinds
+getcron
+[ -d "$D/data" ] || mkdir "$D/data" || fail mkdir
+[ -f "$D/.created" ] || printf '%s\\n' "$C" > "$D/.created" || fail write
 if [ ! -f "$D/.id" ]; then
   I=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || I=""
-  case "$I" in ""|*[!A-Za-z0-9-]*) I="$(date +%s)-$" ;; esac
-  printf '%s\\n' "$I" > "$D/.id" || { say err write; exit 0; }
+  case "$I" in ""|*[!A-Za-z0-9-]*) I="$(date +%s)-$$" ;; esac
+  printf '%s\\n' "$I" > "$D/.id" || fail write
 fi
-${PUT_FILES}if grep -qxF -- "$L" "$O"; then
-  cp "$O" "$N"
-else
-  { awk 1 "$O"; printf '%s\\n' "$L"; } > "$N"
-fi
-grep -vxF -- "$L" "$O" > "$W/old.a"; grep -vxF -- "$L" "$N" > "$W/new.a"
-cmp -s "$W/old.a" "$W/new.a" && [ "$(grep -cxF -- "$L" "$N")" = 1 ] || { say err cron-verify; exit 0; }
-cmp -s "$O" "$N" || replace "$O" "$N"
-crontab -l 2>/dev/null | grep -qxF -- "$L" || { say err cron-check; exit 0; }
+${PUT_FILES}putcron
+undo() { :; }
+unlock
 start=$(date +%s)
 probe() {
   Z=$(days | tail -1)
   [ -n "$Z" ] && tail -1 "$Z" | awk -F '\\t' -v s="$start" 'NF==16 && $1=="v1" && $2+0>=s {ok=1} END{exit !ok}'
 }
 "$D/collect.sh" >/dev/null 2>&1
-probe || { sleep 3; "$D/collect.sh" >/dev/null 2>&1; probe; } || { say err probe; exit 0; }
+probe || { sleep 3; "$D/collect.sh" >/dev/null 2>&1; probe; } || fail probe
 say ok installed
+`;
+
+export const RESTORE = `${PRELUDE}
+command -v crontab >/dev/null 2>&1 || fail no-crontab
+links && fail symlink
+ours || fail not-installed
+kinds
+lock || fail busy
+links && fail symlink
+ours || fail not-installed
+kinds
+[ -f "$D/collect.sh" ] && [ -x "$D/collect.sh" ] || fail no-collector
+[ -d "$D/data" ] || mkdir "$D/data" || fail mkdir
+getcron
+putcron
+[ -n "$added" ] && say cron added || say cron present
+say ok restored
 `;
 
 export const UPDATE = `${PRELUDE}
 links && { say err symlink; exit 0; }
 ours || { say err not-installed; exit 0; }
-v=$(head -n 1 "$D/VERSION" | sed -n 's/^nimbus-agent 0*\\([0-9]\\{1,6\\}\\)$/\\1/p')
-[ -n "$v" ] && [ "$v" -le ${AGENT_VERSION} ] || { say err newer; exit 0; }
-[ -d "$D/data" ] && [ ! -L "$D/data" ] || { say err no-data; exit 0; }
-lock || { say err busy; exit 0; }
+kinds
+[ -d "$D/data" ] || fail no-data
+lock || fail busy
+links && fail symlink
+ours || fail not-installed
+v=$(vers)
+[ -n "$v" ] && [ "$v" -le ${AGENT_VERSION} ] || fail newer
 ${PUT_FILES}say ok updated
 `;
 
@@ -212,10 +305,15 @@ done
 `;
   return `${PRELUDE}${cursor === null ? "" : markFn(cursor)}
 links && { say err symlink; exit 0; }
-if [ -e "$D" ]; then ours || { say err foreign-dir; exit 0; }; fi
+if [ -e "$D" ]; then ours || leftover || { say err foreign-dir; exit 0; }; fi
 F=""
+here=""
 if [ -d "$D" ]; then
+  here=1
+  [ ! -e "$D/.lock" ] || [ -d "$D/.lock" ] || { say err not-dir .lock; exit 0; }
   lock || { say err busy; exit 0; }
+  links && { say err symlink; exit 0; }
+  ours || leftover || { say err foreign-dir; exit 0; }
   [ ! -d "$D/data" ] || { [ -r "$D/data" ] && [ -x "$D/data" ]; } || { say err read; exit 0; }
   F=$(days)
 ${guard}fi
@@ -225,6 +323,7 @@ if command -v crontab >/dev/null 2>&1; then
   modified "$O" && { say err cron-modified; exit 0; }
   if grep -qxF -- "$L" "$O"; then
     grep -vxF -- "$L" "$O" > "$N"
+    [ -n "$here" ] || [ ! -e "$D" ] || { say err busy; exit 0; }
     replace "$O" "$N"
     if crontab -l 2>/dev/null | grep -qxF -- "$L"; then say err cron-check; exit 0; fi
     say cron removed
@@ -234,20 +333,21 @@ if command -v crontab >/dev/null 2>&1; then
 else
   say cron unavailable
 fi
-[ -d "$D" ] || { say ok absent; exit 0; }
-P=" $(cat "$D/.created" 2>/dev/null) "
+[ -n "$here" ] || { say ok absent; exit 0; }
+P=""
+[ -f "$D/.created" ] && [ ! -L "$D/.created" ] && P=$(head -c 64 "$D/.created" 2>/dev/null)
+P=" $P "
 rm -f "$D/collect.sh" "$D/.collect.tmp"
 for f in $F; do rm -f "$f"; done
 rm -f "$D/state" "$D/state.tmp" "$D/VERSION.tmp" "$D/.created" "$D/.id"
 rmdir "$D/data" 2>/dev/null
 rm -f "$D/VERSION"
-rmdir "$D/.lock" 2>/dev/null
+unlock
 n=0
 while ! rmdir "$D" 2>/dev/null; do
   n=$((n + 1))
   [ "$n" -gt 3 ] && break
   sleep 1
-  rmdir "$D/.lock" 2>/dev/null
 done
 if [ -d "$D" ]; then say warn left; exit 0; fi
 case "$P" in *" share "*) [ -L "$HOME/.local/share" ] || rmdir "$HOME/.local/share" 2>/dev/null ;; esac
@@ -278,6 +378,7 @@ else
   say crond unknown
 fi
 [ -f "$D/state" ] && [ ! -L "$D/state" ] && say state "$(head -1 "$D/state")"
+[ -d "$D" ] && k=$(odd) && say odd $k
 if [ -d "$D/data" ] && [ ! -L "$D/data" ]; then
   say files "$(days | wc -l)"
   say bytes "$(days | while read -r x; do cat "$x"; done 2>/dev/null | wc -c)"
@@ -332,7 +433,8 @@ function markFn(cursor: Cursor | number): string {
     .sort()
     .map((n) => `  ${n}) [ "$2" = 2 ] && echo ${c.files[n].seen} || echo ${c.files[n].off} ;;\n`)
     .join("");
-  return `ID=$(head -n 1 "$D/.id" 2>/dev/null)
+  return `ID=""
+[ -f "$D/.id" ] && [ ! -L "$D/.id" ] && ID=$(head -n 1 "$D/.id" 2>/dev/null)
 case "$ID" in *[!A-Za-z0-9-]*) ID=invalid ;; esac
 mark() {
   [ "$ID" = "${c.id}" ] || { echo 0; return 0; }
@@ -403,7 +505,10 @@ export interface AgentStatus {
   bytes: number;
   first: number | null;
   last: number | null;
+  odd: string | null;
 }
+
+export const ODD = /^(not-file (collect\.sh|VERSION|\.collect\.tmp|VERSION\.tmp|\.id|\.created|state|state\.tmp)|not-dir (data|\.lock))$/;
 
 function marks(out: string): [string, string][] {
   return out
@@ -437,6 +542,7 @@ export function parseStatus(out: string): AgentStatus | null {
     bytes: int(m.get("bytes")) ?? 0,
     first: int(m.get("first")),
     last: int(m.get("last")),
+    odd: ODD.test(m.get("odd") ?? "") ? m.get("odd")! : null,
   };
 }
 

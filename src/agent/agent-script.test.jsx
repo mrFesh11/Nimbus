@@ -1,11 +1,11 @@
 import {INSTALL as V1} from "./old41";
 import {INSTALL as OLD_INSTALL} from "./pre-update";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { lstatSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGENT_VERSION, UPDATE, INSTALL, STATUS, UNINSTALL, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap } from "./protocol";
+import { AGENT_VERSION, UPDATE, INSTALL, RESTORE, STATUS, UNINSTALL, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap } from "./protocol";
 
 const linux = process.platform === "linux";
 const root0 = process.getuid?.() === 0;
@@ -808,6 +808,392 @@ it("loads a sample written with an earlier time after clock correction, then rem
     expect(readFileSync(join(D(), "collect.sh"), "utf8")).toBe(old);
     expect(existsSync(join(D(), ".collect.tmp"))).toBe(false);
     expect(existsSync(join(D(), "VERSION.tmp"))).toBe(false);
+  });
+
+
+  const runT = (script, extra = {}) =>
+    execFileSync("sh", ["-c", wrap(script)], { env: { ...env, ...extra }, encoding: "utf8", timeout: 8000 });
+  const runA = (script, extra = {}) =>
+    new Promise((ok, no) => execFile("sh", ["-c", wrap(script)], { env: { ...env, ...extra }, encoding: "utf8", timeout: 30000 }, (e, out) => (e ? no(e) : ok(out))));
+  const fastSleep = () => {
+    const bin = join(root, "fast");
+    if (!existsSync(bin)) {
+      mkdirSync(bin);
+      writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(bin, "sleep"), 0o755);
+    }
+    return { PATH: `${bin}:${env.PATH}` };
+  };
+  const tree = (dir) => {
+    const out = {};
+    const walk = (d, pre) => {
+      for (const n of readdirSync(d).sort()) {
+        const f = join(d, n), st = lstatSync(f), k = pre + n;
+        if (st.isDirectory()) { out[k] = "dir"; walk(f, k + "/"); }
+        else if (st.isFIFO()) out[k] = "fifo";
+        else out[k] = readFileSync(f, "utf8");
+      }
+    };
+    if (existsSync(dir)) walk(dir, "");
+    return out;
+  };
+  const world = () => ({ home: tree(home), cron: existsSync(cron) ? readFileSync(cron, "utf8") : null });
+
+  it("INSTALL takes the shared lock, waits for it, and releases it before the probe", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    expect(existsSync(join(D(), ".lock"))).toBe(false);
+    mkdirSync(join(D(), ".lock"));
+    const before = world();
+    expect(parseAction(run(INSTALL, fastSleep()), "installed")).toMatchObject({ ok: false, error: "busy" });
+    expect(world()).toEqual(before);
+    rmSync(join(D(), ".lock"), { recursive: true });
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    expect(existsSync(join(D(), ".lock"))).toBe(false);
+    expect(readFileSync(cron, "utf8")).toBe(`${LINE()}\n`);
+  });
+
+  it("two parallel fresh installs leave exactly one installation and one cron line", async () => {
+    writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+    const res = await Promise.all([runA(INSTALL), runA(INSTALL), runA(INSTALL)]);
+    const parsed = res.map((o) => parseAction(o, "installed"));
+    expect(parsed.filter((r) => r.ok).length).toBeGreaterThanOrEqual(1);
+    for (const r of parsed) if (!r.ok) expect(r.error).toMatch(/^(busy|cron-changed)$/);
+    expect(readFileSync(cron, "utf8")).toBe(`0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+    expect(readFileSync(join(D(), "VERSION"), "utf8")).toBe(`nimbus-agent ${AGENT_VERSION}\n`);
+    expect(readFileSync(join(D(), ".id"), "utf8")).toMatch(/^[A-Za-z0-9-]+\n$/);
+    expect(existsSync(join(D(), ".lock"))).toBe(false);
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+  });
+
+  it("INSTALL in parallel with UPDATE and RESTORE keeps one valid collector and cron line", async () => {
+    run(INSTALL);
+    writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+    const id = readFileSync(join(D(), ".id"), "utf8");
+    const res = await Promise.all([runA(INSTALL), runA(UPDATE), runA(RESTORE), runA(INSTALL)]);
+    for (const o of res) expect(o).toMatch(/@NA@ (ok|err (busy|cron-changed))/);
+    const c = readFileSync(cron, "utf8").split("\n").filter(Boolean);
+    expect(c.filter((l) => l === LINE()).length).toBeLessThanOrEqual(1);
+    expect(c).toContain("0 3 * * * /usr/bin/other-job");
+    expect(readFileSync(join(D(), ".id"), "utf8")).toBe(id);
+    expect(readFileSync(join(D(), "VERSION"), "utf8")).toBe(`nimbus-agent ${AGENT_VERSION}\n`);
+    expect(existsSync(join(D(), ".collect.tmp"))).toBe(false);
+    expect(existsSync(join(D(), "VERSION.tmp"))).toBe(false);
+    expect(existsSync(join(D(), ".lock"))).toBe(false);
+    execFileSync("sh", ["-n", join(D(), "collect.sh")]);
+    expect(parseAction(run(RESTORE), "restored").ok).toBe(true);
+    expect(readFileSync(cron, "utf8").split("\n").filter((l) => l === LINE()).length).toBe(1);
+  });
+
+  it("a refused fresh install leaves no directory and the crontab as it was", () => {
+    writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+    const before = world();
+    expect(parseAction(run(INSTALL, { FAKE_CRON_FAIL: "1" }), "installed")).toMatchObject({ ok: false, error: "cron-read" });
+    expect(world()).toEqual(before);
+    expect(parseAction(run(INSTALL, { FAKE_CRON_MUTATE: "2" }), "installed")).toMatchObject({ ok: false, error: "cron-changed" });
+    expect(existsSync(join(home, ".local"))).toBe(false);
+    expect(readFileSync(cron, "utf8")).toBe("0 3 * * * /usr/bin/other-job\n0 3 * * * /usr/bin/other-job\n");
+    mkdirSync(join(home, ".local/share"), { recursive: true });
+    writeFileSync(join(home, ".local/share/mine.txt"), "x\n");
+    writeFileSync(cron, `0 3 * * * /usr/bin/other-job\n# ${D()}/collect.sh edited\n`);
+    const kept = world();
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "cron-modified" });
+    expect(world()).toEqual(kept);
+  });
+
+  it("INSTALL does not silently replace an old or newer collector", () => {
+    run(V1);
+    writeFileSync(dayFile(), "old history\n", { flag: "a" });
+    rmSync(cron);
+    const before = world();
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "old-version" });
+    expect(world()).toEqual(before);
+    writeFileSync(join(D(), "VERSION"), "nimbus-agent 9\n");
+    const newer = world();
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "newer" });
+    expect(world()).toEqual(newer);
+  });
+
+  for (const fixture of ["v1", "pre-update"]) {
+    it(`RESTORE adds only the cron job to a ${fixture} installation and keeps collector, VERSION, history and ID`, () => {
+      run(fixture === "v1" ? V1 : OLD_INSTALL);
+      writeFileSync(dayFile(), "old history\n", { flag: "a" });
+      writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+      const before = tree(D());
+      expect(parseAction(run(RESTORE), "restored")).toEqual({ ok: true, detail: ["cron added"] });
+      expect(tree(D())).toEqual(before);
+      expect(readFileSync(cron, "utf8")).toBe(`0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+      expect(parseStatus(run(STATUS))).toMatchObject({ version: 1, cron: "exact" });
+      expect(parseAction(run(RESTORE), "restored")).toEqual({ ok: true, detail: ["cron present"] });
+      expect(tree(D())).toEqual(before);
+      expect(readFileSync(cron, "utf8")).toBe(`0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+    });
+  }
+
+  it("RESTORE refuses without touching anything", () => {
+    expect(parseAction(run(RESTORE), "restored")).toMatchObject({ ok: false, error: "not-installed" });
+    expect(existsSync(D())).toBe(false);
+    expect(existsSync(cron)).toBe(false);
+    run(V1);
+    writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+    const cases = [
+      ["no-collector", () => rmSync(join(D(), "collect.sh")), () => run(V1)],
+      ["no-collector", () => chmodSync(join(D(), "collect.sh"), 0o600), () => chmodSync(join(D(), "collect.sh"), 0o700)],
+      ["not-file collect.sh", () => { rmSync(join(D(), "collect.sh")); mkdirSync(join(D(), "collect.sh")); }, () => { rmSync(join(D(), "collect.sh"), { recursive: true }); run(V1); }],
+      ["busy", () => mkdirSync(join(D(), ".lock")), () => rmSync(join(D(), ".lock"), { recursive: true })],
+      ["cron-modified", () => writeFileSync(cron, `0 3 * * * /usr/bin/other-job\n# ${D()}/collect.sh\n`), () => writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n")],
+      ["cron-read", () => {}, () => {}, { FAKE_CRON_FAIL: "1" }],
+    ];
+    for (const [error, set, reset, extra] of cases) {
+      writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+      set();
+      const before = world();
+      expect(parseAction(run(RESTORE, { ...fastSleep(), ...(extra ?? {}) }), "restored")).toMatchObject({ ok: false, error });
+      expect(world()).toEqual(before);
+      reset();
+    }
+  });
+
+  for (const name of [".id", ".created", "state", "state.tmp"]) {
+    for (const kind of ["fifo", "dir"]) {
+      it(`refuses quickly when ${name} is a ${kind}, without writing into it`, () => {
+        run(INSTALL);
+        writeFileSync(cron, `0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+        const p = join(D(), name);
+        rmSync(p, { force: true });
+        if (kind === "fifo") execFileSync("mkfifo", [p]);
+        else { mkdirSync(p); writeFileSync(join(p, "keep.txt"), "keep\n"); }
+        const before = world();
+        const err = `not-file ${name}`;
+        expect(parseAction(runT(INSTALL), "installed")).toMatchObject({ ok: false, error: err });
+        expect(parseAction(runT(UPDATE), "updated")).toMatchObject({ ok: false, error: err });
+        writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+        const noCron = world();
+        expect(parseAction(runT(RESTORE), "restored")).toMatchObject({ ok: false, error: err });
+        expect(world()).toEqual(noCron);
+        writeFileSync(cron, `0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+        expect(world()).toEqual(before);
+        expect(parseStatus(runT(STATUS)).odd).toBe(err);
+        const now = Date.now();
+        expect(parseFetch(runT(fetchScript(E, 100, now)), E, now).ok).toBe(true);
+        execFileSync("sh", [join(D(), "collect.sh")], { env, timeout: 8000 });
+        if (name.startsWith("state")) expect(readFileSync(dayFile(), "utf8")).toBe(before.home[`.local/share/nimbus-agent/data/${dayFile().slice(-12)}`]);
+        expect(lstatSync(p).isFIFO() || lstatSync(p).isDirectory()).toBe(true);
+        if (kind === "dir") expect(readdirSync(p)).toEqual(["keep.txt"]);
+        const res = parseAction(runT(UNINSTALL), "removed");
+        if (kind === "dir") expect(res).toMatchObject({ ok: false, error: "left" });
+        else {
+          expect(res.ok).toBe(true);
+          expect(existsSync(D())).toBe(false);
+        }
+      });
+    }
+  }
+
+  it("refuses when data or .lock has the wrong type and never hangs on a FIFO day file", () => {
+    run(INSTALL);
+    const f = dayFile();
+    rmSync(f);
+    execFileSync("mkfifo", [f]);
+    expect(() => execFileSync("sh", [join(D(), "collect.sh")], { env, timeout: 8000 })).toThrow(/Command failed/);
+    expect(lstatSync(f).isFIFO()).toBe(true);
+    expect(parseStatus(runT(STATUS)).state.kind).toBe("err");
+    expect(parseStatus(runT(STATUS)).installed).toBe(true);
+    const now = Date.now();
+    expect(parseFetch(runT(fetchScript(E, 100, now)), E, now).ok).toBe(true);
+    rmSync(f);
+    const lockFile = join(D(), ".lock");
+    writeFileSync(lockFile, "x\n");
+    const before = world();
+    for (const [s, w] of [[INSTALL, "installed"], [UPDATE, "updated"], [RESTORE, "restored"]]) {
+      expect(parseAction(runT(s), w)).toMatchObject({ ok: false, error: "not-dir .lock" });
+    }
+    expect(world()).toEqual(before);
+    rmSync(lockFile);
+    const data = join(D(), "data");
+    rmSync(data, { recursive: true });
+    writeFileSync(data, "x\n");
+    const before2 = world();
+    for (const [s, w] of [[INSTALL, "installed"], [UPDATE, "updated"], [RESTORE, "restored"]]) {
+      expect(parseAction(runT(s), w)).toMatchObject({ ok: false, error: "not-dir data" });
+    }
+    expect(world()).toEqual(before2);
+    expect(parseStatus(runT(STATUS)).odd).toBe("not-dir data");
+  });
+
+
+  const slowCron = () => {
+    const bin = join(root, "slowcron");
+    mkdirSync(bin, { recursive: true });
+    rmSync(join(root, "cron.waiting"), { force: true });
+    writeFileSync(join(bin, "crontab"), `#!/bin/sh\n[ "$1" = -l ] && : > "${root}/cron.waiting" && sleep 20\nexec "${root}/bin/crontab" "$@"\n`);
+    chmodSync(join(bin, "crontab"), 0o755);
+    return `${bin}:${env.PATH}`;
+  };
+  const interrupted = async (signal) => {
+    const c = spawn("sh", ["-c", wrap(INSTALL)], { env: { ...env, PATH: slowCron() }, detached: true, stdio: "ignore" });
+    const gone = new Promise((ok) => c.on("exit", ok));
+    for (let i = 0; i < 100 && !existsSync(join(root, "cron.waiting")); i++) await new Promise((ok) => setTimeout(ok, 50));
+    expect(existsSync(join(D(), ".lock"))).toBe(true);
+    process.kill(-c.pid, signal);
+    await gone;
+    await new Promise((ok) => setTimeout(ok, 200));
+  };
+
+  for (const signal of ["SIGTERM", "SIGHUP"]) {
+    it(`an install interrupted by ${signal} cleans up after itself and a new install works`, async () => {
+      writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+      await interrupted(signal);
+      expect(existsSync(join(home, ".local"))).toBe(false);
+      expect(readFileSync(cron, "utf8")).toBe("0 3 * * * /usr/bin/other-job\n");
+      expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    });
+  }
+
+  it("an install killed outright leaves a recognised leftover that install or removal can finish", async () => {
+    writeFileSync(cron, "0 3 * * * /usr/bin/other-job\n");
+    await interrupted("SIGKILL");
+    expect(existsSync(join(D(), ".lock"))).toBe(true);
+    expect(existsSync(join(D(), "VERSION"))).toBe(false);
+    expect(parseStatus(run(STATUS)).installed).toBe(false);
+    expect(parseAction(run(INSTALL, fastSleep()), "installed")).toMatchObject({ ok: false, error: "busy" });
+    expect(existsSync(join(D(), ".lock"))).toBe(true);
+    const old = Date.now() / 1000 - 600;
+    utimesSync(join(D(), ".lock"), old, old);
+    const left = tree(home);
+    expect(parseAction(run(UNINSTALL), "removed")).toMatchObject({ ok: true });
+    expect(existsSync(join(home, ".local"))).toBe(false);
+    expect(Object.keys(left).length).toBeGreaterThan(0);
+    await interrupted("SIGKILL");
+    utimesSync(join(D(), ".lock"), old, old);
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    expect(readFileSync(cron, "utf8")).toBe(`0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+  });
+
+  it("does not treat a directory with foreign files or history as a leftover", () => {
+    mkdirSync(join(D(), "data"), { recursive: true });
+    writeFileSync(join(D(), ".id"), "x\n");
+    writeFileSync(join(D(), "data", "20261230.tsv"), "history\n");
+    const before = world();
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "foreign-dir" });
+    expect(parseAction(run(UNINSTALL), "removed")).toMatchObject({ ok: false, error: "foreign-dir" });
+    expect(world()).toEqual(before);
+    rmSync(join(D(), "data", "20261230.tsv"));
+    writeFileSync(join(D(), "notes.txt"), "mine\n");
+    const before2 = world();
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "foreign-dir" });
+    expect(world()).toEqual(before2);
+  });
+
+  it("a failed fresh install removes its files even when the exact cron line was already there", () => {
+    writeFileSync(cron, `0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+    const bin = join(root, "failcat");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "cat"), `#!/bin/sh\nif [ $# -eq 0 ]; then n=$(/bin/cat "$CUT_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$CUT_COUNT"; if [ "$n" = 2 ]; then head -c 300; exit 1; fi; fi\nexec /bin/cat "$@"\n`);
+    chmodSync(join(bin, "cat"), 0o755);
+    const before = world();
+    expect(parseAction(run(INSTALL, { PATH: `${bin}:${env.PATH}`, CUT_COUNT: join(root, "cut.count") }), "installed")).toMatchObject({ ok: false, error: "write" });
+    expect(world()).toEqual(before);
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    expect(readFileSync(cron, "utf8")).toBe(`0 3 * * * /usr/bin/other-job\n${LINE()}\n`);
+  });
+
+  it("RESTORE recreates a missing data directory without touching the old collector", () => {
+    run(V1);
+    writeFileSync(cron, "");
+    rmSync(join(D(), "data"), { recursive: true });
+    const sh = readFileSync(join(D(), "collect.sh"), "utf8");
+    const id = readFileSync(join(D(), ".id"), "utf8");
+    expect(parseAction(run(RESTORE), "restored")).toEqual({ ok: true, detail: ["cron added"] });
+    expect(lstatSync(join(D(), "data")).isDirectory()).toBe(true);
+    expect(readFileSync(join(D(), "collect.sh"), "utf8")).toBe(sh);
+    expect(readFileSync(join(D(), "VERSION"), "utf8")).toBe("nimbus-agent 1\n");
+    expect(readFileSync(join(D(), ".id"), "utf8")).toBe(id);
+    expect(parseAction(run(UPDATE), "updated").ok).toBe(true);
+  });
+
+
+  it("does not adopt a leftover with a wrong-typed entry and never deletes it", () => {
+    mkdirSync(join(D(), "data"), { recursive: true });
+    writeFileSync(join(D(), ".created"), " local share\n");
+    execFileSync("mkfifo", [join(D(), ".id")]);
+    const before = world();
+    expect(parseAction(runT(INSTALL), "installed")).toMatchObject({ ok: false, error: "not-file .id" });
+    expect(world()).toEqual(before);
+    rmSync(join(D(), ".id"));
+    writeFileSync(join(D(), ".lock"), "x\n");
+    const before2 = world();
+    expect(parseAction(runT(INSTALL), "installed")).toMatchObject({ ok: false, error: "not-dir .lock" });
+    expect(world()).toEqual(before2);
+  });
+
+  it("treats a directory without .created as foreign unless it is empty", () => {
+    mkdirSync(join(D(), "data"), { recursive: true });
+    writeFileSync(join(D(), "collect.sh"), "#!/bin/sh\necho mine\n");
+    const before = world();
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "foreign-dir" });
+    expect(parseAction(run(UNINSTALL), "removed")).toMatchObject({ ok: false, error: "foreign-dir" });
+    expect(world()).toEqual(before);
+    rmSync(D(), { recursive: true });
+    mkdirSync(D());
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+  });
+
+  it("a failed resume of a leftover cleans the parent directories it recorded", () => {
+    mkdirSync(join(D(), "data"), { recursive: true });
+    writeFileSync(join(D(), ".created"), " local share\n");
+    writeFileSync(cron, `# ${D()}/collect.sh edited\n`);
+    expect(parseAction(run(INSTALL), "installed")).toMatchObject({ ok: false, error: "cron-modified" });
+    expect(existsSync(join(home, ".local"))).toBe(false);
+    expect(readFileSync(cron, "utf8")).toBe(`# ${D()}/collect.sh edited\n`);
+  });
+
+  it("an uninstall that started before the directory existed does not touch a parallel fresh install", async () => {
+    const bin = join(root, "holdcron");
+    mkdirSync(bin);
+    const hold = join(root, "hold");
+    writeFileSync(hold, "");
+    writeFileSync(join(bin, "crontab"), `#!/bin/sh\nif [ "$1" = -l ] && [ ! -e "${root}/held" ]; then : > "${root}/held"; i=0; while [ -e "${hold}" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; fi\nexec "${root}/bin/crontab" "$@"\n`);
+    chmodSync(join(bin, "crontab"), 0o755);
+    const un = runA(UNINSTALL, { PATH: `${bin}:${env.PATH}` });
+    for (let i = 0; i < 100 && !existsSync(join(root, "held")); i++) await new Promise((ok) => setTimeout(ok, 50));
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const files = tree(D());
+    rmSync(hold);
+    const res = parseAction(await un, "removed");
+    expect(res).toMatchObject({ ok: false, error: "busy" });
+    expect(readFileSync(cron, "utf8")).toBe(`${LINE()}\n`);
+    expect(tree(D())).toEqual(files);
+    expect(files.VERSION).toBe(`nimbus-agent ${AGENT_VERSION}\n`);
+    expect(files.data).toBe("dir");
+    expect(existsSync(join(D(), ".lock"))).toBe(false);
+    expect(parseStatus(run(STATUS))).toMatchObject({ installed: true, cron: "exact" });
+  });
+
+  it("never removes a lock taken by someone else while leaving", () => {
+    const bin = join(root, "racermdir");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "rmdir"), `#!/bin/sh\nif [ "$1" = "${D()}" ] && [ ! -e "${root}/raced" ]; then : > "${root}/raced"; mkdir "${D()}/.lock"; fi\nexec /bin/rmdir "$@"\n`);
+    chmodSync(join(bin, "rmdir"), 0o755);
+    const race = { PATH: `${bin}:${env.PATH}`, ...{} };
+    writeFileSync(cron, `# ${D()}/collect.sh edited\n`);
+    expect(parseAction(run(INSTALL, race), "installed")).toMatchObject({ ok: false, error: "cron-modified" });
+    expect(lstatSync(join(D(), ".lock")).isDirectory()).toBe(true);
+    rmSync(D(), { recursive: true });
+    rmSync(join(root, "raced"));
+    writeFileSync(cron, "");
+    run(INSTALL);
+    const res = parseAction(run(UNINSTALL, { ...race, ...fastSleep(), PATH: `${bin}:${fastSleep().PATH}` }), "removed");
+    expect(res).toMatchObject({ ok: false, error: "left" });
+    expect(lstatSync(join(D(), ".lock")).isDirectory()).toBe(true);
+  });
+
+  it("refuses quickly to remove a leftover whose .lock is not a directory", () => {
+    mkdirSync(D(), { recursive: true });
+    writeFileSync(join(D(), ".created"), "\n");
+    writeFileSync(join(D(), ".lock"), "x\n");
+    const before = world();
+    expect(parseAction(runT(UNINSTALL), "removed")).toMatchObject({ ok: false, error: "not-dir .lock" });
+    expect(world()).toEqual(before);
   });
 
 });
