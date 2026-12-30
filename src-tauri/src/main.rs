@@ -1186,6 +1186,7 @@ fn save_config(app: AppHandle, cfg: serde_json::Value) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
     }
+    panels::notify_config_changed(&app);
     Ok(())
 }
 
@@ -1227,6 +1228,11 @@ fn term_resize(state: State<'_, AppState>, termId: String, cols: u32, rows: u32)
 #[tauri::command]
 fn term_close(state: State<'_, AppState>, termId: String) {
     term::close(&state.terms, &termId);
+}
+
+#[tauri::command]
+fn term_prune(state: State<'_, AppState>, keep: Vec<String>) -> usize {
+    term::prune(&state.terms, &keep)
 }
 
 #[tauri::command]
@@ -1432,6 +1438,7 @@ fn main() {
             term_write,
             term_resize,
             term_close,
+            term_prune,
             disconnect_server,
             panels::panel_detach,
             panels::panel_info,

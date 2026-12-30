@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { copyText, forClipboard, isCopyShortcut, osc52Gate, osc52Payload, type KeyLike } from "./termKeys";
+import { copyText, forClipboard, isCopyShortcut, isTerminalReply, osc52Gate, osc52Payload, type KeyLike } from "./termKeys";
 
 const key = (over: Partial<KeyLike>): KeyLike => ({
   code: "KeyC",
@@ -78,5 +78,17 @@ describe("copyText fallback", () => {
     expect(xtermArea.focus).toHaveBeenCalledTimes(1);
     expect(doc.activeElement).toBe(xtermArea);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("isTerminalReply", () => {
+  it("recognizes answers xterm sends on its own", () => {
+    for (const d of ["\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[24;80R", "\x1b[0n", "\x1b[8;24;80t", "\x1b[I", "\x1b[O", "\x1b]11;rgb:0b0b/0d0d/1010\x07", "\x1bP1$r0m\x1b\\", "\x1b[?2004;2$y"])
+      expect(isTerminalReply(d)).toBe(true);
+  });
+
+  it("leaves real keys alone", () => {
+    for (const d of ["l", "ls\r", "\x1b[A", "\x1b[3~", "\x1b", "\x03", "\x1bb", "\x1b[15~", "paste \x1b[200~x\x1b[201~", "\x1b[24;80Rx"])
+      expect(isTerminalReply(d)).toBe(false);
   });
 });

@@ -70,3 +70,7 @@ export function osc52Payload(data: string): string | null {
   if (!b64 || b64 === "?" || Math.floor((b64.length * 3) / 4) > OSC52_LIMIT) return null;
   return b64;
 }
+
+const REPLY = /^\x1b(?:\[[?>=]?[\d;:]*[cRnty]|\[[IO]|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\|\[\?[\d;$]*\$y)$/;
+
+export const isTerminalReply = (d: string): boolean => REPLY.test(d);

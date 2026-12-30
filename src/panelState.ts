@@ -1,4 +1,4 @@
-import type { PanelInfo, PanelKind, Runtime, Tab } from "./types";
+import type { PanelInfo, PanelKind, Runtime, ServerCfg, Tab } from "./types";
 
 export const isPanelLabel = (label: string): boolean => label.startsWith("panel-");
 
@@ -40,3 +40,18 @@ export function unsentSnapshots(
 }
 
 export const hasPanels = (d: Detached, serverId: string): boolean => Object.values(d).some((p) => p.serverId === serverId);
+
+export function connChanged(a: ServerCfg, b: ServerCfg): boolean {
+  if (a.host !== b.host || a.port !== b.port || a.user !== b.user || a.keyPath !== b.keyPath || a.auth !== b.auth) return true;
+  const x = a.jump ?? null;
+  const y = b.jump ?? null;
+  if (!x || !y) return x !== y;
+  return x.host !== y.host || x.port !== y.port || x.user !== y.user || x.keyPath !== y.keyPath || x.auth !== y.auth;
+}
+
+export function panelErrorText(t: (s: string) => string, err: unknown): string {
+  const [code, ...rest] = String(err).split("\t");
+  if (code === "BAD_PANEL_KIND") return t("Такой тип панели нельзя вынести в отдельное окно");
+  if (code === "PANEL_SPAWN_FAILED") return [t("Не удалось создать окно"), ...rest].join(": ");
+  return String(err);
+}

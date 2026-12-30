@@ -135,6 +135,7 @@ export interface TermOut {
 }
 
 export interface TermAttach extends TermOut {
+  started: number;
   alive: boolean;
   error: string | null;
 }

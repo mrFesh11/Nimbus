@@ -3,7 +3,7 @@ import { act, create } from "react-test-renderer";
 import React from "react";
 const { ipc, xt, bus } = vi.hoisted(() => ({
   ipc: {},
-  xt: { list: [] },
+  xt: { list: [], defer: false, host: { offsetParent: {}, clientWidth: 800, clientHeight: 600 } },
   bus: { handlers: {} },
 }));
 vi.mock("./ipc", () => ({
@@ -52,7 +52,8 @@ vi.mock("@xterm/xterm", () => ({
     parser = { registerOscHandler: () => ({ dispose() {} }) };
     write(b, cb) {
       this.written.push(Buffer.from(b).toString());
-      this.writeDone = cb;
+      if (xt.defer && cb) this.writeDone = cb;
+      else cb?.();
     }
     writeln(s) {
       this.written.push(s);
@@ -113,7 +114,7 @@ async function start(open = async () => true) {
     termResize: vi.fn(noop),
   });
   const { default: App } = await import("./App");
-  await step(() => { ui = create(<App />); });
+  await step(() => { ui = create(<App />, { createNodeMock: (el) => (el.props.className === "term-wrap" ? xt.host : null) }); });
   await step(() => by("srv-row")[0].props.onClick());
 }
 afterEach(async () => {
@@ -143,7 +144,7 @@ it("write and resize go to the terminal they came from", async () => {
   await step(() => xt.list[1].resizeFn({ cols: 90, rows: 20 }));
   expect(ipc.termWrite).toHaveBeenCalledTimes(1);
   expect(ipc.termWrite).toHaveBeenCalledWith(id2, "ls");
-  expect(ipc.termResize).toHaveBeenCalledWith(id1, 100, 30);
+  expect(ipc.termResize).not.toHaveBeenCalledWith(id1, 100, 30);
   expect(ipc.termResize).toHaveBeenCalledWith(id2, 90, 20);
 });
 
@@ -214,14 +215,54 @@ it("Ctrl+K has a New terminal command per server", async () => {
 
 it("replayed buffer does not send terminal answers to the shell", async () => {
   await start();
+  xt.defer = true;
   ipc.termAttach.mockReset();
-  ipc.termAttach.mockResolvedValue({ seq: 3, data: b64("\x1b[6nprompt"), alive: true, error: null });
+  ipc.termAttach.mockResolvedValue({ seq: 3, started: 1, data: b64("\x1b[6nprompt"), alive: true, error: null });
   await step(() => newTerm().props.onClick());
   await step(() => {});
   const t2 = xt.list[1];
   t2.dataFn("\x1b[1;1R");
+  t2.dataFn("\x1b[?1;2c");
   expect(ipc.termWrite).not.toHaveBeenCalled();
   t2.writeDone();
+  expect(ipc.termWrite).not.toHaveBeenCalled();
   t2.dataFn("ls");
   expect(ipc.termWrite).toHaveBeenCalledTimes(1);
+  xt.defer = false;
+});
+
+it("keys typed while the buffer is replayed are sent after it, terminal answers are not", async () => {
+  await start();
+  xt.defer = true;
+  ipc.termAttach.mockReset();
+  ipc.termAttach.mockResolvedValue({ seq: 3, started: 1, data: b64("old"), alive: true, error: null });
+  await step(() => newTerm().props.onClick());
+  await step(() => {});
+  const t2 = xt.list[1];
+  const id = ipc.termAttach.mock.calls[0][0];
+  t2.dataFn("l");
+  t2.dataFn("\x1b[24;80R");
+  t2.dataFn("s");
+  t2.dataFn("\x1b[A");
+  expect(ipc.termWrite).not.toHaveBeenCalled();
+  t2.writeDone();
+  expect(ipc.termWrite).toHaveBeenCalledTimes(1);
+  expect(ipc.termWrite).toHaveBeenCalledWith(id, "ls\x1b[A");
+  xt.defer = false;
+});
+
+it("live output that arrived during the replay is written only after the replay callback", async () => {
+  await start();
+  xt.defer = true;
+  ipc.termAttach.mockReset();
+  ipc.termAttach.mockResolvedValue({ seq: 3, started: 1, data: b64("old"), alive: true, error: null });
+  await step(() => newTerm().props.onClick());
+  await step(() => {});
+  const t2 = xt.list[1];
+  const id = ipc.termAttach.mock.calls[0][0];
+  bus.handlers[`term-out-${id}`]({ payload: { seq: 4, data: b64("live") } });
+  expect(t2.written).toEqual(["old"]);
+  t2.writeDone();
+  expect(t2.written).toEqual(["old", "live"]);
+  xt.defer = false;
 });

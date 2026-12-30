@@ -8,7 +8,6 @@ pub const MAIN: &str = "main";
 pub const PREFIX: &str = "panel-";
 const SHIFT: i32 = 36;
 const SHIFT_STEPS: usize = 8;
-const MARGIN: i32 = 120;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +16,13 @@ pub struct PanelInfo {
     pub kind: String,
     pub tab_id: String,
     pub server_id: String,
+    #[serde(skip)]
+    pub pending: bool,
+}
+
+pub enum Claim {
+    Existing(String),
+    Fresh(PanelInfo, usize),
 }
 
 #[derive(Default)]
@@ -38,9 +44,36 @@ impl Registry {
             kind: kind.to_string(),
             tab_id: tab_id.to_string(),
             server_id: server_id.to_string(),
+            pending: false,
         };
         self.map.insert(info.label.clone(), info.clone());
         info
+    }
+
+    pub fn claim(
+        &mut self,
+        kind: &str,
+        tab_id: &str,
+        server_id: &str,
+        window_exists: impl Fn(&str) -> bool,
+    ) -> Claim {
+        if let Some(p) = self.find(kind, tab_id).cloned() {
+            if p.pending || window_exists(&p.label) {
+                return Claim::Existing(p.label);
+            }
+            self.remove(&p.label);
+        }
+        let n = self.count();
+        let mut info = self.add(kind, tab_id, server_id);
+        info.pending = true;
+        self.map.insert(info.label.clone(), info.clone());
+        Claim::Fresh(info, n)
+    }
+
+    pub fn ready(&mut self, label: &str) {
+        if let Some(p) = self.map.get_mut(label) {
+            p.pending = false;
+        }
     }
 
     pub fn get(&self, label: &str) -> Option<&PanelInfo> {
@@ -120,10 +153,22 @@ pub fn cascade(main: (i32, i32), n: usize) -> (i32, i32) {
     (main.0 + k, main.1 + k)
 }
 
-pub fn on_screen(pos: (i32, i32), monitors: &[(i32, i32, u32, u32)]) -> bool {
-    monitors.iter().any(|&(x, y, w, h)| {
-        pos.0 >= x && pos.1 >= y && pos.0 <= x + w as i32 - MARGIN && pos.1 <= y + h as i32 - MARGIN
-    })
+pub type Area = (i32, i32, u32, u32);
+
+fn contains(area: Area, p: (i32, i32)) -> bool {
+    p.0 >= area.0 && p.1 >= area.1 && p.0 < area.0 + area.2 as i32 && p.1 < area.1 + area.3 as i32
+}
+
+pub fn place(main: (i32, i32), n: usize, size: (u32, u32), areas: &[Area]) -> Option<(i32, i32)> {
+    let area = areas
+        .iter()
+        .copied()
+        .find(|a| contains(*a, main))
+        .or_else(|| areas.first().copied())?;
+    let (x, y) = cascade(main, n);
+    let max_x = (area.0 + area.2 as i32 - size.0 as i32).max(area.0);
+    let max_y = (area.1 + area.3 as i32 - size.1 as i32).max(area.1);
+    Some((x.clamp(area.0, max_x), y.clamp(area.1, max_y)))
 }
 
 fn notify_returned(app: &AppHandle, info: &PanelInfo) {
@@ -132,6 +177,15 @@ fn notify_returned(app: &AppHandle, info: &PanelInfo) {
         "panel-returned",
         serde_json::json!({"tabId": info.tab_id, "kind": info.kind}),
     );
+}
+
+pub const CONFIG_CHANGED: &str = "config-changed";
+
+pub fn notify_config_changed(app: &AppHandle) {
+    let labels: Vec<String> = app.state::<Panels>().0.lock().unwrap().list().into_iter().map(|p| p.label).collect();
+    for l in labels {
+        let _ = app.emit_to(l.as_str(), CONFIG_CHANGED, ());
+    }
 }
 
 pub fn on_closed(app: &AppHandle, label: &str) {
@@ -167,20 +221,24 @@ fn spawn(app: &AppHandle, info: &PanelInfo, title: &str, n: usize) -> Result<(),
         .title(title)
         .inner_size(900.0, 600.0)
         .min_inner_size(420.0, 260.0)
+        .visible(false)
         .build()
-        .map_err(|e| e.to_string())?;
-    let monitors: Vec<(i32, i32, u32, u32)> = app
-        .get_webview_window(MAIN)
+        .map_err(|e| format!("PANEL_SPAWN_FAILED\t{e}"))?;
+    let main = app.get_webview_window(MAIN);
+    let areas: Vec<Area> = main
+        .as_ref()
         .and_then(|m| m.available_monitors().ok())
         .unwrap_or_default()
         .iter()
-        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        .map(|m| {
+            let w = m.work_area();
+            (w.position.x, w.position.y, w.size.width, w.size.height)
+        })
         .collect();
-    let placed = app
-        .get_webview_window(MAIN)
+    let size = win.outer_size().map(|s| (s.width, s.height)).unwrap_or((900, 600));
+    let placed = main
         .and_then(|m| m.outer_position().ok())
-        .map(|p| cascade((p.x, p.y), n))
-        .filter(|p| on_screen(*p, &monitors));
+        .and_then(|p| place((p.x, p.y), n, size, &areas));
     match placed {
         Some((x, y)) => {
             let _ = win.set_position(PhysicalPosition::new(x, y));
@@ -189,6 +247,8 @@ fn spawn(app: &AppHandle, info: &PanelInfo, title: &str, n: usize) -> Result<(),
             let _ = win.center();
         }
     }
+    let _ = win.show();
+    let _ = win.set_focus();
     Ok(())
 }
 
@@ -201,26 +261,25 @@ pub async fn panel_detach(
     title: String,
 ) -> Result<String, String> {
     if !valid_kind(&kind) {
-        return Err("bad panel kind".into());
+        return Err("BAD_PANEL_KIND".into());
     }
-    let (info, n) = {
+    let claim = {
         let state = app.state::<Panels>();
         let mut reg = state.0.lock().unwrap();
-        if let Some(p) = reg.find(&kind, &tab_id).cloned() {
-            if app.get_webview_window(&p.label).is_some() {
-                drop(reg);
-                reveal(&app, &p.label);
-                return Ok(p.label);
-            }
-            reg.remove(&p.label);
+        reg.claim(&kind, &tab_id, &server_id, |l| app.get_webview_window(l).is_some())
+    };
+    let (info, n) = match claim {
+        Claim::Existing(label) => {
+            reveal(&app, &label);
+            return Ok(label);
         }
-        let n = reg.count();
-        (reg.add(&kind, &tab_id, &server_id), n)
+        Claim::Fresh(info, n) => (info, n),
     };
     if let Err(e) = spawn(&app, &info, &title, n) {
         app.state::<Panels>().0.lock().unwrap().remove(&info.label);
         return Err(e);
     }
+    app.state::<Panels>().0.lock().unwrap().ready(&info.label);
     Ok(info.label)
 }
 
@@ -371,15 +430,76 @@ mod tests {
     }
 
     #[test]
-    fn placement_shifts_and_checks_monitors() {
+    fn placement_stays_inside_main_monitor() {
         assert_eq!(cascade((100, 50), 0), (136, 86));
         assert_eq!(cascade((100, 50), 8), (136, 86));
-        let mons = [(0, 0, 1920, 1080), (1920, 0, 1280, 1024)];
-        assert!(on_screen((136, 86), &mons));
-        assert!(on_screen((2000, 100), &mons));
-        assert!(!on_screen((-3000, 100), &mons));
-        assert!(!on_screen((1900, 1070), &mons));
-        assert!(!on_screen((10, 10), &[]));
+        let mons = [(0, 0, 1920, 1040), (1920, 0, 1280, 1024)];
+        assert_eq!(place((100, 50), 0, (900, 600), &mons), Some((136, 86)));
+        assert_eq!(place((1500, 700), 3, (900, 600), &mons), Some((1020, 440)));
+        assert_eq!(place((2000, 100), 0, (900, 600), &mons), Some((2036, 136)));
+        assert_eq!(place((3000, 900), 0, (900, 600), &mons), Some((2300, 424)));
+    }
+
+    #[test]
+    fn placement_handles_odd_inputs() {
+        let mons = [(0, 0, 800, 500)];
+        assert_eq!(place((10, 10), 0, (900, 600), &mons), Some((0, 0)));
+        assert_eq!(place((-3000, 100), 0, (400, 300), &mons), Some((0, 136)));
+        assert_eq!(place((10, 10), 0, (900, 600), &[]), None);
+        let neg = [(-1920, 0, 1920, 1080)];
+        assert_eq!(place((-1800, 100), 0, (900, 600), &neg), Some((-1764, 136)));
+    }
+
+    #[test]
+    fn detach_claim_is_single_while_pending() {
+        let mut r = Registry::default();
+        let first = match r.claim("terminal", "t1", "s1", |_| false) {
+            Claim::Fresh(i, n) => {
+                assert_eq!(n, 0);
+                assert!(i.pending);
+                i
+            }
+            Claim::Existing(_) => panic!("fresh expected"),
+        };
+        match r.claim("terminal", "t1", "s1", |_| false) {
+            Claim::Existing(l) => assert_eq!(l, first.label),
+            Claim::Fresh(..) => panic!("duplicate window"),
+        }
+        assert_eq!(r.count(), 1);
+        assert!(r.get(&first.label).unwrap().pending);
+        r.ready(&first.label);
+        assert!(!r.get(&first.label).unwrap().pending);
+    }
+
+    #[test]
+    fn dead_entry_is_replaced_only_when_not_pending() {
+        let mut r = Registry::default();
+        let first = match r.claim("monitor", "o1", "s1", |_| false) {
+            Claim::Fresh(i, _) => i,
+            _ => panic!(),
+        };
+        r.ready(&first.label);
+        match r.claim("monitor", "o1", "s1", |l| l == first.label) {
+            Claim::Existing(l) => assert_eq!(l, first.label),
+            _ => panic!("live window must be reused"),
+        }
+        match r.claim("monitor", "o1", "s1", |_| false) {
+            Claim::Fresh(i, _) => assert_ne!(i.label, first.label),
+            _ => panic!("dead window must be replaced"),
+        }
+        assert_eq!(r.count(), 1);
+    }
+
+    #[test]
+    fn pending_flag_is_not_serialized() {
+        let mut r = Registry::default();
+        let i = match r.claim("terminal", "t1", "s1", |_| false) {
+            Claim::Fresh(i, _) => i,
+            _ => panic!(),
+        };
+        let v = serde_json::to_value(&i).unwrap();
+        assert!(v.get("pending").is_none());
+        assert_eq!(v["tabId"], "t1");
     }
 
     #[test]

@@ -7,7 +7,7 @@ import { b64decode, b64encode, ipc } from "../ipc";
 import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Tab, TermOut } from "../types";
 import type { ToastFn } from "./Toasts";
-import { copyText, forClipboard, isCopyShortcut, isMac, isWindows, osc52Gate, osc52Payload } from "../termKeys";
+import { copyText, forClipboard, isCopyShortcut, isMac, isTerminalReply, isWindows, osc52Gate, osc52Payload } from "../termKeys";
 
 const FONT_KEY = "sd-term-font";
 const loadFont = () => {
@@ -23,7 +23,8 @@ interface Props {
   onAuthError: (server: ServerCfg, err: unknown) => string | null;
   toast?: ToastFn;
   osc52?: boolean;
-  onDetach?: (tab: Tab) => void;
+  onDetach?: (tab: Tab) => unknown;
+  reconnectSignal?: number;
 }
 
 export const TerminalPane = memo(
@@ -34,10 +35,11 @@ export const TerminalPane = memo(
     a.server === b.server &&
     a.runtime.latency === b.runtime.latency &&
     a.osc52 === b.osc52 &&
-    a.onDetach === b.onDetach
+    a.onDetach === b.onDetach &&
+    a.reconnectSignal === b.reconnectSignal
 );
 
-function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52, onDetach }: Props) {
+function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52, onDetach, reconnectSignal }: Props) {
   const t = useT();
   const [hasSel, setHasSel] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -84,6 +86,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
   const [elapsed, setElapsed] = useState("00:00:00");
   const [closed, setClosed] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState(loadFont);
+  const [detaching, setDetaching] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -100,6 +103,30 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
 
   const lastSeqRef = useRef(0);
   const closedShownRef = useRef(false);
+  const attachedRef = useRef(false);
+  const syncedRef = useRef(false);
+
+  const syncSize = () => {
+    const term = termRef.current;
+    const host = hostRef.current;
+    if (!term || !host || !attachedRef.current || syncedRef.current || !visibleRef.current) return;
+    if (host.offsetParent === null || host.clientWidth <= 0 || host.clientHeight <= 0) return;
+    syncedRef.current = true;
+    ipc.termResize(tab.id, term.cols, term.rows).catch(() => {});
+  };
+  const syncRef = useRef(syncSize);
+  syncRef.current = syncSize;
+
+  const detachingRef = useRef(false);
+  const detach = () => {
+    if (detachingRef.current || !onDetach) return;
+    detachingRef.current = true;
+    setDetaching(true);
+    Promise.resolve(onDetach(tab)).finally(() => {
+      detachingRef.current = false;
+      setDetaching(false);
+    });
+  };
 
   const reconnect = () => {
     const term = termRef.current;
@@ -109,6 +136,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     closedShownRef.current = false;
     setClosed(null);
     setStartedAt(Date.now());
+    syncedRef.current = false;
     ipc.termOpen(server, tab.id, term.cols, term.rows).catch((e) => {
       term.writeln(`\x1b[31m${t("Ошибка подключения")}: ${e}\x1b[0m`);
     });
@@ -187,7 +215,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     const selSub = term.onSelectionChange?.(() => setHasSel(term.hasSelection()));
     const oscSub = term.parser?.registerOscHandler?.(52, (data) => {
       const b64 = osc52Payload(data);
-      if (b64 && osc52Ref.current && visibleRef.current && oscGate.current.allowWrite(Date.now())) {
+      if (b64 && !replaying && osc52Ref.current && visibleRef.current && oscGate.current.allowWrite(Date.now())) {
         try {
           void copyToClipboard(new TextDecoder().decode(b64decode(b64)), true);
         } catch {}
@@ -196,9 +224,12 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     });
     let disposed = false;
     let replaying = false;
+    let held: string[] = [];
 
     lastSeqRef.current = 0;
     closedShownRef.current = false;
+    attachedRef.current = false;
+    syncedRef.current = false;
     let queue: Array<() => void> | null = [];
     const later = (fn: () => void) => (queue ? queue.push(fn) : fn());
     const writeOut = (p: TermOut) => {
@@ -239,22 +270,33 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
           if (disposed) return;
         }
         if (snap) {
+          if (snap.started) setStartedAt(snap.started);
+          lastSeqRef.current = snap.seq;
+          if (snap.alive) {
+            attachedRef.current = true;
+            syncRef.current();
+          } else {
+            const err = snap.error;
+            later(() => showClosed(err));
+          }
           if (snap.data) {
             replaying = true;
             term.write(b64decode(snap.data), () => {
               replaying = false;
+              const keep = held.filter((d) => !isTerminalReply(d));
+              held = [];
+              if (keep.length) ipc.termWrite(tab.id, b64encode(keep.join(""))).catch(() => {});
+              flush();
             });
-          }
-          lastSeqRef.current = snap.seq;
-          if (snap.alive) ipc.termResize(tab.id, term.cols, term.rows).catch(() => {});
-          else {
-            const err = snap.error;
-            later(() => showClosed(err));
+            return;
           }
         }
       } catch (e) {
         term.writeln(`\x1b[31m${t("Ошибка подключения")}: ${e}\x1b[0m`);
       }
+      flush();
+    };
+    const flush = () => {
       const q = queue ?? [];
       queue = null;
       q.forEach((fn) => fn());
@@ -262,15 +304,21 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     void start();
 
     const dataSub = term.onData((d) => {
-      if (replaying) return;
+      if (replaying) {
+        held.push(d);
+        return;
+      }
       ipc.termWrite(tab.id, b64encode(d)).catch(() => {});
     });
     const resizeSub = term.onResize(({ cols, rows }) => {
+      if (!visibleRef.current || hostRef.current?.offsetParent === null) return;
       ipc.termResize(tab.id, cols, rows).catch(() => {});
     });
 
     const ro = new ResizeObserver(() => {
-      if (hostRef.current?.offsetParent !== null) fitRef.current?.fit();
+      if (hostRef.current?.offsetParent === null) return;
+      fitRef.current?.fit();
+      syncRef.current();
     });
     ro.observe(hostRef.current!);
 
@@ -290,10 +338,34 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     if (visible) {
       requestAnimationFrame(() => {
         fitRef.current?.fit();
+        syncRef.current();
         termRef.current?.focus();
       });
     }
   }, [visible]);
+
+  const reconnectRef = useRef(reconnect);
+  reconnectRef.current = reconnect;
+  const signalRef = useRef(reconnectSignal);
+  useEffect(() => {
+    if (signalRef.current === reconnectSignal) return;
+    signalRef.current = reconnectSignal;
+    reconnectRef.current();
+  }, [reconnectSignal]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== FONT_KEY && e.key !== null) return;
+      const n = loadFont();
+      setFontSize(n);
+      if (termRef.current) {
+        termRef.current.options.fontSize = n;
+        requestAnimationFrame(() => fitRef.current?.fit());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     const iv = setInterval(() => {
@@ -437,7 +509,11 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
           <>
             <span className="sep">·</span>
             <span className="term-font-ctl">
-              <span title={t("Открыть в отдельном окне")} onClick={() => onDetach(tab)}>
+              <span
+                title={t("Открыть в отдельном окне")}
+                style={detaching ? { opacity: 0.4, pointerEvents: "none" } : undefined}
+                onClick={detach}
+              >
                 ⧉
               </span>
             </span>

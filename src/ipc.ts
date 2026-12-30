@@ -108,6 +108,7 @@ export const ipc = {
   termResize: (termId: string, cols: number, rows: number) =>
     invoke<void>("term_resize", { termId, cols, rows }),
   termClose: (termId: string) => invoke<void>("term_close", { termId }),
+  termPrune: (keep: string[]) => invoke<number>("term_prune", { keep }),
   panelDetach: (kind: PanelKind, tabId: string, serverId: string, title: string) =>
     invoke<string>("panel_detach", { kind, tabId, serverId, title }),
   panelInfo: () => invoke<PanelInfo | null>("panel_info"),

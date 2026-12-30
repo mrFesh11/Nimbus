@@ -3,7 +3,7 @@ import { act, create } from "react-test-renderer";
 import React from "react";
 const { ipc, xt, bus, store } = vi.hoisted(() => ({
   ipc: {},
-  xt: { list: [] },
+  xt: { list: [], host: { offsetParent: {}, clientWidth: 800, clientHeight: 600 }, defer: false, pending: [], osc: null, ro: null },
   bus: { handlers: {} },
   store: { tabs: null },
 }));
@@ -28,6 +28,7 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options = {};
     written = [];
     gone = false;
     constructor() {
@@ -37,7 +38,8 @@ vi.mock("@xterm/xterm", () => ({
     loadAddon() {}
     focus() {}
     attachCustomKeyEventHandler() {}
-    onData() {
+    onData(fn) {
+      this.dataFn = fn;
       return { dispose() {} };
     }
     onResize() {
@@ -49,9 +51,11 @@ vi.mock("@xterm/xterm", () => ({
     get modes() {
       return { mouseTrackingMode: "none" };
     }
-    parser = { registerOscHandler: () => ({ dispose() {} }) };
-    write(b) {
+    parser = { registerOscHandler: (n, fn) => { xt.osc = fn; return { dispose() {} }; } };
+    write(b, cb) {
       this.written.push(Buffer.from(b).toString());
+      if (xt.defer && cb) xt.pending.push(cb);
+      else cb?.();
     }
     writeln(s) {
       this.written.push(s);
@@ -73,18 +77,34 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 const winKeys = new Set();
+const domListeners = {};
 const doc = {
   innerWidth: 1000,
   innerHeight: 700,
-  addEventListener: (type, fn) => type === "keydown" && winKeys.add(fn),
-  removeEventListener: (type, fn) => winKeys.delete(fn),
+  addEventListener: (type, fn) => {
+    if (type === "keydown") winKeys.add(fn);
+    else (domListeners[type] ??= new Set()).add(fn);
+  },
+  removeEventListener: (type, fn) => {
+    if (type === "keydown") winKeys.delete(fn);
+    else domListeners[type]?.delete(fn);
+  },
   documentElement: { style: { setProperty() {} } },
 };
 Object.assign(globalThis, {
-  localStorage: { getItem: (k) => (k === "sd-tabs" && store.tabs ? JSON.stringify(store.tabs) : null), setItem() {} },
+  localStorage: {
+    getItem: (k) => (k === "sd-tabs" && store.tabs ? JSON.stringify(store.tabs) : k === "sd-lang" ? store.lang ?? null : k === "sd-term-font" ? store.font ?? null : null),
+    setItem() {},
+  },
   window: doc,
   document: doc,
-  ResizeObserver: class { observe() {} disconnect() {} },
+  ResizeObserver: class {
+    constructor(fn) {
+      xt.ro = fn;
+    }
+    observe() {}
+    disconnect() {}
+  },
   requestAnimationFrame: (fn) => fn(),
 });
 const a = { id: "a", host: "a.example", name: "A", user: "ops", auth: "key", port: 22, keyPath: "" };
@@ -104,11 +124,19 @@ const runtime = (os) => ({
   metrics: metrics(os),
   hist: { cpu: [], ram: [], disk: [], net: [], load: [], ts: [] },
 });
+const nodeMock = { createNodeMock: (el) => (el.props.className === "term-wrap" ? xt.host : null) };
+const emit = (type, ev) => (domListeners[type] ? [...domListeners[type]].forEach((fn) => fn(ev)) : undefined);
 const detachBtn = () => ui.root.findAllByProps({ title: "Открыть в отдельном окне" })[0];
 const stubBtn = (label) => by("btn-ghost").find((n) => n.children.join("") === label);
 
 function mockIpc() {
   xt.list.length = 0;
+  xt.defer = false;
+  xt.pending = [];
+  xt.host = { offsetParent: {}, clientWidth: 800, clientHeight: 600 };
+  store.lang = null;
+  store.font = null;
+  for (const k of Object.keys(domListeners)) delete domListeners[k];
   bus.handlers = {};
   winKeys.clear();
   Object.assign(ipc, {
@@ -132,6 +160,10 @@ function mockIpc() {
     panelCloseServer: vi.fn(noop),
     metricsPublish: vi.fn(noop),
     metricsSnapshot: vi.fn(async () => null),
+    termPrune: vi.fn(async () => 0),
+    provideSecret: vi.fn(noop),
+    trustHostKey: vi.fn(noop),
+    vaultStore: vi.fn(noop),
   });
 }
 
@@ -140,16 +172,16 @@ async function startMain(tabs, panels = []) {
   store.tabs = tabs;
   ipc.panelList = vi.fn(async () => panels);
   const { default: App } = await import("./App");
-  await step(() => { ui = create(<App />); });
+  await step(() => { ui = create(<App />, nodeMock); });
   await step(() => {});
 }
 
 async function startPanel(info) {
   mockIpc();
   ipc.panelInfo = vi.fn(async () => info);
-  ipc.termAttach = vi.fn(async () => ({ seq: 1, data: b64("h"), alive: true, error: null }));
+  ipc.termAttach = vi.fn(async () => ({ seq: 1, started: 1, data: b64("h"), alive: true, error: null }));
   const { default: PanelWindow } = await import("./components/PanelWindow");
-  await step(() => { ui = create(<PanelWindow />); });
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
   await step(() => {});
 }
 
@@ -173,7 +205,7 @@ it("a finished record is attached first: tail and error shown, no reopen until R
   ipc.termAttach.mockResolvedValue({ seq: 4, data: b64("tail"), alive: false, error: "lost" });
   await step(() => ui.unmount());
   const { default: App } = await import("./App");
-  await step(() => { ui = create(<App />); });
+  await step(() => { ui = create(<App />, nodeMock); });
   await step(() => {});
   expect(ipc.termOpen).not.toHaveBeenCalled();
   const t = xt.list[xt.list.length - 1];
@@ -192,7 +224,7 @@ it("no record: attach returns nothing and the terminal is opened; a lost open ra
   ipc.termOpen.mockReset();
   ipc.termOpen.mockResolvedValue(false);
   const { default: App } = await import("./App");
-  await step(() => { ui = create(<App />); });
+  await step(() => { ui = create(<App />, nodeMock); });
   await step(() => {});
   expect(ipc.termAttach).toHaveBeenCalledTimes(2);
   expect(xt.list[xt.list.length - 1].written).toEqual(["x"]);
@@ -215,7 +247,7 @@ it("terminal panel window shows the buffer of a live session and syncs the size"
   ipc.panelInfo = vi.fn(async () => ({ label: "panel-1", kind: "terminal", tabId: "tx", serverId: "a" }));
   ipc.termAttach = vi.fn(async () => ({ seq: 3, data: b64("hist"), alive: true, error: null }));
   const { default: PanelWindow } = await import("./components/PanelWindow");
-  await step(() => { ui = create(<PanelWindow />); });
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
   await step(() => {});
   expect(xt.list[0].written).toEqual(["hist"]);
   expect(ipc.termResize).toHaveBeenCalledWith("tx", 80, 24);
@@ -227,7 +259,7 @@ it("monitor panel window takes the snapshot, follows events and never polls", as
   ipc.panelInfo = vi.fn(async () => ({ label: "panel-2", kind: "monitor", tabId: "to", serverId: "a" }));
   ipc.metricsSnapshot = vi.fn(async () => runtime("Ubuntu"));
   const { default: PanelWindow } = await import("./components/PanelWindow");
-  await step(() => { ui = create(<PanelWindow />); });
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
   await step(() => {});
   expect(text()).toContain("Ubuntu");
   expect(typeof bus.handlers["metrics-a"]).toBe("function");
@@ -336,4 +368,260 @@ it("deleting a server without panels does not call the panel command", async () 
   for (const label of ["Удалить", "Точно удалить?"])
     await step(() => ui.root.findAll((n) => n.children.includes(label))[0].props.onClick());
   expect(ipc.panelCloseServer).not.toHaveBeenCalled();
+});
+
+const liveSnap = (over = {}) => ({ seq: 2, started: 1, data: b64("hist"), alive: true, error: null, ...over });
+const panelTerm = { label: "panel-1", kind: "terminal", tabId: "tx", serverId: "a" };
+
+it("OSC 52 and the keyboard stay quiet while the buffer is replayed, and work after it", async () => {
+  mockIpc();
+  ipc.loadConfig = async () => ({ servers: [a, b], settings: { osc52: true } });
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap());
+  xt.defer = true;
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  const payload = `c;${b64("secret")}`;
+  xt.osc(payload);
+  expect(text()).not.toContain("Буфер обмена недоступен");
+  expect(text()).not.toContain("Скопировано");
+  await step(() => xt.pending.forEach((cb) => cb()));
+  xt.defer = false;
+  await step(async () => { xt.osc(payload); });
+  expect(text()).toMatch(/Буфер обмена недоступен|Скопировано/);
+});
+
+it("a hidden or zero-sized pane does not resize the session; the first real size does, once", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap());
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  xt.host = { offsetParent: {}, clientWidth: 0, clientHeight: 0 };
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  expect(ipc.termResize).not.toHaveBeenCalled();
+  xt.host.clientWidth = 800;
+  xt.host.clientHeight = 600;
+  await step(() => xt.ro());
+  expect(ipc.termResize).toHaveBeenCalledTimes(1);
+  expect(ipc.termResize).toHaveBeenCalledWith("tx", 80, 24);
+  await step(() => xt.ro());
+  expect(ipc.termResize).toHaveBeenCalledTimes(1);
+});
+
+it("returning to an inactive tab does not send a resize, showing it does", async () => {
+  const two = {
+    tabs: [{ id: "tx", serverId: "a", mode: "terminal" }, { id: "ty", serverId: "b", mode: "terminal" }],
+    activeTabId: "ty",
+  };
+  mockIpc();
+  store.tabs = two;
+  ipc.termAttach = vi.fn(async (id) => liveSnap({ data: id }));
+  const { default: App } = await import("./App");
+  await step(() => { ui = create(<App />, nodeMock); });
+  await step(() => {});
+  const calls = ipc.termResize.mock.calls.map((c) => c[0]);
+  expect(calls).not.toContain("tx");
+  expect(calls).toContain("ty");
+  await step(() => by("tab")[0].props.onClick());
+  await step(() => {});
+  expect(ipc.termResize.mock.calls.map((c) => c[0])).toContain("tx");
+});
+
+it("the main window mounts no terminal before panel_list has answered", async () => {
+  mockIpc();
+  store.tabs = termTabs;
+  let release;
+  ipc.panelList = vi.fn(() => new Promise((r) => { release = r; }));
+  const { default: App } = await import("./App");
+  await step(() => { ui = create(<App />, nodeMock); });
+  await step(() => {});
+  expect(xt.list).toHaveLength(0);
+  expect(ipc.termAttach).not.toHaveBeenCalled();
+  expect(ipc.termPrune).not.toHaveBeenCalled();
+  await step(async () => release([{ label: "panel-4", kind: "terminal", tabId: "tx", serverId: "a" }]));
+  await step(() => {});
+  expect(xt.list).toHaveLength(0);
+  expect(ipc.termAttach).not.toHaveBeenCalled();
+  expect(text()).toContain("Панель открыта в отдельном окне");
+});
+
+it("the main window mounts terminals after a failed panel_list too", async () => {
+  mockIpc();
+  store.tabs = termTabs;
+  ipc.panelList = vi.fn(async () => { throw new Error("x"); });
+  const { default: App } = await import("./App");
+  await step(() => { ui = create(<App />, nodeMock); });
+  await step(() => {});
+  expect(xt.list).toHaveLength(1);
+});
+
+it("records without a tab are pruned once, after panel_list, keeping every terminal tab id", async () => {
+  await startMain({
+    tabs: [{ id: "tx", serverId: "a", mode: "terminal" }, { id: "to", serverId: "a", mode: "overview" }, { id: "ty", serverId: "b", mode: "terminal" }],
+    activeTabId: "tx",
+  });
+  expect(ipc.termPrune).toHaveBeenCalledTimes(1);
+  expect(ipc.termPrune).toHaveBeenCalledWith(["tx", "ty"]);
+  await step(() => by("tab-close")[0].props.onClick({ stopPropagation() {} }));
+  expect(ipc.termPrune).toHaveBeenCalledTimes(1);
+});
+
+it("a double click on the detach button opens one window", async () => {
+  await startMain(termTabs);
+  let release;
+  ipc.panelDetach.mockImplementation(() => new Promise((r) => { release = r; }));
+  await step(() => { detachBtn().props.onClick(); detachBtn().props.onClick(); });
+  expect(ipc.panelDetach).toHaveBeenCalledTimes(1);
+  expect(detachBtn().props.style).toMatchObject({ pointerEvents: "none" });
+  await step(() => detachBtn().props.onClick());
+  expect(ipc.panelDetach).toHaveBeenCalledTimes(1);
+  await step(async () => release("panel-1"));
+  expect(text()).toContain("Панель открыта в отдельном окне");
+});
+
+it("the detach button works again after a failed attempt", async () => {
+  await startMain(termTabs);
+  ipc.panelDetach.mockRejectedValueOnce("BAD_PANEL_KIND");
+  await step(() => detachBtn().props.onClick());
+  expect(text()).toContain("Такой тип панели нельзя вынести в отдельное окно");
+  expect(text()).not.toContain("BAD_PANEL_KIND");
+  await step(() => detachBtn().props.onClick());
+  expect(ipc.panelDetach).toHaveBeenCalledTimes(2);
+});
+
+it("a password request in a panel window shows the prompt, sends the secret from there and reconnects", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap({ data: "", alive: false, error: "AUTH_PASSWORD_REQUIRED\tsrv-a" }));
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  expect(text()).toContain("Требуется пароль");
+  expect(ipc.termOpen).not.toHaveBeenCalled();
+  await step(() => ui.root.findByType("input").props.onChange({ target: { value: "pw" } }));
+  await step(() => by("btn-accent")[0].props.onClick());
+  expect(ipc.provideSecret).toHaveBeenCalledWith("srv-a", "pw");
+  expect(text()).not.toContain("Требуется пароль");
+  expect(ipc.termOpen).toHaveBeenCalledTimes(1);
+  expect(ipc.termOpen.mock.calls[0][1]).toBe("tx");
+});
+
+it("a wrong passphrase is shown as wrong in a panel window", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap({ data: "", alive: false, error: "AUTH_PASSPHRASE_WRONG\tk1" }));
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  expect(text()).toContain("Требуется passphrase");
+  expect(text()).toContain("Неверно, попробуйте снова");
+});
+
+it("a host key mismatch in a panel window can be accepted from there, then the terminal reconnects", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap({ data: "", alive: false, error: "HOSTKEY_MISMATCH\ta.example:22\tSHA256:old\tSHA256:new" }));
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  expect(text()).toContain("Ключ сервера изменился");
+  await step(() => by("btn-danger")[0].props.onClick());
+  expect(ipc.trustHostKey).toHaveBeenCalledWith("a.example:22", "SHA256:new");
+  expect(ipc.termOpen).toHaveBeenCalledTimes(1);
+  expect(text()).not.toContain("Ключ сервера изменился");
+});
+
+it("rejecting the host key keeps the terminal closed", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap({ data: "", alive: false, error: "HOSTKEY_MISMATCH\tl\tk\tg" }));
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  await step(() => ui.root.findAllByProps({ className: "btn-text" })[0].props.onClick());
+  expect(ipc.trustHostKey).not.toHaveBeenCalled();
+  expect(ipc.termOpen).not.toHaveBeenCalled();
+  expect(by("term-reconnect")).toHaveLength(1);
+});
+
+it("the session timer starts from the Rust start time, not from the mount", async () => {
+  vi.useFakeTimers();
+  try {
+    mockIpc();
+    ipc.panelInfo = vi.fn(async () => panelTerm);
+    ipc.termAttach = vi.fn(async () => liveSnap({ started: Date.now() - (2 * 3600 + 5 * 60 + 7) * 1000 }));
+    const { default: PanelWindow } = await import("./components/PanelWindow");
+    await step(() => { ui = create(<PanelWindow />, nodeMock); });
+    await step(() => {});
+    await step(async () => { vi.advanceTimersByTime(1000); });
+    expect(text()).toContain("02:05:0");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a panel window rereads the config on config-changed: name, accent and osc52", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => liveSnap());
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  expect(typeof bus.handlers["config-changed"]).toBe("function");
+  expect(text()).toContain('"A"');
+  ipc.loadConfig = vi.fn(async () => ({ servers: [{ ...a, name: "Renamed" }, b], settings: { osc52: true } }));
+  await step(() => bus.handlers["config-changed"]({ payload: null }));
+  expect(ipc.loadConfig).toHaveBeenCalledTimes(1);
+  expect(text()).toContain("Renamed");
+  expect(ipc.panelInfo).toHaveBeenCalledTimes(1);
+  expect(ipc.termOpen).not.toHaveBeenCalled();
+});
+
+it("a panel window follows the language through the storage event and on focus", async () => {
+  await startPanel(panelTerm);
+  expect(text()).toContain("Вернуть в главное окно");
+  store.lang = "en";
+  await step(() => emit("storage", { key: "sd-lang" }));
+  expect(text()).toContain("Return to the main window");
+  store.lang = "ru";
+  await step(() => emit("focus", {}));
+  expect(text()).toContain("Вернуть в главное окно");
+  store.lang = "en";
+  await step(() => emit("storage", { key: "other" }));
+  expect(text()).toContain("Вернуть в главное окно");
+});
+
+it("a panel window follows the terminal font size from the storage event", async () => {
+  await startPanel(panelTerm);
+  expect(text()).toContain('"13"');
+  store.font = "18";
+  await step(() => emit("storage", { key: "sd-term-font" }));
+  expect(text()).toContain('"18"');
+});
+
+it("usePanels.detach shares one in-flight call per tab and reports ready after panel_list", async () => {
+  mockIpc();
+  let release;
+  ipc.panelDetach = vi.fn(() => new Promise((r) => { release = r; }));
+  const { usePanels } = await import("./usePanels");
+  let api;
+  function Harness() {
+    api = usePanels({});
+    return null;
+  }
+  await step(() => { ui = create(<Harness />); });
+  await step(() => {});
+  expect(api.ready).toBe(true);
+  let p1, p2;
+  await step(() => {
+    p1 = api.detach("terminal", "tx", "a", "T");
+    p2 = api.detach("terminal", "tx", "a", "T");
+  });
+  expect(ipc.panelDetach).toHaveBeenCalledTimes(1);
+  await step(async () => { release("panel-9"); await Promise.all([p1, p2]); });
+  expect(api.detached.tx.label).toBe("panel-9");
+  await step(() => { api.detach("terminal", "tx", "a", "T"); });
+  expect(ipc.panelDetach).toHaveBeenCalledTimes(2);
 });

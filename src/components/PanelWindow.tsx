@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "../i18n";
 import { ipc } from "../ipc";
@@ -7,13 +7,28 @@ import { emptyRuntime } from "../pollState";
 import { DEFAULT_SETTINGS, applyAccent } from "../types";
 import type { PanelInfo, Runtime, ServerCfg, Settings, Tab } from "../types";
 import { TerminalPane } from "./TerminalPane";
+import { HostKeyDialog, SecretPrompt, type HostKeyReq, type SecretReq } from "./AuthDialogs";
 import { Overview } from "./Overview";
 import { ToastHost, useToasts } from "./Toasts";
 
 const swallow = () => {};
 
+export const CONFIG_CHANGED = "config-changed";
+
 export default function PanelWindow() {
   const [lang, setLangState] = useState<Lang>(loadLang);
+  useEffect(() => {
+    const refresh = () => setLangState(loadLang());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "sd-lang" || e.key === null) refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
   const setLang = useCallback((l: Lang) => {
     storeLang(l);
     setLangState(l);
@@ -32,20 +47,46 @@ function PanelInner() {
   const [server, setServer] = useState<ServerCfg | null | undefined>(undefined);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [runtime, setRuntime] = useState<Runtime | null>(null);
+  const [secretPrompt, setSecretPrompt] = useState<SecretReq | null>(null);
+  const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyReq | null>(null);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [reconnectSignal, setReconnectSignal] = useState(0);
+  const infoRef = useRef(info);
+  infoRef.current = info;
 
   useEffect(() => {
     let off = false;
-    void (async () => {
-      const [pi, cfg] = await Promise.all([ipc.panelInfo().catch(() => null), ipc.loadConfig().catch(() => null)]);
+    const load = async (first: boolean) => {
+      const [pi, cfg] = await Promise.all([
+        first ? ipc.panelInfo().catch(() => null) : Promise.resolve(infoRef.current ?? null),
+        ipc.loadConfig().catch(() => null),
+      ]);
       if (off) return;
       const st = { ...DEFAULT_SETTINGS, ...(cfg?.settings ?? {}) };
       applyAccent(st.accent);
       setSettings(st);
-      setServer(pi ? (cfg?.servers ?? []).find((s) => s.id === pi.serverId) ?? null : null);
-      setInfo(pi);
-    })();
+      const srv = pi ? (cfg?.servers ?? []).find((s) => s.id === pi.serverId) ?? null : null;
+      setServer((cur) => (first || !cur || srv ? srv : cur));
+      if (first) setInfo(pi);
+    };
+    void load(true);
+    let unlisten: (() => void) | null = null;
+    Promise.resolve()
+      .then(() => listen(CONFIG_CHANGED, () => void load(false)))
+      .then((u) => {
+        if (off) u();
+        else unlisten = u;
+      })
+      .catch(swallow);
+    Promise.resolve()
+      .then(() => ipc.vaultStatus())
+      .then((v) => {
+        if (!off) setVaultUnlocked(v?.unlocked === true);
+      })
+      .catch(swallow);
     return () => {
       off = true;
+      unlisten?.();
     };
   }, []);
 
@@ -72,11 +113,42 @@ function PanelInner() {
     if (info) ipc.panelReturn(info.label).catch(swallow);
   };
 
-  const authNote = useCallback(
-    (_: ServerCfg, err: unknown): string | null =>
-      parseAuthError(err) ? t("Введите пароль или подтвердите ключ в главном окне и нажмите «Переподключиться»") : null,
-    [t]
+  const authNote = useCallback((srv: ServerCfg, err: unknown): string | null => {
+    const ev = parseAuthError(err);
+    if (!ev) return null;
+    if (ev.kind === "hostkey") {
+      setHostKeyPrompt((cur) => cur ?? { serverName: srv.name, label: ev.label, known: ev.known, got: ev.got });
+      return "проверка ключа сервера";
+    }
+    setSecretPrompt((cur) => cur ?? { serverName: srv.name, secretKey: ev.secretKey, kind: ev.kind, wrong: ev.wrong });
+    return ev.kind === "password" ? "нужен пароль" : "нужна passphrase";
+  }, []);
+
+  const submitSecret = useCallback(
+    async (value: string, remember: boolean) => {
+      const p = secretPrompt;
+      if (!p) return;
+      if (remember) {
+        try {
+          await ipc.vaultStore(p.secretKey, value);
+        } catch (e) {
+          toast(`${t("Не удалось сохранить пароль в хранилище")}: ${String(e)}`, true);
+          await ipc.provideSecret(p.secretKey, value).catch(swallow);
+        }
+      } else await ipc.provideSecret(p.secretKey, value).catch(swallow);
+      setSecretPrompt(null);
+      setReconnectSignal((n) => n + 1);
+    },
+    [secretPrompt, toast, t]
   );
+
+  const acceptHostKey = useCallback(async () => {
+    const p = hostKeyPrompt;
+    if (!p) return;
+    await ipc.trustHostKey(p.label, p.got).catch(swallow);
+    setHostKeyPrompt(null);
+    setReconnectSignal((n) => n + 1);
+  }, [hostKeyPrompt]);
 
   if (info === undefined || server === undefined) return null;
   if (!info || !server)
@@ -109,6 +181,7 @@ function PanelInner() {
           onAuthError={authNote}
           toast={toast}
           osc52={settings.osc52 === true}
+          reconnectSignal={reconnectSignal}
         />
       ) : runtime ? (
         <Overview server={server} runtime={runtime} toast={toast} />
@@ -118,6 +191,10 @@ function PanelInner() {
           <div style={{ color: "var(--muted)" }}>{t("Ожидание данных из главного окна…")}</div>
         </div>
       )}
+      {secretPrompt && (
+        <SecretPrompt req={secretPrompt} vaultUnlocked={vaultUnlocked} onSubmit={submitSecret} onCancel={() => setSecretPrompt(null)} />
+      )}
+      {hostKeyPrompt && <HostKeyDialog req={hostKeyPrompt} onAccept={acceptHostKey} onReject={() => setHostKeyPrompt(null)} />}
       <ToastHost toasts={toasts} />
     </div>
     </div>

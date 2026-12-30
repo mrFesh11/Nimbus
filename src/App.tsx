@@ -6,7 +6,7 @@ import { isPermissionGranted, requestPermission, sendNotification } from "@tauri
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
 import { nextTerminalNumber, removeServerTabs, tabTitle } from "./tabState";
 import { usePanels } from "./usePanels";
-import { hasPanels, panelKind } from "./panelState";
+import { connChanged, hasPanels, panelErrorText, panelKind } from "./panelState";
 import { PanelStub } from "./components/PanelStub";
 import { PollEngine, connKey, emptyRuntime, saveAction } from "./pollState";
 import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
@@ -128,7 +128,7 @@ function AppInner() {
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
-  const { detached, detach, giveBack, hasMonitor } = usePanels(runtimes);
+  const { detached, detach, giveBack, hasMonitor, ready: panelsReady } = usePanels(runtimes);
   const detachedRef = useRef(detached);
   detachedRef.current = detached;
   const monitorOpenRef = useRef(hasMonitor);
@@ -233,6 +233,16 @@ function AppInner() {
     return ev.kind === "password" ? "нужен пароль" : "нужна passphrase";
   }, []);
 
+  const prunedRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || !panelsReady || prunedRef.current) return;
+    prunedRef.current = true;
+    const keep = tabs.filter((x) => x.mode === "terminal").map((x) => x.id);
+    Promise.resolve()
+      .then(() => ipc.termPrune(keep))
+      .catch(() => {});
+  }, [loaded, panelsReady, tabs]);
+
   const handleAuthRef = useRef(handleAuthError);
   handleAuthRef.current = handleAuthError;
   const engine = useMemo(
@@ -318,8 +328,8 @@ function AppInner() {
     const kind = panelKind(tab);
     const srv = serversRef.current.find((s) => s.id === tab.serverId);
     if (!kind || !srv) return;
-    detach(kind, tab.id, srv.id, `Nimbus — ${tabTitle(tab, srv.name)}`).catch((e) =>
-      toast(`${t("Не удалось открыть отдельное окно")}: ${String(e)}`, true)
+    return detach(kind, tab.id, srv.id, `Nimbus — ${tabTitle(tab, srv.name)}`).catch((e) =>
+      toast(`${t("Не удалось открыть отдельное окно")}: ${panelErrorText(t, e)}`, true)
     );
   }, [detach, toast, t]);
   const showPanel = useCallback((tabId: string) => {
@@ -345,7 +355,7 @@ function AppInner() {
   const applySave = useCallback(async (cfg: ServerCfg, renew: boolean) => {
     const termTabs = tabsRef.current.filter((x) => x.serverId === cfg.id && x.mode === "terminal");
     const prev = serversRef.current.find((s) => s.id === cfg.id);
-    if (prev && hasPanels(detachedRef.current, cfg.id) && JSON.stringify(prev) !== JSON.stringify(cfg)) await ipc.panelCloseServer(cfg.id).catch(() => {});
+    if (prev && hasPanels(detachedRef.current, cfg.id) && connChanged(prev, cfg)) await ipc.panelCloseServer(cfg.id).catch(() => {});
     if (renew) await Promise.all(termTabs.map((x) => ipc.termClose(x.id).catch(() => {})));
     const act = saveAction(engine.save(cfg));
     if (act.disconnect) await ipc.disconnect(cfg.id, cfg).catch(() => {});
@@ -470,6 +480,7 @@ function AppInner() {
         />;
     if (view === "health") return <HealthView toast={toast} />;
     if (activeTab.mode !== "terminal" && !viewServer && activeTab.mode !== "snippets") return null;
+    if (!panelsReady && view === "overview") return null;
     switch (view) {
       case "overview":
         if (detached[activeTab.id])
@@ -508,7 +519,7 @@ function AppInner() {
       default:
         return null;
     }
-  }, [activeTab?.id, view, viewServer, runtimes, snippets, servers, shownServers, pollServer, toast, openTab, detached, detachTab, showPanel, giveBack]);
+  }, [panelsReady, activeTab?.id, view, viewServer, runtimes, snippets, servers, shownServers, pollServer, toast, openTab, detached, detachTab, showPanel, giveBack]);
 
   return (
     <div className="app">
@@ -566,6 +577,7 @@ function AppInner() {
         {terminalTabs.map((t) => {
           const srv = servers.find((s) => s.id === t.serverId);
           if (!srv) return null;
+          if (!panelsReady) return null;
           if (detached[t.id])
             return t.id === activeTabId ? (
               <PanelStub key={t.id} onShow={() => showPanel(t.id)} onReturn={() => giveBack(t.id)} />

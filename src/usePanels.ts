@@ -8,6 +8,8 @@ const swallow = () => {};
 
 export function usePanels(runtimes: Record<string, Runtime>) {
   const [detached, setDetached] = useState<Detached>({});
+  const [ready, setReady] = useState(false);
+  const inflight = useRef(new Map<string, Promise<void>>());
   const detachedRef = useRef(detached);
   detachedRef.current = detached;
   const sent = useRef(new Map<string, Runtime>());
@@ -27,7 +29,10 @@ export function usePanels(runtimes: Record<string, Runtime>) {
       .then((list) => {
         if (!off && Array.isArray(list)) setDetached((d) => ({ ...toDetached(list), ...d }));
       })
-      .catch(swallow);
+      .catch(swallow)
+      .then(() => {
+        if (!off) setReady(true);
+      });
     return () => {
       off = true;
       unlisten?.();
@@ -39,8 +44,14 @@ export function usePanels(runtimes: Record<string, Runtime>) {
   }, [detached, runtimes]);
 
   const detach = useCallback(async (kind: PanelKind, tabId: string, serverId: string, title: string) => {
-    const label = await ipc.panelDetach(kind, tabId, serverId, title);
-    setDetached((d) => ({ ...d, [tabId]: { label, kind, tabId, serverId } }));
+    const running = inflight.current.get(tabId);
+    if (running) return running;
+    const job = ipc
+      .panelDetach(kind, tabId, serverId, title)
+      .then((label) => setDetached((d) => ({ ...d, [tabId]: { label, kind, tabId, serverId } })))
+      .finally(() => inflight.current.delete(tabId));
+    inflight.current.set(tabId, job);
+    return job;
   }, []);
 
   const giveBack = useCallback((tabId: string) => {
@@ -51,5 +62,5 @@ export function usePanels(runtimes: Record<string, Runtime>) {
   }, []);
 
   const hasMonitor = monitorServers(detached).length > 0;
-  return { detached, detach, giveBack, hasMonitor };
+  return { detached, detach, giveBack, hasMonitor, ready };
 }
