@@ -195,6 +195,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
       return true;
     });
     let disposed = false;
+    let replaying = false;
 
     lastSeqRef.current = 0;
     closedShownRef.current = false;
@@ -238,7 +239,12 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
           if (disposed) return;
         }
         if (snap) {
-          if (snap.data) term.write(b64decode(snap.data));
+          if (snap.data) {
+            replaying = true;
+            term.write(b64decode(snap.data), () => {
+              replaying = false;
+            });
+          }
           lastSeqRef.current = snap.seq;
           if (snap.alive) ipc.termResize(tab.id, term.cols, term.rows).catch(() => {});
           else {
@@ -256,6 +262,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     void start();
 
     const dataSub = term.onData((d) => {
+      if (replaying) return;
       ipc.termWrite(tab.id, b64encode(d)).catch(() => {});
     });
     const resizeSub = term.onResize(({ cols, rows }) => {

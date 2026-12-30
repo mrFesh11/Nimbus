@@ -50,8 +50,9 @@ vi.mock("@xterm/xterm", () => ({
       return { mouseTrackingMode: "none" };
     }
     parser = { registerOscHandler: () => ({ dispose() {} }) };
-    write(b) {
+    write(b, cb) {
       this.written.push(Buffer.from(b).toString());
+      this.writeDone = cb;
     }
     writeln(s) {
       this.written.push(s);
@@ -209,4 +210,18 @@ it("Ctrl+K has a New terminal command per server", async () => {
   await step(() => item.props.onClick());
   expect(labels()).toEqual(["A", "A · 2"]);
   expect(new Set(termIds()).size).toBe(2);
+});
+
+it("replayed buffer does not send terminal answers to the shell", async () => {
+  await start();
+  ipc.termAttach.mockReset();
+  ipc.termAttach.mockResolvedValue({ seq: 3, data: b64("\x1b[6nprompt"), alive: true, error: null });
+  await step(() => newTerm().props.onClick());
+  await step(() => {});
+  const t2 = xt.list[1];
+  t2.dataFn("\x1b[1;1R");
+  expect(ipc.termWrite).not.toHaveBeenCalled();
+  t2.writeDone();
+  t2.dataFn("ls");
+  expect(ipc.termWrite).toHaveBeenCalledTimes(1);
 });
