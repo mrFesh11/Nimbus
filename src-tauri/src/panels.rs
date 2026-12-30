@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
 pub const PREFIX: &str = "panel-";
@@ -70,9 +70,13 @@ impl Registry {
         Claim::Fresh(info, n)
     }
 
-    pub fn ready(&mut self, label: &str) {
-        if let Some(p) = self.map.get_mut(label) {
-            p.pending = false;
+    pub fn ready(&mut self, label: &str) -> bool {
+        match self.map.get_mut(label) {
+            Some(p) => {
+                p.pending = false;
+                true
+            }
+            None => false,
         }
     }
 
@@ -159,23 +163,26 @@ fn contains(area: Area, p: (i32, i32)) -> bool {
     p.0 >= area.0 && p.1 >= area.1 && p.0 < area.0 + area.2 as i32 && p.1 < area.1 + area.3 as i32
 }
 
-pub fn place(main: (i32, i32), n: usize, size: (u32, u32), areas: &[Area]) -> Option<(i32, i32)> {
+pub fn place(main: (i32, i32), anchor: (i32, i32), n: usize, size: (u32, u32), areas: &[Area]) -> Option<Area> {
     let area = areas
         .iter()
         .copied()
-        .find(|a| contains(*a, main))
+        .find(|a| contains(*a, anchor))
+        .or_else(|| areas.iter().copied().find(|a| contains(*a, main)))
         .or_else(|| areas.first().copied())?;
+    let w = size.0.min(area.2);
+    let h = size.1.min(area.3);
     let (x, y) = cascade(main, n);
-    let max_x = (area.0 + area.2 as i32 - size.0 as i32).max(area.0);
-    let max_y = (area.1 + area.3 as i32 - size.1 as i32).max(area.1);
-    Some((x.clamp(area.0, max_x), y.clamp(area.1, max_y)))
+    let max_x = area.0 + area.2 as i32 - w as i32;
+    let max_y = area.1 + area.3 as i32 - h as i32;
+    Some((x.clamp(area.0, max_x), y.clamp(area.1, max_y), w, h))
 }
 
 fn notify_returned(app: &AppHandle, info: &PanelInfo) {
     let _ = app.emit_to(
         MAIN,
         "panel-returned",
-        serde_json::json!({"tabId": info.tab_id, "kind": info.kind}),
+        serde_json::json!({"tabId": info.tab_id, "kind": info.kind, "label": info.label}),
     );
 }
 
@@ -235,12 +242,21 @@ fn spawn(app: &AppHandle, info: &PanelInfo, title: &str, n: usize) -> Result<(),
             (w.position.x, w.position.y, w.size.width, w.size.height)
         })
         .collect();
-    let size = win.outer_size().map(|s| (s.width, s.height)).unwrap_or((900, 600));
-    let placed = main
-        .and_then(|m| m.outer_position().ok())
-        .and_then(|p| place((p.x, p.y), n, size, &areas));
+    let outer = win.outer_size().map(|s| (s.width, s.height)).unwrap_or((900, 600));
+    let inner = win.inner_size().map(|s| (s.width, s.height)).unwrap_or(outer);
+    let frame = (outer.0.saturating_sub(inner.0), outer.1.saturating_sub(inner.1));
+    let placed = main.and_then(|m| {
+        let p = m.outer_position().ok()?;
+        let s = m.outer_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
+        place((p.x, p.y), (p.x + s.0 as i32 / 2, p.y + s.1 as i32 / 2), n, outer, &areas)
+    });
     match placed {
-        Some((x, y)) => {
+        Some((x, y, w, h)) => {
+            if (w, h) != outer {
+                let fit = PhysicalSize::new(w.saturating_sub(frame.0).max(1), h.saturating_sub(frame.1).max(1));
+                let _ = win.set_min_size(None::<PhysicalSize<u32>>);
+                let _ = win.set_size(fit);
+            }
             let _ = win.set_position(PhysicalPosition::new(x, y));
         }
         None => {
@@ -279,7 +295,13 @@ pub async fn panel_detach(
         app.state::<Panels>().0.lock().unwrap().remove(&info.label);
         return Err(e);
     }
-    app.state::<Panels>().0.lock().unwrap().ready(&info.label);
+    let alive = app.state::<Panels>().0.lock().unwrap().ready(&info.label);
+    if !alive {
+        if let Some(w) = app.get_webview_window(&info.label) {
+            let _ = w.destroy();
+        }
+        return Err("PANEL_CANCELLED".into());
+    }
     Ok(info.label)
 }
 
@@ -434,20 +456,23 @@ mod tests {
         assert_eq!(cascade((100, 50), 0), (136, 86));
         assert_eq!(cascade((100, 50), 8), (136, 86));
         let mons = [(0, 0, 1920, 1040), (1920, 0, 1280, 1024)];
-        assert_eq!(place((100, 50), 0, (900, 600), &mons), Some((136, 86)));
-        assert_eq!(place((1500, 700), 3, (900, 600), &mons), Some((1020, 440)));
-        assert_eq!(place((2000, 100), 0, (900, 600), &mons), Some((2036, 136)));
-        assert_eq!(place((3000, 900), 0, (900, 600), &mons), Some((2300, 424)));
+        assert_eq!(place((100, 50), (100, 50), 0, (900, 600), &mons), Some((136, 86, 900, 600)));
+        assert_eq!(place((1500, 700), (1500, 700), 3, (900, 600), &mons), Some((1020, 440, 900, 600)));
+        assert_eq!(place((2000, 100), (2000, 100), 0, (900, 600), &mons), Some((2036, 136, 900, 600)));
+        assert_eq!(place((3000, 900), (3000, 900), 0, (900, 600), &mons), Some((2300, 424, 900, 600)));
+        assert_eq!(place((1800, 100), (2400, 500), 0, (900, 600), &mons), Some((1920, 136, 900, 600)));
     }
 
     #[test]
     fn placement_handles_odd_inputs() {
         let mons = [(0, 0, 800, 500)];
-        assert_eq!(place((10, 10), 0, (900, 600), &mons), Some((0, 0)));
-        assert_eq!(place((-3000, 100), 0, (400, 300), &mons), Some((0, 136)));
-        assert_eq!(place((10, 10), 0, (900, 600), &[]), None);
+        assert_eq!(place((10, 10), (10, 10), 0, (900, 600), &mons), Some((0, 0, 800, 500)));
+        assert_eq!(place((-3000, 100), (-3000, 100), 0, (400, 300), &mons), Some((0, 136, 400, 300)));
+        assert_eq!(place((10, 10), (10, 10), 0, (900, 600), &[]), None);
         let neg = [(-1920, 0, 1920, 1080)];
-        assert_eq!(place((-1800, 100), 0, (900, 600), &neg), Some((-1764, 136)));
+        assert_eq!(place((-1800, 100), (-1800, 100), 0, (900, 600), &neg), Some((-1764, 136, 900, 600)));
+        let short = [(0, 0, 1366, 540)];
+        assert_eq!(place((200, 0), (600, 300), 0, (900, 600), &short), Some((236, 0, 900, 540)));
     }
 
     #[test]

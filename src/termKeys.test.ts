@@ -92,8 +92,8 @@ describe("isTerminalReply", () => {
       expect(isTerminalReply(d)).toBe(false);
   });
 
-  it("keeps Shift/Alt/Ctrl+F3 distinguishable from a cursor report", () => {
-    for (const m of [2, 3, 4, 5, 6, 7, 8]) expect(isTerminalReply(`\x1b[1;${m}R`)).toBe(false);
+  it("cannot tell Shift/Alt/Ctrl+F3 from a cursor report by form alone", () => {
+    for (const m of [2, 3, 4, 5, 6, 7, 8]) expect(isTerminalReply(`\x1b[1;${m}R`)).toBe(true);
   });
 
   it("passes arrows, Home, End, F-keys and paste", () => {

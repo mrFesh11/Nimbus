@@ -10,6 +10,9 @@ export function usePanels(runtimes: Record<string, Runtime>) {
   const [detached, setDetached] = useState<Detached>({});
   const [ready, setReady] = useState(false);
   const inflight = useRef(new Map<string, Promise<void>>());
+  const inflightServer = useRef(new Map<string, string>());
+  const cancelled = useRef(new Set<string>());
+  const retired = useRef(new Set<string>());
   const detachedRef = useRef(detached);
   detachedRef.current = detached;
   const sent = useRef(new Map<string, Runtime>());
@@ -18,7 +21,13 @@ export function usePanels(runtimes: Record<string, Runtime>) {
     let off = false;
     let unlisten: (() => void) | null = null;
     Promise.resolve()
-      .then(() => listen<{ tabId: string }>("panel-returned", (e) => setDetached((d) => without(d, e.payload.tabId))))
+      .then(() => listen<{ tabId: string; label?: string }>("panel-returned", (e) => {
+          const { tabId, label } = e.payload;
+          const old = !!label && (retired.current.delete(label) || detachedRef.current[tabId]?.label === label);
+          if (!old && inflight.current.has(tabId)) cancelled.current.add(tabId);
+          setDetached((d) => (label && d[tabId] && d[tabId].label !== label ? d : without(d, tabId)));
+        })
+      )
       .then((u) => {
         if (off) u();
         else unlisten = u;
@@ -46,21 +55,41 @@ export function usePanels(runtimes: Record<string, Runtime>) {
   const detach = useCallback(async (kind: PanelKind, tabId: string, serverId: string, title: string) => {
     const running = inflight.current.get(tabId);
     if (running) return running;
+    cancelled.current.delete(tabId);
+    inflightServer.current.set(tabId, serverId);
     const job = ipc
       .panelDetach(kind, tabId, serverId, title)
-      .then((label) => setDetached((d) => ({ ...d, [tabId]: { label, kind, tabId, serverId } })))
-      .finally(() => inflight.current.delete(tabId));
+      .then((label) => {
+        if (cancelled.current.has(tabId)) {
+          retired.current.add(label);
+          ipc.panelReturn(label).catch(swallow);
+          return;
+        }
+        setDetached((d) => ({ ...d, [tabId]: { label, kind, tabId, serverId } }));
+      })
+      .catch((e) => {
+        if (!String(e).startsWith("PANEL_CANCELLED")) throw e;
+      })
+      .finally(() => {
+        inflight.current.delete(tabId);
+        inflightServer.current.delete(tabId);
+        cancelled.current.delete(tabId);
+      });
     inflight.current.set(tabId, job);
     return job;
   }, []);
 
   const giveBack = useCallback((tabId: string) => {
+    if (inflight.current.has(tabId)) cancelled.current.add(tabId);
     const p = detachedRef.current[tabId];
     if (!p) return;
+    retired.current.add(p.label);
     setDetached((d) => without(d, tabId));
     ipc.panelReturn(p.label).catch(swallow);
   }, []);
 
+  const detaching = useCallback((serverId: string) => [...inflightServer.current.values()].includes(serverId), []);
+
   const hasMonitor = monitorServers(detached).length > 0;
-  return { detached, detach, giveBack, hasMonitor, ready };
+  return { detached, detach, giveBack, detaching, hasMonitor, ready };
 }

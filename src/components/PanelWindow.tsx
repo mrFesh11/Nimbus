@@ -182,6 +182,7 @@ function PanelInner() {
           toast={toast}
           osc52={settings.osc52 === true}
           reconnectSignal={reconnectSignal}
+          attachOnly
         />
       ) : runtime ? (
         <Overview server={server} runtime={runtime} toast={toast} />

@@ -37,7 +37,9 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     loadAddon() {}
     focus() {}
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(fn) {
+      this.keyFn = fn;
+    }
     onData(fn) {
       this.dataFn = fn;
       return { dispose() {} };
@@ -625,4 +627,152 @@ it("usePanels.detach shares one in-flight call per tab and reports ready after p
   expect(api.detached.tx.label).toBe("panel-9");
   await step(() => { api.detach("terminal", "tx", "a", "T"); });
   expect(ipc.panelDetach).toHaveBeenCalledTimes(2);
+});
+it("QA returns an in-flight panel when its tab closes",async()=>{
+ await startMain(termTabs);
+ let resolve;
+ ipc.panelDetach.mockImplementation(()=>new Promise(r=>resolve=r));
+ await step(()=>{detachBtn().props.onClick()});
+ await step(()=>by("tab-close")[0].props.onClick({stopPropagation(){}}));
+ expect(ipc.termClose).toHaveBeenCalledWith("tx");
+ await step(()=>resolve("panel-late"));
+ expect(ipc.panelReturn).toHaveBeenCalledWith("panel-late");
+});
+it("QA ignores late panel response after OS close",async()=>{
+ await startMain(termTabs);
+ let resolve;
+ ipc.panelDetach.mockImplementation(()=>new Promise(r=>resolve=r));
+ await step(()=>{detachBtn().props.onClick()});
+ await step(()=>bus.handlers["panel-returned"]({payload:{tabId:"tx",kind:"terminal"}}));
+ await step(()=>resolve("panel-late"));
+ expect(text()).not.toContain("Панель открыта в отдельном окне");
+});
+
+it("QA replay does not send an automatic cursor report as Ctrl+F3", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  const bytes = "ABCD\x1b[6n";
+  ipc.termAttach = vi.fn(async () => ({ ...liveSnap(), data: b64(bytes) }));
+  xt.defer = true;
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  const real = await vi.importActual("@xterm/xterm");
+  const terminal = new (real.Terminal ?? real.default.Terminal)();
+  const replies = [];
+  terminal.onData(d => replies.push(d));
+  await new Promise(done => terminal.write(bytes, done));
+  terminal.dispose();
+  expect(replies).toEqual(["\x1b[1;5R"]);
+  expect(xt.pending.length).toBeGreaterThan(0);
+  await step(() => {
+    replies.forEach(d => xt.list[0].dataFn(d));
+    xt.pending.forEach(cb => cb());
+  });
+  expect(ipc.termWrite).not.toHaveBeenCalled();
+});
+
+it("replay keeps a real Ctrl+F3 typed during replay and drops the emulator reply", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => ({ ...liveSnap(), data: b64("ABCD\x1b[6n") }));
+  xt.defer = true;
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  expect(xt.pending.length).toBeGreaterThan(0);
+  const x = xt.list[0];
+  await step(() => {
+    x.dataFn("\x1b[1;5R");
+    x.keyFn({ type: "keydown", key: "F3", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, preventDefault() {} });
+    x.dataFn("\x1b[1;5R");
+  });
+  await step(() => { xt.pending.forEach((cb) => cb()); });
+  expect(ipc.termWrite).toHaveBeenCalledTimes(1);
+  expect(ipc.termWrite.mock.calls[0][1]).toBe("\x1b[1;5R");
+});
+
+it("replay queries get no answer from the real xterm while quieted", async () => {
+  const { REPLAY_QUERIES } = await import("./termKeys");
+  const real = await vi.importActual("@xterm/xterm");
+  const T = real.Terminal ?? real.default.Terminal;
+  const run = async (quiet) => {
+    const terminal = new T();
+    if (quiet) {
+      REPLAY_QUERIES.forEach((id) => terminal.parser.registerCsiHandler(id, () => true));
+      terminal.parser.registerDcsHandler({ intermediates: "$", final: "q" }, () => true);
+    }
+    const out = [];
+    terminal.onData((d) => out.push(d));
+    await new Promise((done) => terminal.write("ABCD\x1b[6n\x1b[c\x1b[>c\x1b[5n\x1b[?6n\x1b[18t\x1b[?2004$p\x1b[4$p\x1bP$qm\x1b\\", done));
+    terminal.dispose();
+    return out;
+  };
+  expect((await run(false)).length).toBeGreaterThan(0);
+  expect(await run(true)).toEqual([]);
+});
+
+it("deleting a server during detach closes the late window", async () => {
+  await startMain(termTabs);
+  let resolve;
+  ipc.panelDetach.mockImplementation(() => new Promise((r) => (resolve = r)));
+  await step(() => { detachBtn().props.onClick(); });
+  await step(() => by("srv-edit")[0].props.onClick({ stopPropagation() {} }));
+  for (const label of ["Удалить", "Точно удалить?"])
+    await step(() => ui.root.findAll((n) => n.children.includes(label))[0].props.onClick());
+  expect(ipc.panelCloseServer).toHaveBeenCalledWith("a");
+  expect(ipc.termClose).toHaveBeenCalledWith("tx");
+  await step(() => resolve("panel-late"));
+  expect(ipc.panelReturn).toHaveBeenCalledWith("panel-late");
+  expect(text()).not.toContain("Панель открыта в отдельном окне");
+});
+
+it("a cancelled detach rejected by Rust shows no error and no stub", async () => {
+  await startMain(termTabs);
+  let reject;
+  ipc.panelDetach.mockImplementation(() => new Promise((_, r) => (reject = r)));
+  await step(() => { detachBtn().props.onClick(); });
+  await step(() => bus.handlers["panel-returned"]({ payload: { tabId: "tx", kind: "terminal" } }));
+  await step(() => reject("PANEL_CANCELLED"));
+  expect(text()).not.toContain("Панель открыта в отдельном окне");
+  expect(text()).not.toContain("PANEL_CANCELLED");
+});
+
+it("panel-returned of the previous window does not cancel a new detach of the same tab", async () => {
+  await startMain(termTabs, [{ label: "panel-1", kind: "terminal", tabId: "tx", serverId: "a" }]);
+  await step(() => ui.root.findAll((n) => n.children.includes("Вернуть сюда"))[0].props.onClick());
+  expect(ipc.panelReturn).toHaveBeenCalledWith("panel-1");
+  let resolve;
+  ipc.panelDetach.mockImplementation(() => new Promise((r) => (resolve = r)));
+  await step(() => { detachBtn().props.onClick(); });
+  await step(() => bus.handlers["panel-returned"]({ payload: { tabId: "tx", kind: "terminal", label: "panel-1" } }));
+  await step(() => resolve("panel-2"));
+  expect(ipc.panelReturn).not.toHaveBeenCalledWith("panel-2");
+  expect(text()).toContain("Панель открыта в отдельном окне");
+  await step(() => bus.handlers["panel-returned"]({ payload: { tabId: "tx", kind: "terminal", label: "panel-1" } }));
+  expect(text()).toContain("Панель открыта в отдельном окне");
+  await step(() => bus.handlers["panel-returned"]({ payload: { tabId: "tx", kind: "terminal", label: "panel-2" } }));
+  expect(text()).not.toContain("Панель открыта в отдельном окне");
+});
+
+it("an unknown label closing during a new detach cancels it", async () => {
+  await startMain(termTabs);
+  let resolve;
+  ipc.panelDetach.mockImplementation(() => new Promise((r) => (resolve = r)));
+  await step(() => { detachBtn().props.onClick(); });
+  await step(() => bus.handlers["panel-returned"]({ payload: { tabId: "tx", kind: "terminal", label: "panel-7" } }));
+  await step(() => resolve("panel-7"));
+  expect(text()).not.toContain("Панель открыта в отдельном окне");
+});
+
+it("a panel terminal without a live record never opens a new SSH session", async () => {
+  mockIpc();
+  ipc.panelInfo = vi.fn(async () => panelTerm);
+  ipc.termAttach = vi.fn(async () => null);
+  const { default: PanelWindow } = await import("./components/PanelWindow");
+  await step(() => { ui = create(<PanelWindow />, nodeMock); });
+  await step(() => {});
+  await step(() => {});
+  expect(ipc.termOpen).not.toHaveBeenCalled();
+  expect(xt.list[0].written.join("")).toContain("Сессия завершена");
 });

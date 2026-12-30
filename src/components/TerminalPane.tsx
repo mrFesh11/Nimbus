@@ -7,7 +7,7 @@ import { b64decode, b64encode, ipc } from "../ipc";
 import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Tab, TermOut } from "../types";
 import type { ToastFn } from "./Toasts";
-import { copyText, forClipboard, isCopyShortcut, isMac, isTerminalReply, isWindows, osc52Gate, osc52Payload } from "../termKeys";
+import { copyText, forClipboard, isCopyShortcut, isMac, isTerminalReply, isWindows, REPLAY_QUERIES, osc52Gate, osc52Payload } from "../termKeys";
 
 const FONT_KEY = "sd-term-font";
 const loadFont = () => {
@@ -25,6 +25,7 @@ interface Props {
   osc52?: boolean;
   onDetach?: (tab: Tab) => unknown;
   reconnectSignal?: number;
+  attachOnly?: boolean;
 }
 
 export const TerminalPane = memo(
@@ -36,10 +37,11 @@ export const TerminalPane = memo(
     a.runtime.latency === b.runtime.latency &&
     a.osc52 === b.osc52 &&
     a.onDetach === b.onDetach &&
-    a.reconnectSignal === b.reconnectSignal
+    a.reconnectSignal === b.reconnectSignal &&
+    a.attachOnly === b.attachOnly
 );
 
-function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52, onDetach, reconnectSignal }: Props) {
+function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52, onDetach, reconnectSignal, attachOnly }: Props) {
   const t = useT();
   const [hasSel, setHasSel] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -184,7 +186,14 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     fitRef.current = fit;
     searchRef.current = search;
 
+    let userKey = false;
     term.attachCustomKeyEventHandler((e) => {
+      if (e.type === "keydown" || e.type === "keypress") {
+        userKey = true;
+        queueMicrotask(() => {
+          userKey = false;
+        });
+      }
       if (e.type !== "keydown") return true;
       if (isCopyShortcut(e, isMac())) {
         e.preventDefault();
@@ -213,6 +222,9 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
 
     const unsubs: Array<() => void> = [];
     const selSub = term.onSelectionChange?.(() => setHasSel(term.hasSelection()));
+    const quiet = () => replaying;
+    const querySubs = REPLAY_QUERIES.map((id) => term.parser?.registerCsiHandler?.(id, quiet));
+    const dcsSub = term.parser?.registerDcsHandler?.({ intermediates: "$", final: "q" }, quiet);
     const oscSub = term.parser?.registerOscHandler?.(52, (data) => {
       const b64 = osc52Payload(data);
       if (b64 && !replaying && osc52Ref.current && visibleRef.current && oscGate.current.allowWrite(Date.now())) {
@@ -263,7 +275,9 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
       try {
         let snap = await ipc.termAttach(tab.id);
         if (disposed) return;
-        if (!snap) {
+        if (!snap && attachOnly) {
+          later(() => showClosed(null));
+        } else if (!snap) {
           const opened = await ipc.termOpen(server, tab.id, term.cols, term.rows);
           if (disposed) return;
           if (opened === false) snap = await ipc.termAttach(tab.id);
@@ -284,9 +298,9 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
             term.write(b64decode(snap.data), () => {
               if (disposed) return;
               replaying = false;
-              const keep = held.filter((d) => !isTerminalReply(d));
+              const keep = held.join("");
               held = [];
-              if (keep.length) ipc.termWrite(tab.id, b64encode(keep.join(""))).catch(() => {});
+              if (keep) ipc.termWrite(tab.id, b64encode(keep)).catch(() => {});
               flush();
             });
             return;
@@ -306,7 +320,7 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
 
     const dataSub = term.onData((d) => {
       if (replaying) {
-        held.push(d);
+        if (userKey || !isTerminalReply(d)) held.push(d);
         return;
       }
       ipc.termWrite(tab.id, b64encode(d)).catch(() => {});
@@ -330,6 +344,8 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
       resizeSub.dispose();
       selSub?.dispose();
       oscSub?.dispose();
+      querySubs.forEach((s) => s?.dispose());
+      dcsSub?.dispose();
       ro.disconnect();
       term.dispose();
     };

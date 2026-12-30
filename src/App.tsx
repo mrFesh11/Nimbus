@@ -128,7 +128,7 @@ function AppInner() {
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
-  const { detached, detach, giveBack, hasMonitor, ready: panelsReady } = usePanels(runtimes);
+  const { detached, detach, giveBack, detaching, hasMonitor, ready: panelsReady } = usePanels(runtimes);
   const detachedRef = useRef(detached);
   detachedRef.current = detached;
   const monitorOpenRef = useRef(hasMonitor);
@@ -355,7 +355,7 @@ function AppInner() {
   const applySave = useCallback(async (cfg: ServerCfg, renew: boolean) => {
     const termTabs = tabsRef.current.filter((x) => x.serverId === cfg.id && x.mode === "terminal");
     const prev = serversRef.current.find((s) => s.id === cfg.id);
-    if (prev && hasPanels(detachedRef.current, cfg.id) && connChanged(prev, cfg)) await ipc.panelCloseServer(cfg.id).catch(() => {});
+    if (prev && (hasPanels(detachedRef.current, cfg.id) || detaching(cfg.id)) && connChanged(prev, cfg)) await ipc.panelCloseServer(cfg.id).catch(() => {});
     if (renew) await Promise.all(termTabs.map((x) => ipc.termClose(x.id).catch(() => {})));
     const act = saveAction(engine.save(cfg));
     if (act.disconnect) await ipc.disconnect(cfg.id, cfg).catch(() => {});
@@ -372,7 +372,7 @@ function AppInner() {
       setActiveTabId((cur) => (cur !== null && fresh.has(cur) ? fresh.get(cur)! : cur));
     }
     if (act.poll) void pollServer(cfg);
-  }, [pollServer, engine]);
+  }, [pollServer, engine, detaching]);
 
   const saveServer = useCallback((cfg: ServerCfg) => {
     const old = serversRef.current.find((s) => s.id === cfg.id);
@@ -390,7 +390,8 @@ function AppInner() {
   }, [applySave]);
 
   const deleteServer = useCallback((id: string) => guarded(() => {
-    if (hasPanels(detachedRef.current, id)) ipc.panelCloseServer(id).catch(() => {});
+    tabsRef.current.filter((x) => x.serverId === id).forEach((x) => giveBack(x.id));
+    if (hasPanels(detachedRef.current, id) || detaching(id)) ipc.panelCloseServer(id).catch(() => {});
     setServers((ss) => ss.filter((s) => s.id !== id));
     setServerOrder((o) => o.filter((x) => x !== id));
     tabsRef.current
@@ -402,7 +403,7 @@ function AppInner() {
     engine.remove(id);
     setServerModal(null);
     ipc.disconnect(id).catch(() => {});
-  }), [engine]);
+  }), [engine, giveBack, detaching]);
 
   const submitSecret = useCallback(async (value: string, remember: boolean) => {
     const p = secretPromptRef.current;
