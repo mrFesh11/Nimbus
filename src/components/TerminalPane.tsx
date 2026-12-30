@@ -5,7 +5,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { listen } from "@tauri-apps/api/event";
 import { b64decode, b64encode, ipc } from "../ipc";
 import { useT } from "../i18n";
-import type { Runtime, ServerCfg, Tab } from "../types";
+import type { Runtime, ServerCfg, Tab, TermOut } from "../types";
 import type { ToastFn } from "./Toasts";
 import { copyText, forClipboard, isCopyShortcut, isMac, isWindows, osc52Gate, osc52Payload } from "../termKeys";
 
@@ -96,10 +96,15 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     }
   };
 
+  const lastSeqRef = useRef(0);
+  const closedShownRef = useRef(false);
+
   const reconnect = () => {
     const term = termRef.current;
     if (!term) return;
     term.reset();
+    lastSeqRef.current = 0;
+    closedShownRef.current = false;
     setClosed(null);
     setStartedAt(Date.now());
     ipc.termOpen(server, tab.id, term.cols, term.rows).catch((e) => {
@@ -189,29 +194,57 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
     });
     let disposed = false;
 
-    ipc.termOpen(server, tab.id, term.cols, term.rows).catch((e) => {
-      term.writeln(`\x1b[31m${t("Ошибка подключения")}: ${e}\x1b[0m`);
-    });
-
-    listen<string>(`term-out-${tab.id}`, (ev) => {
-      term.write(b64decode(ev.payload));
-    }).then((u) => {
-      if (disposed) u();
-      else unsubs.push(u);
-    });
-    listen<string | null>(`term-closed-${tab.id}`, (ev) => {
-      if (ev.payload) {
-        const friendly = onAuthError(server, ev.payload);
-        term.writeln(`\r\n\x1b[31m${friendly ?? ev.payload}\x1b[0m`);
-        setClosed(friendly ?? ev.payload);
+    lastSeqRef.current = 0;
+    closedShownRef.current = false;
+    let queue: Array<() => void> | null = [];
+    const later = (fn: () => void) => (queue ? queue.push(fn) : fn());
+    const writeOut = (p: TermOut) => {
+      if (p.seq <= lastSeqRef.current) return;
+      lastSeqRef.current = p.seq;
+      term.write(b64decode(p.data));
+    };
+    const showClosed = (error: string | null) => {
+      if (closedShownRef.current) return;
+      closedShownRef.current = true;
+      if (error) {
+        const friendly = onAuthError(server, error);
+        term.writeln(`\r\n\x1b[31m${friendly ?? error}\x1b[0m`);
+        setClosed(friendly ?? error);
       } else {
         term.writeln(`\r\n\x1b[90m${t("Сессия завершена")}\x1b[0m`);
         setClosed("closed");
       }
-    }).then((u) => {
-      if (disposed) u();
-      else unsubs.push(u);
-    });
+    };
+
+    const start = async () => {
+      const subs = await Promise.all([
+        listen<TermOut>(`term-out-${tab.id}`, (ev) => later(() => writeOut(ev.payload))),
+        listen<string | null>(`term-closed-${tab.id}`, (ev) => later(() => showClosed(ev.payload))),
+      ]);
+      if (disposed) {
+        subs.forEach((u) => u());
+        return;
+      }
+      unsubs.push(...subs);
+      try {
+        const opened = await ipc.termOpen(server, tab.id, term.cols, term.rows);
+        if (opened === false) {
+          const snap = await ipc.termAttach(tab.id);
+          if (disposed) return;
+          if (snap) {
+            if (snap.data) term.write(b64decode(snap.data));
+            lastSeqRef.current = snap.seq;
+            if (!snap.alive) later(() => showClosed(snap.error));
+          }
+        }
+      } catch (e) {
+        term.writeln(`\x1b[31m${t("Ошибка подключения")}: ${e}\x1b[0m`);
+      }
+      const q = queue ?? [];
+      queue = null;
+      q.forEach((fn) => fn());
+    };
+    void start();
 
     const dataSub = term.onData((d) => {
       ipc.termWrite(tab.id, b64encode(d)).catch(() => {});
@@ -233,7 +266,6 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
       selSub?.dispose();
       oscSub?.dispose();
       ro.disconnect();
-      ipc.termClose(tab.id).catch(() => {});
       term.dispose();
     };
   }, [tab.id]);

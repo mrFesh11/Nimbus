@@ -1,5 +1,13 @@
 import type { Tab } from "./types";
 
+export function nextTerminalNumber(tabs: readonly Tab[], serverId: string): number {
+  return tabs.reduce((m, t) => (t.serverId === serverId && t.mode === "terminal" ? Math.max(m, t.n ?? 1) : m), 0) + 1;
+}
+
+export function tabTitle(tab: Tab, name: string): string {
+  return tab.mode === "terminal" && (tab.n ?? 1) > 1 ? `${name} · ${tab.n}` : name;
+}
+
 export function removeServerTabs(
   tabs: readonly Tab[],
   activeId: string | null,

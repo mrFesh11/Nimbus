@@ -20,6 +20,7 @@ interface Props {
   runtimes: Record<string, Runtime>;
   onClose: () => void;
   onServer: (s: ServerCfg, mode: TabMode) => void;
+  onNewTerminal: (s: ServerCfg) => void;
   onAdd: () => void;
   onSnippets: () => void;
   onHealth: () => void;
@@ -41,7 +42,16 @@ export function Palette(p: Props) {
     const servers: Item[] = p.servers.flatMap((s) => {
       const st = p.runtimes[s.id]?.status ?? "unknown";
       const base = { dot: statusColor(st), sub: `${s.user}@${s.host}` };
-      return SERVER_MODES.map((m) => ({
+      const fresh: Item = {
+        kind: "server",
+        label: s.name,
+        dot: base.dot,
+        sub: base.sub,
+        icon: t("Новый терминал"),
+        fields: [s.name, s.host, s.user, base.sub, "new terminal", t("Новый терминал")],
+        run: () => p.onNewTerminal(s),
+      };
+      return [...SERVER_MODES.map((m) => ({
         kind: "server" as const,
         label: s.name,
         dot: base.dot,
@@ -49,7 +59,7 @@ export function Palette(p: Props) {
         icon: t(m.label),
         fields: [s.name, s.host, s.user, base.sub, ...m.keywords, t(m.label)],
         run: () => p.onServer(s, m.mode),
-      }));
+      })), fresh];
     });
     const actions: Item[] = [
       { kind: "action", label: t("Добавить сервер"), icon: "+", fields: [t("Добавить сервер"), "add server"], run: p.onAdd },

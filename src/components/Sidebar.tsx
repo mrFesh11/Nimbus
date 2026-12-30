@@ -18,6 +18,7 @@ interface SidebarProps {
   activeServerId: string | null;
   onCollapse: () => void;
   onOpenTab: (serverId: string | null, mode: TabMode) => void;
+  onNewTerminal: (serverId: string) => void;
   onReorder: (ids: string[]) => void;
   onAdd: () => void;
   onImport: () => void;
@@ -211,6 +212,7 @@ export function Sidebar(p: SidebarProps) {
           servers={p.servers}
           menu={menu}
           onOpenTab={p.onOpenTab}
+          onNewTerminal={p.onNewTerminal}
           onEdit={p.onEdit}
           onClose={() => setMenu(null)}
         />
@@ -223,11 +225,12 @@ interface MenuProps {
   servers: ServerCfg[];
   menu: { id: string; x: number; y: number };
   onOpenTab: (serverId: string | null, mode: TabMode) => void;
+  onNewTerminal: (serverId: string) => void;
   onEdit: (s: ServerCfg) => void;
   onClose: () => void;
 }
 
-export function ModeMenu({ servers, menu, onOpenTab, onEdit, onClose }: MenuProps) {
+export function ModeMenu({ servers, menu, onOpenTab, onNewTerminal, onEdit, onClose }: MenuProps) {
   const t = useT();
   return (
     <>
@@ -246,6 +249,16 @@ export function ModeMenu({ servers, menu, onOpenTab, onEdit, onClose }: MenuProp
             <span>{t(m.label)}</span>
           </div>
         ))}
+        <div
+          className="ctx-item"
+          onClick={() => {
+            onNewTerminal(menu.id);
+            onClose();
+          }}
+        >
+          <span style={{ width: 16, textAlign: "center", color: "var(--muted)" }}>+</span>
+          <span>{t("Новый терминал")}</span>
+        </div>
         <div
           className="ctx-item"
           style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 9 }}
@@ -269,6 +282,7 @@ interface RailProps {
   onExpand: () => void;
   onServer: (s: ServerCfg) => void;
   onOpenTab: (serverId: string | null, mode: TabMode) => void;
+  onNewTerminal: (serverId: string) => void;
   onEdit: (s: ServerCfg) => void;
   onAdd: () => void;
 }
@@ -296,7 +310,7 @@ export function Rail(p: RailProps) {
       ))}
       <div style={{ flex: 1 }} />
       <div className="rail-item" style={{ fontSize: 18 }} onClick={p.onAdd}>+</div>
-      {menu && <ModeMenu servers={p.servers} menu={menu} onOpenTab={p.onOpenTab} onEdit={p.onEdit} onClose={() => setMenu(null)} />}
+      {menu && <ModeMenu servers={p.servers} menu={menu} onOpenTab={p.onOpenTab} onNewTerminal={p.onNewTerminal} onEdit={p.onEdit} onClose={() => setMenu(null)} />}
     </div>
   );
 }

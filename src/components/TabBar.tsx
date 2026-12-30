@@ -3,6 +3,7 @@ import { useT } from "../i18n";
 import type { Runtime, ServerCfg, Tab } from "../types";
 import { MODE_LABEL } from "../types";
 import { statusColor } from "./Sidebar";
+import { tabTitle } from "../tabState";
 
 interface Props {
   tabs: Tab[];
@@ -12,6 +13,7 @@ interface Props {
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onPlus: () => void;
+  onNewTerminal: (serverId: string) => void;
 }
 
 export function TabBar(p: Props) {
@@ -20,6 +22,7 @@ export function TabBar(p: Props) {
   useEffect(() => {
     activeRef.current?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [p.activeTabId, p.tabs.length]);
+  const activeServerId = p.tabs.find((x) => x.id === p.activeTabId)?.serverId ?? null;
   return (
     <div className="tabbar">
       {p.tabs.map((tab) => {
@@ -33,7 +36,7 @@ export function TabBar(p: Props) {
             onClick={() => p.onSelect(tab.id)}
           >
             <span style={{ width: 7, height: 7, borderRadius: "50%", background: dot, flex: "none" }} />
-            <span className="tab-label">{srv ? srv.name : t(tab.mode === "dashboard" ? "Все серверы" : tab.mode === "health" ? "Демо" : "Сниппеты")}</span>
+            <span className="tab-label">{srv ? tabTitle(tab, srv.name) : t(tab.mode === "dashboard" ? "Все серверы" : tab.mode === "health" ? "Демо" : "Сниппеты")}</span>
             <span className="tab-type">{t(MODE_LABEL[tab.mode])}</span>
             <span
               className="tab-close"
@@ -48,6 +51,11 @@ export function TabBar(p: Props) {
         );
       })}
       <div className="tab-plus" onClick={p.onPlus}>+</div>
+      {activeServerId && (
+        <div className="tab-plus" title={t("Новый терминал")} aria-label={t("Новый терминал")} onClick={() => p.onNewTerminal(activeServerId)}>
+          &gt;_
+        </div>
+      )}
     </div>
   );
 }

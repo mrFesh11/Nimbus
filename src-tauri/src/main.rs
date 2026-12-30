@@ -1194,8 +1194,13 @@ fn term_open(
     termId: String,
     cols: u32,
     rows: u32,
-) {
-    term::open(app, state.terms.clone(), cfg, termId, cols, rows);
+) -> bool {
+    term::open(app, state.terms.clone(), cfg, termId, cols, rows)
+}
+
+#[tauri::command]
+fn term_attach(state: State<'_, AppState>, termId: String) -> Option<term::Attached> {
+    term::attach(&state.terms, &termId)
 }
 
 #[tauri::command]
@@ -1203,24 +1208,22 @@ fn term_write(state: State<'_, AppState>, termId: String, data: String) -> Resul
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|e| e.to_string())?;
-    if let Some(tx) = state.terms.lock().unwrap().get(&termId) {
-        tx.send(TermMsg::Data(bytes)).ok();
+    if let Some(t) = state.terms.lock().unwrap().get(&termId) {
+        t.send(TermMsg::Data(bytes));
     }
     Ok(())
 }
 
 #[tauri::command]
 fn term_resize(state: State<'_, AppState>, termId: String, cols: u32, rows: u32) {
-    if let Some(tx) = state.terms.lock().unwrap().get(&termId) {
-        tx.send(TermMsg::Resize(cols, rows)).ok();
+    if let Some(t) = state.terms.lock().unwrap().get(&termId) {
+        t.send(TermMsg::Resize(cols, rows));
     }
 }
 
 #[tauri::command]
 fn term_close(state: State<'_, AppState>, termId: String) {
-    if let Some(tx) = state.terms.lock().unwrap().remove(&termId) {
-        tx.send(TermMsg::Close).ok();
-    }
+    term::close(&state.terms, &termId);
 }
 
 #[tauri::command]
@@ -1408,6 +1411,7 @@ fn main() {
             load_config,
             save_config,
             term_open,
+            term_attach,
             term_write,
             term_resize,
             term_close,
@@ -1420,6 +1424,7 @@ fn main() {
                 api.prevent_exit();
                 request_close(app, close_flow::Req::Quit);
             }
+            tauri::RunEvent::Exit => term::close_all(&app.state::<AppState>().terms),
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => show_main(app),
             _ => {}

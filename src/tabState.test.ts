@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { removeServerTabs } from "./tabState";
+import { nextTerminalNumber, removeServerTabs, tabTitle } from "./tabState";
 import type { Tab } from "./types";
 
 const tab = (id: string, serverId: string | null): Tab => ({ id, serverId, mode: "overview" });
@@ -21,5 +21,21 @@ describe("removeServerTabs", () => {
   });
   it("shows the start screen when nothing is left", () => {
     expect(removeServerTabs([tab("t1", "a")], "t1", "a")).toEqual({ tabs: [], activeId: null });
+  });
+});
+
+describe("terminal numbering", () => {
+  const term = (id: string, serverId: string, n?: number): Tab => ({ id, serverId, mode: "terminal", n });
+  it("numbers terminals per server and keeps numbers after closing", () => {
+    expect(nextTerminalNumber([], "a")).toBe(1);
+    expect(nextTerminalNumber([term("t1", "a")], "a")).toBe(2);
+    expect(nextTerminalNumber([term("t1", "a"), term("t2", "a", 2), term("t3", "b")], "a")).toBe(3);
+    expect(nextTerminalNumber([term("t2", "a", 2)], "a")).toBe(3);
+    expect(nextTerminalNumber([term("t1", "b")], "a")).toBe(1);
+  });
+  it("titles only numbered terminals", () => {
+    expect(tabTitle(term("t1", "a"), "A")).toBe("A");
+    expect(tabTitle(term("t2", "a", 2), "A")).toBe("A · 2");
+    expect(tabTitle({ id: "x", serverId: "a", mode: "files", n: 3 }, "A")).toBe("A");
   });
 });

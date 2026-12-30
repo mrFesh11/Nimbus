@@ -126,6 +126,17 @@ export interface Tab {
   id: string;
   serverId: string | null;
   mode: TabMode;
+  n?: number;
+}
+
+export interface TermOut {
+  seq: number;
+  data: string;
+}
+
+export interface TermAttach extends TermOut {
+  alive: boolean;
+  error: string | null;
 }
 
 export interface FileEntry {

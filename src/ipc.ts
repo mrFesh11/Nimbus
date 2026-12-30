@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { DirResult, ExecOut, FsInfo, FileEntry, HashItem, ManifestEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, TextRead, WriteInfo, WriteMode } from "./types";
+import type { DirResult, ExecOut, FsInfo, FileEntry, HashItem, ManifestEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, TermAttach, TextRead, WriteInfo, WriteMode } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -102,7 +102,8 @@ export const ipc = {
     invoke<WriteInfo>("local_write_text", { path, content, allowDirect }),
   homeDir: () => invoke<string>("home_dir"),
   termOpen: (cfg: ServerCfg, termId: string, cols: number, rows: number) =>
-    invoke<void>("term_open", { cfg, termId, cols, rows }),
+    invoke<boolean>("term_open", { cfg, termId, cols, rows }),
+  termAttach: (termId: string) => invoke<TermAttach | null>("term_attach", { termId }),
   termWrite: (termId: string, data: string) => invoke<void>("term_write", { termId, data }),
   termResize: (termId: string, cols: number, rows: number) =>
     invoke<void>("term_resize", { termId, cols, rows }),

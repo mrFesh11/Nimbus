@@ -4,7 +4,7 @@ import { setCloseNotice } from "./windowEvents";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
-import { removeServerTabs } from "./tabState";
+import { nextTerminalNumber, removeServerTabs } from "./tabState";
 import { PollEngine, connKey, emptyRuntime, saveAction } from "./pollState";
 import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
@@ -300,9 +300,16 @@ function AppInner() {
     setPalette(false);
   }, [pollServer]);
   const openTab = useCallback((serverId: string | null, mode: TabMode) => guarded(() => openTabNow(serverId, mode)), [openTabNow]);
+  const newTerminal = useCallback((serverId: string) => guarded(() => {
+    const tab: Tab = { id: "t" + uid(), serverId, mode: "terminal", n: nextTerminalNumber(tabsRef.current, serverId) };
+    setTabs((ts) => [...ts, tab]);
+    setActiveTabId(tab.id);
+    setPalette(false);
+  }), []);
   const selectTab = useCallback((id: string) => guarded(() => setActiveTabId(id)), []);
 
   const closeTabNow = useCallback((id: string) => {
+    if (tabsRef.current.some((t) => t.id === id && t.mode === "terminal")) ipc.termClose(id).catch(() => {});
     setTabs((ts) => {
       const idx = ts.findIndex((t) => t.id === id);
       const next = ts.filter((t) => t.id !== id);
@@ -352,6 +359,9 @@ function AppInner() {
   const deleteServer = useCallback((id: string) => guarded(() => {
     setServers((ss) => ss.filter((s) => s.id !== id));
     setServerOrder((o) => o.filter((x) => x !== id));
+    tabsRef.current
+      .filter((x) => x.serverId === id && x.mode === "terminal")
+      .forEach((x) => ipc.termClose(x.id).catch(() => {}));
     const r = removeServerTabs(tabsRef.current, activeTabIdRef.current, id);
     setTabs(r.tabs);
     setActiveTabId(r.activeId);
@@ -483,6 +493,7 @@ function AppInner() {
           onExpand={() => setCollapsed(false)}
           onServer={(s) => openTab(s.id, "terminal")}
           onOpenTab={openTab}
+          onNewTerminal={newTerminal}
           onEdit={(s) => setServerModal(s)}
           onAdd={() => setServerModal("new")}
         />
@@ -494,6 +505,7 @@ function AppInner() {
           activeServerId={activeTab?.serverId ?? null}
           onCollapse={() => setCollapsed(true)}
           onOpenTab={openTab}
+          onNewTerminal={newTerminal}
           onReorder={setServerOrder}
           onAdd={() => setServerModal("new")}
           onImport={() => setImportOpen(true)}
@@ -516,6 +528,7 @@ function AppInner() {
             onSelect={selectTab}
             onClose={closeTab}
             onPlus={() => setPalette(true)}
+            onNewTerminal={newTerminal}
           />
         )}
 
@@ -563,6 +576,7 @@ function AppInner() {
           runtimes={runtimes}
           onClose={() => setPalette(false)}
           onServer={(s, mode) => openTab(s.id, mode)}
+          onNewTerminal={(s) => newTerminal(s.id)}
           onAdd={() => {
             setPalette(false);
             setServerModal("new");

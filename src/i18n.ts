@@ -206,6 +206,7 @@ export const RU_EN: Record<string, string> = {
   "Настройки сервера": "Server settings",
   "Ошибка подключения": "Connection error",
   "Сессия завершена": "Session closed",
+  "Новый терминал": "New terminal",
   "сессия": "session",
   "Поиск в выводе…": "Search output…",
   "Сессия закрыта": "Session closed",
