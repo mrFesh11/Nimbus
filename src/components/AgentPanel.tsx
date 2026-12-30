@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ServerCfg } from "../types";
 import { fmtBytes } from "../metrics";
-import { agentStatus, installAgent, metaOf, syncNow, uninstallAgent } from "../agent/api";
-import { AGENT_DIR_SHOWN, DAY_FILE_LIMIT, RETENTION_DAYS, skippedLines, toCursor, type AgentStatus } from "../agent/protocol";
+import { agentStatus, installAgent, metaOf, syncNow, uninstallAgent, updateAgent } from "../agent/api";
+import { AGENT_DIR_SHOWN, AGENT_VERSION, DAY_FILE_LIMIT, RETENTION_DAYS, skippedLines, toCursor, type AgentStatus } from "../agent/protocol";
 import type { AgentMeta } from "../agent/store";
 import type { SyncResult } from "../agent/sync";
 
@@ -28,6 +28,10 @@ const ERRORS: Record<string, [string, string]> = {
   probe: ["агент записан, но пробный замер не прочитан — удалите его или проверьте cron", "the agent was written but the test sample was not read — remove it or check cron"],
   left: ["задание снято, но в каталоге агента остались чужие файлы — они не тронуты", "the job was removed, but foreign files remain in the agent directory — left untouched"],
   "backup": ["Удаление остановлено. Не удалось догрузить историю. Проверьте соединение и повторите.", "Removal stopped. History sync was incomplete. Check your connection and retry."],
+  partial: ["collect.sh уже заменён, но VERSION не записан — повторите обновление", "collect.sh was replaced but VERSION was not written — run the update again"],
+  "not-installed": ["агент на сервере не найден — обновлять нечего", "no agent on the server — nothing to update"],
+  newer: ["на сервере сборщик новее этой версии Nimbus — обновите приложение", "the server has a newer collector than this Nimbus — update the app"],
+  "no-data": ["нет каталога data агента — переустановите агента", "the agent data directory is missing — reinstall the agent"],
   read: ["файл истории на сервере не читается — данные не удалены", "a history file on the server is unreadable — nothing was deleted"],
   unsynced: ["на сервере остались не догруженные замеры — данные не удалены, повторите", "the server still has samples that were not loaded — nothing was deleted, try again"],
   "no-answer": ["сервер не ответил ожидаемым образом", "the server did not answer as expected"],
@@ -87,8 +91,8 @@ function Confirm({ title, children, action, busy, onOk, onCancel, tr }: {
 export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: boolean; tr: Tr }) {
   const [meta, setMeta] = useState<AgentMeta | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
-  const [busy, setBusy] = useState<null | "status" | "install" | "remove" | "sync">(null);
-  const [ask, setAsk] = useState<null | "install" | "remove" | "pending">(null);
+  const [busy, setBusy] = useState<null | "status" | "install" | "remove" | "sync" | "update">(null);
+  const [ask, setAsk] = useState<null | "install" | "remove" | "pending" | "update">(null);
   const [pending, setPending] = useState<string[]>([]);
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -178,6 +182,12 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
         void agentStatus(server).then((s) => setStatus(s), () => setStatus(null));
       }
     );
+  const update = () =>
+    step("update", () => updateAgent(server), (r) => {
+      setAsk(null);
+      setMsg(r.ok ? { bad: false, text: tr(`сборщик обновлён до v${AGENT_VERSION}, история и crontab не тронуты`, `collector updated to v${AGENT_VERSION}, history and crontab untouched`) } : { bad: true, text: errText(r.error, tr) + (r.error === "partial" ? "" : tr(" · сборщик не изменён", " · the collector was not changed")) });
+      void agentStatus(server).then((s) => setStatus(s), () => {});
+    });
   const restore = () =>
     step("install", () => installAgent(server), (r) => {
       setMsg(r.ok ? { bad: false, text: tr("задание cron восстановлено, история сохранена", "the cron job is restored, history kept") } : { bad: true, text: errText(r.error, tr) });
@@ -201,6 +211,9 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
     if (status.cron === "modified") warn.push(tr("строка агента в crontab изменена вручную", "the agent crontab line was edited by hand"));
     if (status.cron === "unreadable") warn.push(tr("crontab не читается", "crontab is not readable"));
     if (status.installed && status.crond === "notfound") warn.push(tr("процесс cron не найден — замеры могут не идти", "no cron process found — samples may not be taken"));
+    if (status.installed && status.version !== null && status.version < AGENT_VERSION)
+      warn.push(tr(`установлен старый сборщик v${status.version}: его плановая очистка ищет файлы и во вложенных папках data и может удалить посторонние .tsv старше ${RETENTION_DAYS} дня; запись после оборванной строки теряет следующий замер. Обновите сборщик.`, `an old collector v${status.version} is installed: its cleanup also searches nested folders in data and may delete foreign .tsv files older than ${RETENTION_DAYS} days; a write after a cut line loses the next sample. Update the collector.`));
+    if (status.state.kind === "err") warn.push(tr("последняя запись замера не удалась — проверьте место на диске и права", "the last sample could not be written — check disk space and permissions"));
     if (status.state.kind === "full") warn.push(tr("дневной лимит файла достигнут — замеры до конца суток пропущены", "daily file limit reached — samples skipped until the day ends"));
     if (status.installed && status.last !== null && Date.now() / 1000 - status.last > 600) warn.push(tr("последний замер старше 10 минут", "the last sample is older than 10 minutes"));
   }
@@ -247,6 +260,11 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
             <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void sync()}>
               {busy === "sync" ? tr("Догрузка…", "Loading…") : tr("Догрузить историю", "Load history")}
             </button>
+            {status?.installed && status.version !== null && status.version < AGENT_VERSION && (
+              <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => setAsk("update")}>
+                {tr("Обновить сборщик…", "Update the collector…")}
+              </button>
+            )}
             {status?.installed && status.cron === "absent" && (
               <button type="button" className="btn-ghost" style={{ padding: "6px 11px" }} disabled={dis} aria-disabled={dis} onClick={() => void restore()}>
                 {tr("Восстановить задание cron", "Restore the cron job")}
@@ -288,6 +306,12 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
         <Confirm title={tr("Удалить, пропустив недописанные строки?", "Remove, skipping unfinished lines?")} action={tr("Удалить с пропуском", "Remove and skip")} busy={busy === "remove"} onOk={() => void remove(true)} onCancel={() => setAsk(null)} tr={tr}>
           <div>{tr(`Последняя строка в ${pending.join(", ")} так и не дописана, Nimbus не может её загрузить. Всё остальное загружено.`, `The last line in ${pending.join(", ")} was never finished and Nimbus cannot load it. Everything else is loaded.`)}</div>
           <div>{tr(`Чтобы сохранить исходник, скопируйте ${AGENT_DIR_SHOWN}/data до удаления. Если файл изменится после проверки, удаление остановится.`, `To keep the original, copy ${AGENT_DIR_SHOWN}/data before removal. If the file changes after the check, the removal stops.`)}</div>
+        </Confirm>
+      )}
+      {ask === "update" && status && (
+        <Confirm title={tr(`Обновить сборщик на «${server.name}»?`, `Update the collector on “${server.name}”?`)} action={tr("Обновить", "Update")} busy={busy === "update"} onOk={() => void update()} onCancel={() => setAsk(null)} tr={tr}>
+          <div>{tr(`Сейчас на сервере сборщик v${status.version}. До обновления он продолжает работать как раньше: при плановой очистке может удалить посторонние файлы .tsv старше ${RETENTION_DAYS} дня во вложенных папках ${AGENT_DIR_SHOWN}/data.`, `The server runs collector v${status.version}. Until updated it keeps working as before: its cleanup may delete foreign .tsv files older than ${RETENTION_DAYS} days in nested folders of ${AGENT_DIR_SHOWN}/data.`)}</div>
+          <div>{tr(`Будут заменены только collect.sh и VERSION (v${AGENT_VERSION}) под блокировкой сборщика. Замеры в data, crontab и другие задания не меняются.`, `Only collect.sh and VERSION (v${AGENT_VERSION}) are replaced, under the collector lock. Samples in data, crontab and other jobs stay unchanged.`)}</div>
         </Confirm>
       )}
     </div>

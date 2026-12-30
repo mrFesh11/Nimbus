@@ -1,6 +1,6 @@
 import { ipc } from "../ipc";
 import type { ServerCfg } from "../types";
-import { FETCH_LIMIT, INSTALL, emptyCursor, STATUS, fetchScript, type Cursor, uninstallScript, parseAction, parseFetch, parseStatus, wrap, type ActionResult, type AgentStatus } from "./protocol";
+import { FETCH_LIMIT, UPDATE, INSTALL, emptyCursor, STATUS, fetchScript, type Cursor, uninstallScript, parseAction, parseFetch, parseStatus, wrap, type ActionResult, type AgentStatus } from "./protocol";
 import { getMeta, markSynced, patchMeta, putSamples, type AgentMeta } from "./store";
 import { syncAgent, type SyncResult } from "./sync";
 
@@ -67,6 +67,13 @@ export async function installAgent(s: ServerCfg): Promise<ActionResult> {
   const probe = parseFetch((await ipc.poll(s, wrap(fetchScript(from, FETCH_LIMIT, now)))).out, from, now);
   if (!probe.ok || !(probe.more || probe.samples.some((x) => x.ts * 1000 >= now - 300_000))) return { ok: false, error: "probe", detail: res.detail };
   await patchMeta(s.id, targetOf(s), { installed: true });
+  return res;
+}
+
+export async function updateAgent(s: ServerCfg): Promise<ActionResult> {
+  const gen = epoch(s.id);
+  const res = parseAction((await ipc.exec(s, wrap(UPDATE))).out, "updated");
+  if (gen !== epoch(s.id)) throw new AgentError("changed");
   return res;
 }
 

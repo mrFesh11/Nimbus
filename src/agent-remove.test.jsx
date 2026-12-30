@@ -8,13 +8,14 @@ const api = vi.hoisted(() => ({
   metaOf: vi.fn(),
   syncNow: vi.fn(),
   uninstallAgent: vi.fn(),
+  updateAgent: vi.fn(),
 }));
 vi.mock("./agent/api", () => api);
 
 import { AgentPanel } from "./components/AgentPanel";
 
 const server = { id: "s1", name: "test", host: "agent.example", user: "test", port: 22 };
-const status = { supported: true, links: false, installed: true, version: 1, cron: "exact", crond: "running", state: { kind: "ok", ts: 1 }, files: 1, bytes: 10, first: 1, last: 2 };
+const status = { supported: true, links: false, installed: true, version: 2, cron: "exact", crond: "running", state: { kind: "ok", ts: 1 }, files: 1, bytes: 10, first: 1, last: 2 };
 const done = (off, more = false, pending = []) => ({ added: 1, rejected: { format: 0, time: 0, range: 0 }, skipped: 0, pending, pages: 1, more, cursor: { id: "a1", files: { "20261230.tsv": { off, seen: off + (pending.length ? 5 : 0), bad: 0 } } } });
 let ui;
 vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
@@ -112,4 +113,42 @@ it("restores the cron job when files exist without it", async () => {
   expect(api.installAgent).toHaveBeenCalledTimes(1);
   expect(api.uninstallAgent).not.toHaveBeenCalled();
   expect(text()).toContain("задание cron восстановлено");
+});
+
+async function checkOld() {
+  api.agentStatus.mockResolvedValue({ ...status, version: 1 });
+  act(() => { ui = create(<AgentPanel server={server} online tr={(ru) => ru} />); });
+  await act(async () => { button("Проверить").props.onClick(); });
+  await flush();
+}
+
+it("warns about an old collector and updates it only after confirmation", async () => {
+  await checkOld();
+  expect(text()).toContain("установлен старый сборщик v1");
+  expect(api.updateAgent).not.toHaveBeenCalled();
+  act(() => { button("Обновить сборщик…").props.onClick(); });
+  expect(text()).toContain("может удалить посторонние файлы .tsv");
+  api.updateAgent.mockResolvedValue({ ok: true, detail: [] });
+  api.agentStatus.mockResolvedValue(status);
+  await act(async () => { button("Обновить").props.onClick(); });
+  await flush();
+  expect(api.updateAgent).toHaveBeenCalledTimes(1);
+  expect(api.installAgent).not.toHaveBeenCalled();
+  expect(api.uninstallAgent).not.toHaveBeenCalled();
+  expect(text()).toContain("сборщик обновлён до v2");
+  expect(text()).not.toContain("Обновить сборщик…");
+});
+
+it("does nothing when the update is cancelled and reports a refused update", async () => {
+  await checkOld();
+  act(() => { button("Обновить сборщик…").props.onClick(); });
+  act(() => { button("Отмена").props.onClick(); });
+  expect(api.updateAgent).not.toHaveBeenCalled();
+  expect(text()).not.toContain("может удалить посторонние файлы .tsv");
+  api.updateAgent.mockResolvedValue({ ok: false, error: "busy", detail: [] });
+  act(() => { button("Обновить сборщик…").props.onClick(); });
+  await act(async () => { button("Обновить").props.onClick(); });
+  await flush();
+  expect(text()).toContain("сборщик не изменён");
+  expect(text()).toContain("установлен старый сборщик v1");
 });

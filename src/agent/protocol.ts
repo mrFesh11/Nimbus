@@ -1,6 +1,6 @@
 import { b64encode } from "../ipc";
 
-export const AGENT_VERSION = 1;
+export const AGENT_VERSION = 2;
 export const AGENT_DIR = "$HOME/.local/share/nimbus-agent";
 export const AGENT_DIR_SHOWN = "~/.local/share/nimbus-agent";
 export const RETENTION_DAYS = 31;
@@ -50,8 +50,16 @@ set -- $mem; mt=\${1:--}; ma=\${2:--}
 set -- $dsk; dt=\${1:--}; du=\${2:--}
 set -- $net; rx=\${1:--}; tx=\${2:--}
 set -- $lav; l1=\${1:--}; l5=\${2:--}; l15=\${3:--}
-printf 'v1\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \\
-  "$ts" "$ct" "$ci" "$mt" "$ma" "$dt" "$du" "$rx" "$tx" "$l1" "$l5" "$l15" "\${upt:--}" "\${bid:--}" "\${ncp:--}" >> "$f"
+cut=""
+[ "$sz" -gt 0 ] && [ "$(tail -c 1 "$f" 2>/dev/null | wc -l)" -eq 0 ] && cut=1
+{
+  [ -n "$cut" ] && printf '\\tcut\\n'
+  printf 'v1\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \\
+    "$ts" "$ct" "$ci" "$mt" "$ma" "$dt" "$du" "$rx" "$tx" "$l1" "$l5" "$l15" "\${upt:--}" "\${bid:--}" "\${ncp:--}"
+} >> "$f" || {
+  printf 'err %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
+  exit 1
+}
 case $(date +%M) in
   00|30)
     set +f
@@ -70,6 +78,15 @@ case $(date +%M) in
     ;;
 esac
 printf 'ok %s\\n' "$ts" > "$D/state.tmp" && mv -f "$D/state.tmp" "$D/state"
+`;
+
+const PUT_FILES = `rm -f "$D/.collect.tmp" "$D/VERSION.tmp"
+cat > "$D/.collect.tmp" <<'NIMBUS_AGENT_EOF'
+${COLLECTOR}NIMBUS_AGENT_EOF
+n=$(wc -c < "$D/.collect.tmp" 2>/dev/null) && [ "$((n + 0))" -eq ${new TextEncoder().encode(COLLECTOR).length} ] && sh -n "$D/.collect.tmp" 2>/dev/null && chmod 700 "$D/.collect.tmp" || { rm -f "$D/.collect.tmp"; say err write; exit 0; }
+printf 'nimbus-agent %s\\n' ${AGENT_VERSION} > "$D/VERSION.tmp" && [ "$(cat "$D/VERSION.tmp" 2>/dev/null)" = "nimbus-agent ${AGENT_VERSION}" ] || { rm -f "$D/.collect.tmp" "$D/VERSION.tmp"; say err write; exit 0; }
+mv -f "$D/.collect.tmp" "$D/collect.sh" || { rm -f "$D/.collect.tmp" "$D/VERSION.tmp"; say err write; exit 0; }
+mv -f "$D/VERSION.tmp" "$D/VERSION" || { say err partial; exit 0; }
 `;
 
 const PRELUDE = `set -f
@@ -99,7 +116,7 @@ days() {
   set -f
   return 0
 }
-ours() { [ -f "$D/VERSION" ] && [ ! -L "$D/VERSION" ] && grep -qx 'nimbus-agent [0-9][0-9]*' "$D/VERSION"; }
+ours() { [ -f "$D/VERSION" ] && [ ! -L "$D/VERSION" ] && head -n 1 "$D/VERSION" | grep -qx 'nimbus-agent [0-9][0-9]*'; }
 lock() {
   i=0
   while ! mkdir "$D/.lock" 2>/dev/null; do
@@ -143,13 +160,7 @@ if [ ! -f "$D/.id" ]; then
   case "$I" in ""|*[!A-Za-z0-9-]*) I="$(date +%s)-$" ;; esac
   printf '%s\\n' "$I" > "$D/.id" || { say err write; exit 0; }
 fi
-rm -f "$D/.collect.tmp"
-cat > "$D/.collect.tmp" <<'NIMBUS_AGENT_EOF'
-${COLLECTOR}NIMBUS_AGENT_EOF
-chmod 700 "$D/.collect.tmp" && mv -f "$D/.collect.tmp" "$D/collect.sh" || { say err write; exit 0; }
-rm -f "$D/VERSION.tmp"
-printf 'nimbus-agent %s\\n' ${AGENT_VERSION} > "$D/VERSION.tmp" && mv -f "$D/VERSION.tmp" "$D/VERSION" || { say err write; exit 0; }
-if grep -qxF -- "$L" "$O"; then
+${PUT_FILES}if grep -qxF -- "$L" "$O"; then
   cp "$O" "$N"
 else
   { awk 1 "$O"; printf '%s\\n' "$L"; } > "$N"
@@ -166,6 +177,16 @@ probe() {
 "$D/collect.sh" >/dev/null 2>&1
 probe || { sleep 3; "$D/collect.sh" >/dev/null 2>&1; probe; } || { say err probe; exit 0; }
 say ok installed
+`;
+
+export const UPDATE = `${PRELUDE}
+links && { say err symlink; exit 0; }
+ours || { say err not-installed; exit 0; }
+v=$(head -n 1 "$D/VERSION" | sed -n 's/^nimbus-agent 0*\\([0-9]\\{1,6\\}\\)$/\\1/p')
+[ -n "$v" ] && [ "$v" -le ${AGENT_VERSION} ] || { say err newer; exit 0; }
+[ -d "$D/data" ] && [ ! -L "$D/data" ] || { say err no-data; exit 0; }
+lock || { say err busy; exit 0; }
+${PUT_FILES}say ok updated
 `;
 
 export function uninstallScript(cursor: Cursor | number | null, nowMs = Date.now(), skipPending = false): string {
@@ -231,7 +252,7 @@ export const STATUS = `${PRELUDE}
 say platform "$(uname -s 2>/dev/null)"
 [ -r /proc/stat ] && say proc yes || say proc no
 links && say links yes
-if ours; then say version "$(head -1 "$D/VERSION")"; else say version none; fi
+if ours; then say version "$(head -n 1 "$D/VERSION")"; else say version none; fi
 if ! command -v crontab >/dev/null 2>&1; then
   say cron unavailable
 elif readcron "$W/st"; then
@@ -367,7 +388,7 @@ export interface AgentStatus {
   version: number | null;
   cron: CronState;
   crond: "running" | "notfound" | "unknown";
-  state: { kind: "ok" | "full" | "none"; ts: number | null };
+  state: { kind: "ok" | "full" | "err" | "none"; ts: number | null };
   files: number;
   bytes: number;
   first: number | null;
@@ -401,7 +422,7 @@ export function parseStatus(out: string): AgentStatus | null {
     version: ver ? Number(ver[1]) : null,
     cron: cron && ["exact", "modified", "absent", "unavailable", "unreadable"].includes(cron) ? cron : "unreadable",
     crond: crond === "running" || crond === "notfound" ? crond : "unknown",
-    state: { kind: st[0] === "ok" || st[0] === "full" ? st[0] : "none", ts: int(st[1]) },
+    state: { kind: st[0] === "ok" || st[0] === "full" || st[0] === "err" ? st[0] : "none", ts: int(st[1]) },
     files: int(m.get("files")) ?? 0,
     bytes: int(m.get("bytes")) ?? 0,
     first: int(m.get("first")),

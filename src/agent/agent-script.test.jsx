@@ -1,9 +1,10 @@
+import {INSTALL as OLD_INSTALL} from "./pre-update";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
 import { lstatSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { INSTALL, STATUS, UNINSTALL, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap } from "./protocol";
+import { AGENT_VERSION, UPDATE, INSTALL, STATUS, UNINSTALL, fetchScript, uninstallScript, parseAction, parseFetch, parseStatus, wrap } from "./protocol";
 
 const linux = process.platform === "linux";
 const root0 = process.getuid?.() === 0;
@@ -55,7 +56,7 @@ describe.skipIf(!linux)("agent shell scripts", () => {
     expect(readFileSync(join(D(), ".created"), "utf8").trim()).toBe("local share");
 
     const st = parseStatus(run(STATUS));
-    expect(st).toMatchObject({ supported: true, links: false, installed: true, version: 1, cron: "exact", files: 1 });
+    expect(st).toMatchObject({ supported: true, links: false, installed: true, version: AGENT_VERSION, cron: "exact", files: 1 });
     expect(st.state.kind).toBe("ok");
     expect(st.last).not.toBeNull();
 
@@ -464,6 +465,135 @@ it("loads a sample written with an earlier time after clock correction, then rem
     expect(lstatSync(join(data, "20200103.tsv")).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(root, "target.tsv"), "utf8")).toBe("keep\n");
     expect(existsSync(dayFile())).toBe(true);
+  });
+  it("QA41 reads an old installation with numeric cursor", () => {
+    expect(parseAction(run(OLD_INSTALL), "installed").ok).toBe(true);
+    const now = Date.now();
+    const old = Math.floor(now/1000);
+    const batch = parseFetch(run(fetchScript(old, 100, now)), old, now);
+    expect(batch.samples.length).toBeGreaterThan(0);
+    expect(parseFetch(run(fetchScript(batch.next, 100, now)), batch.next, now).samples).toHaveLength(0);
+  });
+
+  it("QA41 keeps the next real sample after an interrupted write", () => {
+    run(INSTALL);
+    writeFileSync(dayFile(), "v1\t1700");
+    const now = Date.now();
+    const batch = parseFetch(run(fetchScript(0, 100, now)), 0, now);
+    execFileSync("sh", [join(D(), "collect.sh")], { env });
+    const after = parseFetch(run(fetchScript(batch.next, 100, now)), batch.next, now);
+    expect(readFileSync(dayFile(), "utf8")).toContain("v1\t");
+    expect(after.samples).toHaveLength(1);
+  });
+
+  it("QA41 old collector after client upgrade preserves nested files", () => {
+    run(OLD_INSTALL);
+    const status = parseStatus(run(STATUS));
+    expect(status).toMatchObject({installed:true, version:1, cron:"exact"});
+    const day = dayFile();
+    const history = readFileSync(day, "utf8");
+    const cronBefore = readFileSync(cron, "utf8");
+    expect(parseAction(run(UPDATE), "updated")).toEqual({ ok: true, detail: [] });
+    expect(parseStatus(run(STATUS))).toMatchObject({ installed: true, version: AGENT_VERSION, cron: "exact" });
+    expect(readFileSync(day, "utf8")).toBe(history);
+    expect(readFileSync(cron, "utf8")).toBe(cronBefore);
+    const dir = join(D(), "data", "manual");
+    mkdirSync(dir);
+    const file = join(dir, "20200102.tsv");
+    writeFileSync(file, "manual");
+    utimesSync(file, 1000000000, 1000000000);
+    const script = readFileSync(join(D(), "collect.sh"), "utf8");
+    execFileSync("sh", ["-c", script.replace("case $(date +%M) in", "case 00 in"), join(D(), "collect.sh")], {env});
+    expect(existsSync(file)).toBe(true);
+    expect(readFileSync(day, "utf8").startsWith(history)).toBe(true);
+  });
+
+  it("leaves an old collector untouched when the update is refused or not confirmed", () => {
+    writeFileSync(cron, "15 * * * * /usr/bin/backup\n");
+    expect(parseAction(run(OLD_INSTALL), "installed").ok).toBe(true);
+    const old = readFileSync(join(D(), "collect.sh"), "utf8");
+    const cronBefore = readFileSync(cron, "utf8");
+    const snap = () => readdirSync(D()).sort().map((n) => n + ":" + (statSync(join(D(), n)).isFile() ? readFileSync(join(D(), n), "utf8") : "dir")).join("|");
+    const before = snap();
+    expect(parseStatus(run(STATUS))).toMatchObject({ version: 1 });
+    expect(snap()).toBe(before);
+    const now = Date.now();
+    expect(parseFetch(run(fetchScript(E, 100, now)), E, now).ok).toBe(true);
+    expect(snap()).toBe(before);
+    const fast = join(root, "fast");
+    mkdirSync(fast);
+    writeFileSync(join(fast, "sleep"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(fast, "sleep"), 0o755);
+    mkdirSync(join(D(), ".lock"));
+    expect(parseAction(run(UPDATE, { PATH: `${fast}:${env.PATH}` }), "updated")).toMatchObject({ ok: false, error: "busy" });
+    rmSync(join(D(), ".lock"), { recursive: true });
+    expect(readFileSync(join(D(), "collect.sh"), "utf8")).toBe(old);
+    expect(readFileSync(join(D(), "VERSION"), "utf8")).toBe("nimbus-agent 1\n");
+    expect(readFileSync(cron, "utf8")).toBe(cronBefore);
+  });
+
+  it("never installs a truncated collector and changes nothing when VERSION cannot be prepared", () => {
+    expect(parseAction(run(OLD_INSTALL), "installed").ok).toBe(true);
+    const old = readFileSync(join(D(), "collect.sh"), "utf8");
+    const bin = join(root, "cutcat");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "cat"), `#!/bin/sh\nif [ $# -eq 0 ]; then n=$(/bin/cat "$CUT_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$CUT_COUNT"; if [ "$n" = 2 ]; then head -c 300; exit 1; fi; fi\nexec /bin/cat "$@"\n`);
+    chmodSync(join(bin, "cat"), 0o755);
+    const cut = { PATH: `${bin}:${env.PATH}`, CUT_COUNT: join(root, "cut.count") };
+    expect(parseAction(run(UPDATE, cut), "updated")).toMatchObject({ ok: false, error: "write" });
+    expect(readFileSync(join(D(), "collect.sh"), "utf8")).toBe(old);
+    expect(readFileSync(join(D(), "VERSION"), "utf8")).toBe("nimbus-agent 1\n");
+    expect(existsSync(join(D(), ".collect.tmp"))).toBe(false);
+    mkdirSync(join(D(), "VERSION.tmp"));
+    expect(parseAction(run(UPDATE), "updated")).toMatchObject({ ok: false, error: "write" });
+    expect(readFileSync(join(D(), "collect.sh"), "utf8")).toBe(old);
+    rmSync(join(D(), "VERSION.tmp"), { recursive: true });
+    writeFileSync(join(D(), "VERSION"), "nimbus-agent 1\nnimbus-agent 1\n");
+    expect(parseAction(run(UPDATE), "updated").ok).toBe(true);
+    expect(readFileSync(join(D(), "VERSION"), "utf8")).toBe(`nimbus-agent ${AGENT_VERSION}\n`);
+    execFileSync("sh", [join(D(), "collect.sh")], { env });
+  });
+
+  it("refuses to update a foreign or newer directory and never creates one", () => {
+    expect(parseAction(run(UPDATE), "updated")).toMatchObject({ ok: false, error: "not-installed" });
+    expect(existsSync(D())).toBe(false);
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    writeFileSync(join(D(), "VERSION"), "nimbus-agent 99\n");
+    const collector = readFileSync(join(D(), "collect.sh"), "utf8");
+    expect(parseAction(run(UPDATE), "updated")).toMatchObject({ ok: false, error: "newer" });
+    expect(readFileSync(join(D(), "collect.sh"), "utf8")).toBe(collector);
+  });
+
+  it("separates the next sample from an interrupted line and still respects the day limit", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const f = dayFile();
+    writeFileSync(f, readFileSync(f, "utf8") + "v1\t17");
+    execFileSync("sh", [join(D(), "collect.sh")], { env });
+    const lines = readFileSync(f, "utf8").split("\n");
+    expect(lines.at(-1)).toBe("");
+    expect(lines.at(-3)).toBe("v1\t17\tcut");
+    expect(lines.at(-2).split("\t")).toHaveLength(16);
+    execFileSync("sh", [join(D(), "collect.sh")], { env });
+    expect(readFileSync(f, "utf8").split("\n").filter((l) => l === "")).toHaveLength(1);
+    const full = ("x".repeat(99) + "\n").repeat(6000);
+    writeFileSync(f, full);
+    execFileSync("sh", [join(D(), "collect.sh")], { env });
+    expect(readFileSync(f, "utf8")).toBe(full);
+    expect(parseStatus(run(STATUS)).state.kind).toBe("full");
+  });
+
+  it.skipIf(root0)("reports a failed write in state and keeps the file", () => {
+    expect(parseAction(run(INSTALL), "installed").ok).toBe(true);
+    const f = dayFile();
+    const before = readFileSync(f, "utf8");
+    chmodSync(f, 0o400);
+    try {
+      expect(() => execFileSync("sh", [join(D(), "collect.sh")], { env, stdio: "ignore" })).toThrow();
+    } finally {
+      chmodSync(f, 0o600);
+    }
+    expect(readFileSync(f, "utf8")).toBe(before);
+    expect(parseStatus(run(STATUS)).state.kind).toBe("err");
   });
 });
 

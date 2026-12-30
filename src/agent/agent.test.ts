@@ -40,6 +40,8 @@ describe("sample validation", () => {
     expect(parseSample(line(T, { cpus: "0" }), NOW)).toBe("range");
     expect(parseSample(line(T + 3600), NOW)).toBe("time");
     expect(parseSample(line(T - 40 * 86400), NOW)).toBe("time");
+    expect(parseSample(line(T, { cpus: "1" }) + "\tcut", NOW)).toBe("format");
+    expect(parseSample(line(T, { cpus: "" }).slice(0, -1) + "\tcut", NOW)).toBe("format");
   });
 });
 
