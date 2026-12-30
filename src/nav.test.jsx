@@ -90,6 +90,7 @@ async function start() {
     poll: async () => ({ out: sample, ms: 8 }),
     disconnect: vi.fn(noop),
     termOpen: vi.fn(noop),
+    termAttach: vi.fn(async () => null),
     termClose: vi.fn(noop),
     termWrite: vi.fn(noop),
     homeDir: async () => "/home",

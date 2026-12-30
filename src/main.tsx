@@ -8,15 +8,34 @@ import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
+import PanelWindow from "./components/PanelWindow";
+import { isPanelLabel } from "./panelState";
 import { WindowEvents } from "./windowEvents";
 import { ErrorBoundary } from "./ErrorBoundary";
 
+const isPanel = (() => {
+  try {
+    return isPanelLabel(getCurrentWindow().label);
+  } catch {
+    return false;
+  }
+})();
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <WindowEvents />
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
+    {isPanel ? (
+      <ErrorBoundary>
+        <PanelWindow />
+      </ErrorBoundary>
+    ) : (
+      <>
+        <WindowEvents />
+        <ErrorBoundary>
+          <App />
+        </ErrorBoundary>
+      </>
+    )}
   </React.StrictMode>
 );

@@ -8,6 +8,7 @@ mod fsops;
 mod hashing;
 #[cfg(test)]
 mod it_sftp;
+mod panels;
 mod ssh;
 mod trash;
 mod term;
@@ -1249,13 +1250,13 @@ fn request_close(app: &AppHandle, req: close_flow::Req) {
     use close_flow::{Begin, Fallback, Req};
     let begin = CLOSER.lock().unwrap().begin(req, std::time::Instant::now());
     let Begin::Ask(id) = begin else {
-        app.exit(0);
+        exit_app(app);
         return;
     };
     if req == Req::Quit {
         show_main(app);
     }
-    let _ = app.emit(if req == Req::Quit { "app-quit" } else { "app-close" }, id);
+    let _ = app.emit_to(panels::MAIN, if req == Req::Quit { "app-quit" } else { "app-close" }, id);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(close_flow::ACK_WAIT);
@@ -1266,7 +1267,7 @@ fn request_close(app: &AppHandle, req: close_flow::Req) {
                     win.hide().ok();
                 }
             }
-            Some(Fallback::Exit) => app.exit(0),
+            Some(Fallback::Exit) => exit_app(&app),
             None => {}
         }
     });
@@ -1290,6 +1291,12 @@ fn hide_main_window(window: tauri::WebviewWindow) {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    exit_app(&app);
+}
+
+fn exit_app(app: &AppHandle) {
+    panels::close_all(app);
+    term::close_all(&app.state::<AppState>().terms);
     app.exit(0);
 }
 
@@ -1337,9 +1344,16 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                request_close(window.app_handle(), close_flow::Req::Close);
+            let label = window.label();
+            if panels::is_panel(label) {
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+                    panels::on_closed(window.app_handle(), label);
+                }
+            } else if label == panels::MAIN {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    request_close(window.app_handle(), close_flow::Req::Close);
+                }
             }
         })
         .manage(AppState {
@@ -1347,6 +1361,7 @@ fn main() {
             owners: Arc::new(Mutex::new(HashMap::new())),
             terms: Arc::new(Mutex::new(HashMap::new())),
         })
+        .manage(panels::Panels::new())
         .invoke_handler(tauri::generate_handler![
             close_ack,
             close_done,
@@ -1415,7 +1430,15 @@ fn main() {
             term_write,
             term_resize,
             term_close,
-            disconnect_server
+            disconnect_server,
+            panels::panel_detach,
+            panels::panel_info,
+            panels::panel_list,
+            panels::panel_return,
+            panels::panel_close_server,
+            panels::panel_focus,
+            panels::metrics_publish,
+            panels::metrics_snapshot
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1424,7 +1447,10 @@ fn main() {
                 api.prevent_exit();
                 request_close(app, close_flow::Req::Quit);
             }
-            tauri::RunEvent::Exit => term::close_all(&app.state::<AppState>().terms),
+            tauri::RunEvent::Exit => {
+                panels::close_all(app);
+                term::close_all(&app.state::<AppState>().terms);
+            }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => show_main(app),
             _ => {}

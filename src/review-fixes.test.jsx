@@ -110,6 +110,7 @@ function setup(over = {}) {
     poll: async () => ({ out: sample, ms: 8 }),
     disconnect: vi.fn(noopAsync),
     termOpen: vi.fn(noopAsync),
+    termAttach: vi.fn(async () => null),
     termClose: vi.fn(noopAsync),
     homeDir: async () => "/home",
     localList,

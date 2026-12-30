@@ -162,12 +162,12 @@ it("closing a tab closes only its own terminal, unmount closes none", async () =
 });
 
 it("attach shows the buffer and drops events already contained in it", async () => {
-  await start(async () => false);
+  await start();
   let release;
   ipc.termAttach.mockReset();
   ipc.termAttach.mockImplementation(() => new Promise((r) => { release = r; }));
   await step(() => newTerm().props.onClick());
-  const id = termIds()[1];
+  const id = ipc.termAttach.mock.calls[0][0];
   const t2 = xt.list[1];
   await step(() => {});
   const out = bus.handlers[`term-out-${id}`];
@@ -180,15 +180,18 @@ it("attach shows the buffer and drops events already contained in it", async () 
   out({ payload: { seq: 6, data: b64("fresh") } });
   out({ payload: { seq: 7, data: b64("next") } });
   expect(t2.written).toEqual(["snapshot", "fresh", "next"]);
+  expect(ipc.termOpen).toHaveBeenCalledTimes(1);
 });
 
-it("attach to a finished session shows the tail and the error once", async () => {
-  await start(async () => false);
+it("attach to a finished session shows the tail and the error once, without reopening", async () => {
+  await start();
   ipc.termAttach.mockReset();
   ipc.termAttach.mockResolvedValue({ seq: 2, data: b64("tail"), alive: false, error: "boom" });
   await step(() => newTerm().props.onClick());
-  const id = termIds()[1];
+  const id = ipc.termAttach.mock.calls[0][0];
   await step(() => {});
+  expect(ipc.termOpen).toHaveBeenCalledTimes(1);
+  expect(by("term-reconnect")).toHaveLength(1);
   bus.handlers[`term-closed-${id}`]({ payload: "boom" });
   const w = xt.list[1].written;
   expect(w[0]).toBe("tail");

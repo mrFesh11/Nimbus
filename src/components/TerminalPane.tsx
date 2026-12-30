@@ -23,6 +23,7 @@ interface Props {
   onAuthError: (server: ServerCfg, err: unknown) => string | null;
   toast?: ToastFn;
   osc52?: boolean;
+  onDetach?: (tab: Tab) => void;
 }
 
 export const TerminalPane = memo(
@@ -32,10 +33,11 @@ export const TerminalPane = memo(
     a.visible === b.visible &&
     a.server === b.server &&
     a.runtime.latency === b.runtime.latency &&
-    a.osc52 === b.osc52
+    a.osc52 === b.osc52 &&
+    a.onDetach === b.onDetach
 );
 
-function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52 }: Props) {
+function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, osc52, onDetach }: Props) {
   const t = useT();
   const [hasSel, setHasSel] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -227,14 +229,21 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
       }
       unsubs.push(...subs);
       try {
-        const opened = await ipc.termOpen(server, tab.id, term.cols, term.rows);
-        if (opened === false) {
-          const snap = await ipc.termAttach(tab.id);
+        let snap = await ipc.termAttach(tab.id);
+        if (disposed) return;
+        if (!snap) {
+          const opened = await ipc.termOpen(server, tab.id, term.cols, term.rows);
           if (disposed) return;
-          if (snap) {
-            if (snap.data) term.write(b64decode(snap.data));
-            lastSeqRef.current = snap.seq;
-            if (!snap.alive) later(() => showClosed(snap.error));
+          if (opened === false) snap = await ipc.termAttach(tab.id);
+          if (disposed) return;
+        }
+        if (snap) {
+          if (snap.data) term.write(b64decode(snap.data));
+          lastSeqRef.current = snap.seq;
+          if (snap.alive) ipc.termResize(tab.id, term.cols, term.rows).catch(() => {});
+          else {
+            const err = snap.error;
+            later(() => showClosed(err));
           }
         }
       } catch (e) {
@@ -417,6 +426,16 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
           <span style={{ color: "var(--dim)" }}>{fontSize}</span>
           <span onClick={() => setFont(fontSize + 1)}>A+</span>
         </span>
+        {onDetach && (
+          <>
+            <span className="sep">·</span>
+            <span className="term-font-ctl">
+              <span title={t("Открыть в отдельном окне")} onClick={() => onDetach(tab)}>
+                ⧉
+              </span>
+            </span>
+          </>
+        )}
         <span className="sep">·</span>
         <span>{t("сессия")} {elapsed}</span>
         <span className="sep">·</span>

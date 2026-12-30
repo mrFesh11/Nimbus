@@ -10,7 +10,8 @@ import { NOTE_TEXT, errText, exitLabel, withNote } from "../execNote";
 interface Props {
   server: ServerCfg;
   runtime: Runtime;
-  onRefresh: () => void;
+  onRefresh?: () => void;
+  onDetach?: () => void;
   toast: ToastFn;
 }
 
@@ -107,7 +108,7 @@ function Spark({
   );
 }
 
-export function Overview({ server, runtime, onRefresh, toast }: Props) {
+export function Overview({ server, runtime, onRefresh, onDetach, toast }: Props) {
   const t = useT();
   const m = runtime.metrics;
   const [, tick] = useState(0);
@@ -153,7 +154,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
       if (res.outcome === "timeout" || res.outcome === "lost") toast(`docker ${action} · ${name}: ${res.note ? t(NOTE_TEXT[res.note]) : t("Результат неизвестен. Проверьте состояние сервера перед повтором.")}`, true);
       else if (res.code === 0) toast(`docker ${action}: ${name}`);
       else toast(`docker ${action} · ${name}: ${res.out.trim() || exitLabel(t, res.code)}`, true);
-      onRefresh();
+      onRefresh?.();
     } catch (e) {
       toast(`${t("Ошибка:")} ${t(errText(e))}`, true);
     } finally {
@@ -196,7 +197,7 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
             <div className="mono" style={{ fontSize: 11, color: "var(--red)", maxWidth: 480, textAlign: "center" }}>
               {t(runtime.error ?? "")}
             </div>
-            <div className="btn-ghost" style={{ padding: "8px 16px" }} onClick={onRefresh}>{t("Повторить")}</div>
+            {onRefresh && <div className="btn-ghost" style={{ padding: "8px 16px" }} onClick={onRefresh}>{t("Повторить")}</div>}
           </>
         ) : (
           <>
@@ -238,6 +239,11 @@ export function Overview({ server, runtime, onRefresh, toast }: Props) {
         <span className="mono" style={{ fontSize: 11, color: "var(--green)" }}>
           ● online · {t("обновлено")} {ago}{t("с назад")}
         </span>
+        {onDetach && (
+          <span className="link" style={{ fontSize: 14 }} title={t("Открыть в отдельном окне")} onClick={onDetach}>
+            ⧉
+          </span>
+        )}
       </div>
 
       <div className="cards">

@@ -296,3 +296,12 @@ export interface FsProgress {
   total: number;
   name: string;
 }
+
+export type PanelKind = "terminal" | "monitor";
+
+export interface PanelInfo {
+  label: string;
+  kind: PanelKind;
+  tabId: string;
+  serverId: string;
+}

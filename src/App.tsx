@@ -4,7 +4,10 @@ import { setCloseNotice } from "./windowEvents";
 import { ipc } from "./ipc";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { LangContext, loadLang, storeLang, useT, type Lang } from "./i18n";
-import { nextTerminalNumber, removeServerTabs } from "./tabState";
+import { nextTerminalNumber, removeServerTabs, tabTitle } from "./tabState";
+import { usePanels } from "./usePanels";
+import { hasPanels, panelKind } from "./panelState";
+import { PanelStub } from "./components/PanelStub";
 import { PollEngine, connKey, emptyRuntime, saveAction } from "./pollState";
 import type { Runtime, ServerCfg, Settings, Snippet, Tab, TabMode } from "./types";
 import { DEFAULT_SETTINGS, applyAccent } from "./types";
@@ -125,6 +128,11 @@ function AppInner() {
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+  const { detached, detach, giveBack, hasMonitor } = usePanels(runtimes);
+  const detachedRef = useRef(detached);
+  detachedRef.current = detached;
+  const monitorOpenRef = useRef(hasMonitor);
+  monitorOpenRef.current = hasMonitor;
   const paneMemory = useRef(new PaneMemory());
   const busyPaths = useRef(new BusyPaths(localCaseInsensitive()));
 
@@ -249,7 +257,7 @@ function AppInner() {
     let stop = false;
     let n = 0;
     const cycle = (force = false) => {
-      if (stop || (document.visibilityState === "hidden" && !force)) return;
+      if (stop || (document.visibilityState === "hidden" && !force && !monitorOpenRef.current)) return;
       engine.beginCycle(Date.now(), settingsRef.current.pollIntervalSec);
       n++;
       serversRef.current.forEach((s) => {
@@ -306,9 +314,22 @@ function AppInner() {
     setActiveTabId(tab.id);
     setPalette(false);
   }), []);
+  const detachTab = useCallback((tab: Tab) => {
+    const kind = panelKind(tab);
+    const srv = serversRef.current.find((s) => s.id === tab.serverId);
+    if (!kind || !srv) return;
+    detach(kind, tab.id, srv.id, `Nimbus — ${tabTitle(tab, srv.name)}`).catch((e) =>
+      toast(`${t("Не удалось открыть отдельное окно")}: ${String(e)}`, true)
+    );
+  }, [detach, toast, t]);
+  const showPanel = useCallback((tabId: string) => {
+    const p = detachedRef.current[tabId];
+    if (p) ipc.panelFocus(p.label).catch(() => {});
+  }, []);
   const selectTab = useCallback((id: string) => guarded(() => setActiveTabId(id)), []);
 
   const closeTabNow = useCallback((id: string) => {
+    giveBack(id);
     if (tabsRef.current.some((t) => t.id === id && t.mode === "terminal")) ipc.termClose(id).catch(() => {});
     setTabs((ts) => {
       const idx = ts.findIndex((t) => t.id === id);
@@ -318,11 +339,13 @@ function AppInner() {
       );
       return next;
     });
-  }, []);
+  }, [giveBack]);
   const closeTab = useCallback((id: string) => (id === activeTabIdRef.current ? guarded(() => closeTabNow(id)) : closeTabNow(id)), [closeTabNow]);
 
   const applySave = useCallback(async (cfg: ServerCfg, renew: boolean) => {
     const termTabs = tabsRef.current.filter((x) => x.serverId === cfg.id && x.mode === "terminal");
+    const prev = serversRef.current.find((s) => s.id === cfg.id);
+    if (prev && hasPanels(detachedRef.current, cfg.id) && JSON.stringify(prev) !== JSON.stringify(cfg)) await ipc.panelCloseServer(cfg.id).catch(() => {});
     if (renew) await Promise.all(termTabs.map((x) => ipc.termClose(x.id).catch(() => {})));
     const act = saveAction(engine.save(cfg));
     if (act.disconnect) await ipc.disconnect(cfg.id, cfg).catch(() => {});
@@ -357,6 +380,7 @@ function AppInner() {
   }, [applySave]);
 
   const deleteServer = useCallback((id: string) => guarded(() => {
+    if (hasPanels(detachedRef.current, id)) ipc.panelCloseServer(id).catch(() => {});
     setServers((ss) => ss.filter((s) => s.id !== id));
     setServerOrder((o) => o.filter((x) => x !== id));
     tabsRef.current
@@ -448,12 +472,15 @@ function AppInner() {
     if (activeTab.mode !== "terminal" && !viewServer && activeTab.mode !== "snippets") return null;
     switch (view) {
       case "overview":
+        if (detached[activeTab.id])
+          return <PanelStub onShow={() => showPanel(activeTab.id)} onReturn={() => giveBack(activeTab.id)} />;
         return (
           <Overview
             key={activeTab.id}
             server={viewServer!}
             runtime={runtimes[viewServer!.id] ?? emptyRuntime()}
             onRefresh={() => void pollServer(viewServer!)}
+            onDetach={() => detachTab(activeTab)}
             toast={toast}
           />
         );
@@ -481,7 +508,7 @@ function AppInner() {
       default:
         return null;
     }
-  }, [activeTab?.id, view, viewServer, runtimes, snippets, servers, shownServers, pollServer, toast, openTab]);
+  }, [activeTab?.id, view, viewServer, runtimes, snippets, servers, shownServers, pollServer, toast, openTab, detached, detachTab, showPanel, giveBack]);
 
   return (
     <div className="app">
@@ -539,6 +566,10 @@ function AppInner() {
         {terminalTabs.map((t) => {
           const srv = servers.find((s) => s.id === t.serverId);
           if (!srv) return null;
+          if (detached[t.id])
+            return t.id === activeTabId ? (
+              <PanelStub key={t.id} onShow={() => showPanel(t.id)} onReturn={() => giveBack(t.id)} />
+            ) : null;
           return (
             <TerminalPane
               key={t.id}
@@ -549,6 +580,7 @@ function AppInner() {
               onAuthError={handleAuthError}
               toast={toast}
               osc52={settings.osc52 === true}
+              onDetach={detachTab}
             />
           );
         })}

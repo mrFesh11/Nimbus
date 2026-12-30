@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ConnLogExport, ConnLogInfo } from "./connLog";
-import type { DirResult, ExecOut, FsInfo, FileEntry, HashItem, ManifestEntry, ParsedHost, RemoveReport, RemoveTarget, ServerCfg, Settings, Snippet, TermAttach, TextRead, WriteInfo, WriteMode } from "./types";
+import type { DirResult, ExecOut, FsInfo, FileEntry, HashItem, ManifestEntry, PanelInfo, PanelKind, ParsedHost, RemoveReport, RemoveTarget, Runtime, ServerCfg, Settings, Snippet, TermAttach, TextRead, WriteInfo, WriteMode } from "./types";
 
 export interface AppConfig {
   servers: ServerCfg[];
@@ -108,6 +108,15 @@ export const ipc = {
   termResize: (termId: string, cols: number, rows: number) =>
     invoke<void>("term_resize", { termId, cols, rows }),
   termClose: (termId: string) => invoke<void>("term_close", { termId }),
+  panelDetach: (kind: PanelKind, tabId: string, serverId: string, title: string) =>
+    invoke<string>("panel_detach", { kind, tabId, serverId, title }),
+  panelInfo: () => invoke<PanelInfo | null>("panel_info"),
+  panelList: () => invoke<PanelInfo[]>("panel_list"),
+  panelReturn: (label: string) => invoke<void>("panel_return", { label }),
+  panelFocus: (label: string) => invoke<void>("panel_focus", { label }),
+  panelCloseServer: (serverId: string) => invoke<void>("panel_close_server", { serverId }),
+  metricsPublish: (serverId: string, snapshot: Runtime) => invoke<void>("metrics_publish", { serverId, snapshot }),
+  metricsSnapshot: (serverId: string) => invoke<Runtime | null>("metrics_snapshot", { serverId }),
   disconnect: (serverId: string, cfg: ServerCfg | null = null) => invoke<void>("disconnect_server", { serverId, cfg }),
 };
 

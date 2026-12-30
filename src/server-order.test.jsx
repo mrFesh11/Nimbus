@@ -134,6 +134,7 @@ async function start(servers = [a, b, c], serverOrder) {
     poll: async () => ({ out: sample, ms: 8 }),
     disconnect: vi.fn(noop),
     termOpen: vi.fn(noop),
+    termAttach: vi.fn(async () => null),
     termClose: vi.fn(noop),
   });
   const { default: App } = await import("./App");
