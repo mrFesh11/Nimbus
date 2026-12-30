@@ -555,8 +555,9 @@ it("the session timer starts from the Rust start time, not from the mount", asyn
     const { default: PanelWindow } = await import("./components/PanelWindow");
     await step(() => { ui = create(<PanelWindow />, nodeMock); });
     await step(() => {});
-    await step(async () => { vi.advanceTimersByTime(1000); });
     expect(text()).toContain("02:05:0");
+    await step(async () => { vi.advanceTimersByTime(3000); });
+    expect(text()).toContain("02:05:1");
   } finally {
     vi.useRealTimers();
   }

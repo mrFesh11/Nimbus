@@ -368,11 +368,13 @@ function TerminalPaneInner({ tab, server, runtime, visible, onAuthError, toast, 
   }, []);
 
   useEffect(() => {
-    const iv = setInterval(() => {
-      const s = Math.floor((Date.now() - startedAt) / 1000);
+    const tick = () => {
+      const s = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       const pad = (n: number) => String(n).padStart(2, "0");
       setElapsed(`${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`);
-    }, 1000);
+    };
+    tick();
+    const iv = setInterval(tick, 1000);
     return () => clearInterval(iv);
   }, [startedAt]);
 
