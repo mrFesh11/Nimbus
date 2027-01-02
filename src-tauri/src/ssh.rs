@@ -68,11 +68,22 @@ pub fn trust_host(label: &str, fp: &str) -> Result<(), String> {
     write_private(path, out.as_bytes())
 }
 
+pub enum PrivateWrite {
+    NotReplaceable(std::io::Error),
+    Failed(std::io::Error),
+}
+
 pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
-    use std::io::Write;
+    replace_private(path, data).map_err(|e| match e {
+        PrivateWrite::NotReplaceable(e) | PrivateWrite::Failed(e) => e.to_string(),
+    })
+}
+
+pub fn replace_private(path: &Path, data: &[u8]) -> Result<(), PrivateWrite> {
+    use std::io::{Error, ErrorKind, Write};
     let mut name = path
         .file_name()
-        .ok_or_else(|| "invalid path".to_string())?
+        .ok_or_else(|| PrivateWrite::Failed(Error::new(ErrorKind::InvalidInput, "invalid path")))?
         .to_os_string();
     name.push(".tmp");
     let tmp = path.with_file_name(name);
@@ -84,18 +95,20 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         opts.mode(0o600);
     }
     std::fs::remove_file(&tmp).ok();
-    let res = (|| -> std::io::Result<()> {
-        let mut f = opts.open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
+    let res = (|| {
+        let mut f = opts.open(&tmp).map_err(|e| match e.kind() {
+            ErrorKind::PermissionDenied => PrivateWrite::NotReplaceable(e),
+            _ => PrivateWrite::Failed(e),
+        })?;
+        f.write_all(data).map_err(PrivateWrite::Failed)?;
+        f.sync_all().map_err(PrivateWrite::Failed)?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path).map_err(PrivateWrite::NotReplaceable)
     })();
-    if let Err(e) = res {
+    if res.is_err() {
         std::fs::remove_file(&tmp).ok();
-        return Err(e.to_string());
     }
-    Ok(())
+    res
 }
 
 fn check_host_key(sess: &Session, label: &str) -> Result<(), String> {

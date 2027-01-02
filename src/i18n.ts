@@ -568,6 +568,7 @@ export const RU_EN: Record<string, string> = {
   "Точно удалить?": "Really delete?",
   "На сервере останется Nimbus Agent и его задание cron. Чтобы убрать их, сначала удалите агента во вкладке «Метрики».": "Nimbus Agent and its cron job will stay on the server. To get rid of them, remove the agent in the Metrics tab first.",
   "Не удалось прочитать настройки, изменения не будут сохранены": "Could not read the settings, changes will not be saved",
+  "Файл не изменён. Исправьте его или восстановите из копии и перезапустите Nimbus.": "The file was not changed. Fix it or restore it from a copy and restart Nimbus.",
   "Через jump-хост (ProxyJump)": "Via jump host (ProxyJump)",
   "SSH-ключ jump-хоста": "Jump host SSH key",
   "Jump host": "Jump host",

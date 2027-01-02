@@ -102,6 +102,7 @@ function AppInner() {
   const [vaultPw, setVaultPw] = useState("");
   const [vaultErr, setVaultErr] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [secretPrompt, setSecretPrompt] = useState<(SecretReq & { serverId: string }) | null>(null);
@@ -196,7 +197,7 @@ function AppInner() {
         }
       } catch {}
       void ipc.connLogSetEnabled(st.connLog !== false).catch(() => {}).then(() => setLoaded(true));
-    }).catch((e) => toast(`${t("Не удалось прочитать настройки, изменения не будут сохранены")}: ${String(e)}`, true));
+    }).catch((e) => setConfigError(String(e)));
   }, []);
 
   useEffect(() => {
@@ -646,6 +647,13 @@ function AppInner() {
 
         {servers.length === 0 && tabs.length === 0 && loaded && (
           <EmptyState onAdd={() => setServerModal("new")} onDemo={() => openTab(null, "health")} />
+        )}
+        {configError !== null && (
+          <div className="ex-state" role="alert" style={{ flex: 1 }}>
+            <div style={{ fontSize: 14, color: "var(--red)" }}>{t("Не удалось прочитать настройки, изменения не будут сохранены")}</div>
+            <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>config.json: {configError}</div>
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>{t("Файл не изменён. Исправьте его или восстановите из копии и перезапустите Nimbus.")}</div>
+          </div>
         )}
         {servers.length > 0 && tabs.length === 0 && (
           <div className="ex-state" style={{ flex: 1 }}>

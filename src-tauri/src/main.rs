@@ -1182,8 +1182,10 @@ fn read_config(path: &Path) -> Result<serde_json::Value, String> {
 
 fn write_config(path: &Path, data: &[u8]) -> Result<(), String> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if ssh::write_private(&target, data).is_ok() {
-        return Ok(());
+    match ssh::replace_private(&target, data) {
+        Ok(()) => return Ok(()),
+        Err(ssh::PrivateWrite::Failed(e)) => return Err(e.to_string()),
+        Err(ssh::PrivateWrite::NotReplaceable(_)) => {}
     }
     std::fs::write(&target, data).map_err(|e| e.to_string())?;
     #[cfg(unix)]
@@ -1498,6 +1500,9 @@ mod tests {
         write_config(&p, br#"{"servers":[1,2]}"#).unwrap();
         assert_eq!(read_config(&p).unwrap()["servers"][1], 2);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::create_dir(d.join("config.json.tmp")).unwrap();
+        assert!(write_config(&p, b"{}").is_err());
+        assert_eq!(read_config(&p).unwrap()["servers"][1], 2);
         std::fs::write(&p, b"{\"servers\":").unwrap();
         assert!(read_config(&p).is_err());
         std::fs::write(&p, [0xff, 0xfe, 0x00]).unwrap();
