@@ -2,14 +2,14 @@
 
 ## English
 
-Nimbus is an open-source desktop workspace for managing Linux servers over SSH. It keeps the terminal, files, and server health in one window, without an account or a server-side agent.
+Nimbus is an open-source desktop workspace for managing Linux servers over SSH. It keeps the terminal, files, and server health in one place, without an account. Nothing is installed on your servers unless you choose to add the optional metrics agent.
 
 **[Download the latest release](https://github.com/mrFesh11/Nimbus/releases/latest)** · [Русская документация](#русская-документация)
 
 **No VPS?** After installing Nimbus, choose **Demo: incident walkthrough** on the start screen. The demo uses sample data to show the Health view. No SSH host or account is required.
 
-- **Monitor your servers:** see CPU, memory, disk, and network metrics on a shared dashboard.
-- **Work over SSH:** keep several terminal sessions open and switch between them without closing them.
+- **Monitor your servers:** see CPU, memory, disk, and network metrics on a shared dashboard, with a day, week, or month of local history.
+- **Work over SSH:** open several independent terminals to the same server, switch between them without closing them, or move a terminal or server overview into its own window.
 - **Manage files:** browse local and remote folders side by side, transfer files over SFTP, and edit remote text files.
 - **Manage services:** view Docker logs and manage containers and systemd services.
 
@@ -17,7 +17,7 @@ Install Nimbus on **Windows, macOS, or Linux**, add a host using your existing S
 
 ## Русская документация
 
-**Лёгкая десктопная панель для серверов по SSH.** Терминал, файлы, метрики, Docker и systemd в одном окне. На серверы ничего не ставится, аккаунт не нужен, ключи и пароли не покидают твой компьютер.
+**Лёгкая десктопная панель для серверов по SSH.** Терминал, файлы, метрики, Docker и systemd в одном окне. На серверы ничего не ставится без твоего согласия, аккаунт не нужен, ключи и пароли не покидают твой компьютер.
 
 Tauri 2 + Rust + React. Windows, Linux и macOS.
 
@@ -41,6 +41,8 @@ Tauri 2 + Rust + React. Windows, Linux и macOS.
 **Терминал**
 - Полноценный PTY на xterm.js, вкладки, переключение `Ctrl+1…9`.
 - Сессии живут в фоне, пока ты на других вкладках.
+- Несколько независимых терминалов одного сервера: кнопка `>_` рядом с вкладками, «Новый терминал» в меню сервера или в палитре. У каждого своё SSH-подключение, вкладки подписаны «сервер · 2», «сервер · 3».
+- Терминал и обзор сервера можно вынести в отдельное окно кнопкой `⧉`, например на второй монитор. Закрытие такого окна или «Вернуть в главное окно» возвращает панель на место, сессия не рвётся. При возврате и выносе восстанавливается последний 1 МБ вывода.
 - Режимы сервера (терминал, обзор, проводник, SFTP) переключаются строкой под вкладками, иконками в списке серверов и из палитры; терминал при этом не закрывается и сессия остаётся.
 - Выделение мышью копируется кнопкой «Копировать», контекстным меню (копировать, выделить всё, найти), Cmd+C (macOS) или Ctrl+Shift+C (Windows/Linux); Ctrl+C уходит в сессию как раньше.
 - tmux: Nimbus видит только экран tmux. Копируется то, что на экране или прокручено в copy-mode (`Ctrl+B [`); если tmux перехватывает мышь, выделяй с Shift (Windows/Linux) или Option (macOS), а правый клик при включённой мыши tmux уходит в tmux, наше меню открывается с Shift/Option. Всю историю tmux без настройки сервера взять нельзя.
@@ -54,6 +56,11 @@ Tauri 2 + Rust + React. Windows, Linux и macOS.
 - Если данных нет, показывается «—», а не ложный ноль на графике.
 - Сводный дашборд по всем серверам.
 - Уведомления на рабочий стол: сервер ушёл в offline, вернулся, превышен порог CPU, RAM или диска (пороги настраиваются).
+
+**Метрики и история**
+- Вкладка «Метрики»: живые графики, а также сутки, неделя и месяц по опросам приложения. История хранится только на этом компьютере. Смена адреса или порта сервера и удаление сервера её стирают.
+- «События по метрикам»: превышения порогов, пропуски замеров и перезагрузки за период, отчёт копируется текстом без адресов и ключей.
+- Nimbus Agent, по желанию: маленький скрипт по cron, который пишет замеры раз в минуту, пока компьютер выключен. Ставится и удаляется кнопкой, только после подтверждения, с правами SSH-пользователя и без sudo. Что именно он создаёт и как убирается: [docs/AGENT.md](docs/AGENT.md). Если удалить сервер из Nimbus, агент на нём останется, поэтому сначала удали агента.
 
 **Docker и systemd**
 - Список контейнеров, логи, `start / stop / restart / pause / kill / rm`.
@@ -126,7 +133,7 @@ Tauri 2 + Rust + React. Windows, Linux и macOS.
 - сеть — из `/sys/class/net`;
 - `docker ps` вызывается, только пока открыт «Обзор».
 
-Когда окно скрыто, опрос останавливается. Это не круглосуточный мониторинг: Nimbus видит серверы, пока он запущен.
+Когда главное окно скрыто, опрос останавливается; если обзор сервера вынесен в отдельное окно, опрос продолжается. Это не круглосуточный мониторинг: Nimbus видит серверы, пока он запущен. Чтобы в истории не было дыр, можно поставить Nimbus Agent.
 
 ## Ожидание и результат команд
 
