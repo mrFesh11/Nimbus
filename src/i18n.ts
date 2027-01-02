@@ -566,6 +566,8 @@ export const RU_EN: Record<string, string> = {
   "✓ Соединение установлено": "✓ Connected",
   "Повторить тест": "Retry test",
   "Точно удалить?": "Really delete?",
+  "На сервере останется Nimbus Agent и его задание cron. Чтобы убрать их, сначала удалите агента во вкладке «Метрики».": "Nimbus Agent and its cron job will stay on the server. To get rid of them, remove the agent in the Metrics tab first.",
+  "Не удалось прочитать настройки, изменения не будут сохранены": "Could not read the settings, changes will not be saved",
   "Через jump-хост (ProxyJump)": "Via jump host (ProxyJump)",
   "SSH-ключ jump-хоста": "Jump host SSH key",
   "Jump host": "Jump host",

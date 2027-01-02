@@ -135,6 +135,19 @@ it("new terminal gets its own id and tab title, a server click keeps the first o
   expect(ipc.termOpen).toHaveBeenCalledTimes(3);
 });
 
+it("unreadable settings are reported and never overwritten with an empty list", async () => {
+  Object.assign(ipc, {
+    loadConfig: async () => { throw "Permission denied"; },
+    saveConfig: vi.fn(noop),
+    connLogSetEnabled: noop,
+    vaultStatus: async () => ({ exists: false, unlocked: false }),
+  });
+  const { default: App } = await import("./App");
+  await step(() => { ui = create(<App />); });
+  expect(JSON.stringify(ui.toJSON())).toContain("Не удалось прочитать настройки");
+  expect(ipc.saveConfig).not.toHaveBeenCalled();
+});
+
 it("write and resize go to the terminal they came from", async () => {
   await start();
   await step(() => newTerm().props.onClick());

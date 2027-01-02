@@ -196,7 +196,7 @@ function AppInner() {
         }
       } catch {}
       void ipc.connLogSetEnabled(st.connLog !== false).catch(() => {}).then(() => setLoaded(true));
-    });
+    }).catch((e) => toast(`${t("Не удалось прочитать настройки, изменения не будут сохранены")}: ${String(e)}`, true));
   }, []);
 
   useEffect(() => {

@@ -1169,23 +1169,35 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 fn load_config(app: AppHandle) -> Result<serde_json::Value, String> {
-    let path = config_path(&app)?;
-    match std::fs::read_to_string(&path) {
+    read_config(&config_path(&app)?)
+}
+
+fn read_config(path: &Path) -> Result<serde_json::Value, String> {
+    match std::fs::read_to_string(path) {
         Ok(s) => serde_json::from_str(&s).map_err(|e| e.to_string()),
-        Err(_) => Ok(serde_json::json!(null)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!(null)),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+fn write_config(path: &Path, data: &[u8]) -> Result<(), String> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if ssh::write_private(&target, data).is_ok() {
+        return Ok(());
+    }
+    std::fs::write(&target, data).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).ok();
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn save_config(app: AppHandle, cfg: serde_json::Value) -> Result<(), String> {
-    let path = config_path(&app)?;
-    std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap())
-        .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
-    }
+    let data = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
+    write_config(&config_path(&app)?, &data)?;
     panels::notify_config_changed(&app);
     Ok(())
 }
@@ -1475,6 +1487,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn config_survives_a_rewrite_and_unreadable_files_are_not_taken_for_empty() {
+        let d = scratch("config");
+        let p = d.join("config.json");
+        assert_eq!(read_config(&p).unwrap(), serde_json::json!(null));
+        write_config(&p, br#"{"servers":[1]}"#).unwrap();
+        write_config(&p, br#"{"servers":[1,2]}"#).unwrap();
+        assert_eq!(read_config(&p).unwrap()["servers"][1], 2);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::write(&p, b"{\"servers\":").unwrap();
+        assert!(read_config(&p).is_err());
+        std::fs::write(&p, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(read_config(&p).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_keeps_a_symlink_and_private_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("config-link");
+        let real = d.join("real.json");
+        let link = d.join("config.json");
+        std::fs::write(&real, b"{}").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_config(&link, br#"{"a":1}"#).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(read_config(&real).unwrap()["a"], 1);
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
