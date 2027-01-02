@@ -261,6 +261,7 @@ export function LiveMetrics({ pollIntervalSec, thresholds, servers, runtimes, on
   const [archive, setArchive] = useState<{key:string; data?:Runtime["hist"]}>();
   const key = JSON.stringify([sel?.id, sel?.host, sel?.port, period]);
   const boundary = period ? Math.floor(now / (minutes[period] * 60000)) : 0;
+  const freshMinute = m ? Math.floor(m.ts / 60000) : 0;
   useEffect(() => {
     if (!period || !sel) return;
     let active = true;
@@ -269,7 +270,7 @@ export function LiveMetrics({ pollIntervalSec, thresholds, servers, runtimes, on
       () => { if (active) setArchive({key}); }
     );
     return () => { active = false; };
-  }, [key, boundary, m?.ts, rev]);
+  }, [key, boundary, freshMinute, rev]);
   const hist = period ? (archive?.key === key ? archive.data : undefined) : rt?.hist;
   const tl = useMemo(() => timeline(hist?.ts ?? []), [hist?.ts]);
   const len = tl.ts.length;

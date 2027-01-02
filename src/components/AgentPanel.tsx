@@ -242,8 +242,8 @@ export function AgentPanel({ server, online, tr }: { server: ServerCfg; online: 
       </div>
       <div className="card-sub">
         {tr(
-          "Замеры раз в минуту по cron пользователя, пока ваш компьютер выключен. Без root и открытых портов, хранит 31 день. Без агента Nimbus работает как обычно.",
-          "One sample per minute from the user's cron while your computer is off. No root, no open ports, keeps 31 days. Nimbus works as usual without it."
+          "Замеры раз в минуту по cron пользователя, пока ваш компьютер выключен. Работает с правами SSH-пользователя, без sudo и открытых портов, хранит 31 день. Без агента Nimbus работает как обычно.",
+          "One sample per minute from the user's cron while your computer is off. Runs as the SSH user, no sudo, no open ports, keeps 31 days. Nimbus works as usual without it."
         )}
       </div>
       {status && status.installed && (

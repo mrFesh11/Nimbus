@@ -26,7 +26,7 @@ const isPanel = (() => {
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     {isPanel ? (
-      <ErrorBoundary>
+      <ErrorBoundary panel>
         <PanelWindow />
       </ErrorBoundary>
     ) : (

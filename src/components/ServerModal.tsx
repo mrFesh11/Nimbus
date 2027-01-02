@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../ipc";
+import { metaOf } from "../agent/api";
 import { useT } from "../i18n";
 import { errText } from "../execNote";
 import type { AuthMethod, ServerCfg } from "../types";
@@ -28,6 +29,11 @@ export function ServerModal({ initial, onClose, onSave, onDelete }: Props) {
   const [jKey, setJKey] = useState(initial?.jump?.keyPath ?? "~/.ssh/id_ed25519");
   const [test, setTest] = useState<{ state: "idle" | "testing" | "ok" | "fail"; msg?: string }>({ state: "idle" });
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [agentLeft, setAgentLeft] = useState(false);
+  const askDelete = (srv: ServerCfg) => {
+    setConfirmDelete(true);
+    metaOf(srv).then((m) => setAgentLeft(m.installed), () => {});
+  };
 
   const cfg = (): ServerCfg => ({
     id: initial?.id ?? "s" + uid(),
@@ -196,11 +202,16 @@ export function ServerModal({ initial, onClose, onSave, onDelete }: Props) {
             {test.state === "fail" && t("Повторить тест")}
           </div>
           <span style={{ flex: 1 }} />
+          {confirmDelete && agentLeft && (
+            <span role="alert" style={{ fontSize: 11, color: "var(--yellow)", maxWidth: 230 }}>
+              {t("На сервере останется Nimbus Agent и его задание cron. Чтобы убрать их, сначала удалите агента во вкладке «Метрики».")}
+            </span>
+          )}
           {initial && (
             <div
               className="btn-text"
               style={{ color: confirmDelete ? "var(--red)" : "var(--dim)" }}
-              onClick={() => (confirmDelete ? onDelete(initial.id) : setConfirmDelete(true))}
+              onClick={() => (confirmDelete ? onDelete(initial.id) : askDelete(initial))}
             >
               {confirmDelete ? t("Точно удалить?") : t("Удалить")}
             </div>

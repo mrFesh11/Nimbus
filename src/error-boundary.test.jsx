@@ -52,6 +52,19 @@ it("a render error shows the recovery screen with reload and quit, and the windo
   expect(ipc.quitApp).toHaveBeenCalledTimes(2);
 });
 
+it("a render error in a separate window offers to return the panel and never quits the app", async () => {
+  Object.assign(ipc, { quitApp: vi.fn(async () => {}), panelInfo: vi.fn(async () => ({ label: "panel-3" })), panelReturn: vi.fn(async () => {}) });
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { ErrorBoundary } = await import("./ErrorBoundary");
+  const ui = await mount(<ErrorBoundary panel><Boom /></ErrorBoundary>);
+  spy.mockRestore();
+  const buttons = ui.root.findAllByType("button");
+  expect(buttons.map((b) => b.children[0])).toEqual(["Перезагрузить интерфейс", "Вернуть в главное окно"]);
+  await act(async () => buttons[1].props.onClick());
+  expect(ipc.panelReturn).toHaveBeenCalledWith("panel-3");
+  expect(ipc.quitApp).not.toHaveBeenCalled();
+});
+
 it("children render normally when nothing fails", async () => {
   const { ErrorBoundary } = await import("./ErrorBoundary");
   const ui = await mount(<ErrorBoundary><div>fine</div></ErrorBoundary>);

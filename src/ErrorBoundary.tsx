@@ -6,7 +6,7 @@ interface State {
   failed: boolean;
 }
 
-export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
+export class ErrorBoundary extends Component<{ children: ReactNode; panel?: boolean }, State> {
   state: State = { failed: false };
 
   static getDerivedStateFromError(): State {
@@ -22,7 +22,11 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
         <div style={{ fontSize: 16 }}>{t("Ошибка интерфейса")}</div>
         <div style={{ display: "flex", gap: 10 }}>
           <button className="btn-accent" onClick={() => window.location.reload()}>{t("Перезагрузить интерфейс")}</button>
-          <button className="btn-text" onClick={() => void ipc.quitApp().catch(() => {})}>{t("Выйти")}</button>
+          {this.props.panel ? (
+            <button className="btn-text" onClick={() => void ipc.panelInfo().then((p) => p && ipc.panelReturn(p.label)).catch(() => {})}>{t("Вернуть в главное окно")}</button>
+          ) : (
+            <button className="btn-text" onClick={() => void ipc.quitApp().catch(() => {})}>{t("Выйти")}</button>
+          )}
         </div>
       </div>
     );
